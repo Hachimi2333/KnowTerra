@@ -1,6 +1,8 @@
 import json
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
@@ -45,7 +47,13 @@ WORLD = {
     "description": "关于树和遍历的知识地图。",
     "regions": [{"id": "trees", "title": "树", "summary": "认识树。", "nodes": [{
         "id": "binary-tree", "title": "二叉树", "summary": "每个节点最多两个孩子。",
-        "source_pages": [2], "blocks": [{"type": "text", "title": "定义", "text": "二叉树的子节点数量有上限。"}],
+        "source_pages": [2], "blocks": [
+            {"type": "text", "title": "定义", "text": "二叉树的子节点数量有上限。"},
+            {"type": "diagram", "title": "子节点的位置", "layout": "compare", "items": [
+                {"title": "左孩子", "text": "占用左侧位置。"},
+                {"title": "右孩子", "text": "占用右侧位置。"},
+            ]},
+        ],
         "quiz": {"question": "最多有几个孩子？", "options": ["1 个", "2 个"], "answer_index": 1, "explanation": "每个节点最多两个孩子。"},
     }]}],
 }
@@ -98,6 +106,7 @@ class DemoTests(unittest.TestCase):
                         base = f"/api/worlds/{world_id}"
                         node = world["regions"][0]["nodes"][0]
                         self.assertEqual(node["source_pages"], [2])
+                        self.assertEqual(node["blocks"][1]["items"][1]["title"], "右孩子")
                         self.assertNotIn("answer_index", node["quiz"])
                         self.assertIn("two children", client.get(f"{base}/sources/2").json()["text"])
                         self.assertEqual(client.get(f"{base}/sources/1").status_code, 404)
@@ -142,6 +151,17 @@ class DemoTests(unittest.TestCase):
             no_model = client.post("/api/worlds", files={"file": ("course.pptx", pptx_fixture())})
             self.assertEqual(no_model.status_code, 503)
             self.assertEqual(len(client.get("/api/worlds").json()), 1)
+
+        with closing(sqlite3.connect(self.database)) as db, db:
+            row = db.execute("SELECT definition FROM worlds WHERE format = 'example'").fetchone()
+            legacy = json.loads(row[0])
+            legacy["regions"][0]["nodes"][0]["blocks"] = [{"type": "text", "title": "概念导读", "text": "旧示例。"}]
+            db.execute("UPDATE worlds SET definition = ? WHERE format = 'example'", (json.dumps(legacy),))
+
+        with TestClient(create_app(Settings(database=self.database))) as restarted:
+            refreshed = restarted.get(base).json()
+            self.assertEqual(refreshed["regions"][0]["nodes"][0]["blocks"][0]["title"], "原理与方法")
+            self.assertTrue(refreshed["progress"]["merge"]["explored"])
 
 
 if __name__ == "__main__":

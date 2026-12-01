@@ -1,6 +1,6 @@
 import {
-  BookOpen, Check, ChevronDown, Circle, Compass, FileText, FolderOpen, Layers3,
-  LoaderCircle, Map, MapPin, Settings2, Sparkles, Upload, X,
+  BookOpen, Check, ChevronDown, Circle, FileText, FolderOpen, Layers3,
+  LayoutGrid, LoaderCircle, Map, Maximize2, Minimize2, Network, Search, Settings2, Sparkles, Upload, X,
 } from 'lucide-react'
 import { useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import {
@@ -10,7 +10,14 @@ import {
 import { Atlas } from './components/Atlas'
 import { Learning } from './components/Learning'
 import { Tutor } from './components/Tutor'
-import { Button, Dialog, DialogContent, DialogDescription, DialogTitle } from './components/ui'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Progress } from '@/components/ui/progress'
+import { Separator } from '@/components/ui/separator'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
 type Overlay = 'import' | 'settings' | 'source' | null
 
@@ -61,7 +68,7 @@ function UploadDialog({ configured, onCreated, onConfig }: { configured: boolean
 
   return (
     <DialogContent onInteractOutside={event => { if (pending) event.preventDefault() }} onEscapeKeyDown={event => { if (pending) event.preventDefault() }}
-      onCloseAutoFocus={event => { if (pending) event.preventDefault() }} className={pending ? 'upload-pending' : ''}>
+      showCloseButton={!pending}>
       <DialogTitle>导入课件</DialogTitle>
       <DialogDescription>从 PDF 或 PPTX 的文字生成新的知识世界，并保留来源位置。</DialogDescription>
       <form onSubmit={submit} className="upload-form">
@@ -91,8 +98,28 @@ function ProgressCard({ world }: { world: World }) {
   return (
     <div className="progress-card" aria-label="学习进度">
       <div><span>探索进度</span><strong>{explored}<small> / {nodes.length}</small></strong></div>
-      <div role="progressbar" aria-label="探索进度" aria-valuemin={0} aria-valuemax={nodes.length} aria-valuenow={explored} className="progress-track"><i style={{ width: `${explored / nodes.length * 100}%` }} /></div>
+      <Progress aria-label="探索进度" value={explored / nodes.length * 100} />
       <footer><span>测验掌握</span><span>{mastered} / {quizzes}</span></footer>
+    </div>
+  )
+}
+
+function Directory({ world, onNode }: { world: World; onNode: (node: KnowledgeNode, region: Region) => void }) {
+  const [query, setQuery] = useState('')
+  const filter = query.trim().toLowerCase()
+  const results = world.regions.flatMap(region => region.nodes
+    .filter(node => [node.title, node.summary, region.title].some(value => value.toLowerCase().includes(filter)))
+    .map(node => ({ region, node })))
+
+  return (
+    <div className="directory">
+      <div className="directory-search"><Search size={17} /><Input aria-label="搜索知识卡片" placeholder="搜索标题、摘要或区域" value={query} onChange={event => setQuery(event.target.value)} /></div>
+      <p className="directory-count" aria-live="polite">{results.length} 张卡片</p>
+      <div className="directory-grid">{results.map(({ region, node }) => <Card key={node.id} className="directory-card">
+        <button type="button" onClick={() => onNode(node, region)}>
+          <span><BookOpen size={15} />{region.title}</span><strong>{node.title}</strong><p>{node.summary}</p>
+        </button>
+      </Card>)}</div>
     </div>
   )
 }
@@ -109,6 +136,11 @@ export function App() {
   const [sourceError, setSourceError] = useState('')
   const [error, setError] = useState('')
   const [loadingWorld, setLoadingWorld] = useState(true)
+  const [boardTab, setBoardTab] = useState('map')
+  const [panelTab, setPanelTab] = useState('learn')
+  const [expanded, setExpanded] = useState(false)
+  const inspector = useRef<HTMLElement>(null)
+  const lessonViewport = useRef<HTMLDivElement>(null)
   const latestWorld = useRef(0)
   const sourceRequest = useRef(0)
   const moveStamp = useRef(0)
@@ -118,6 +150,8 @@ export function App() {
     setRegion(null)
     setNode(null)
     setFocus(null)
+    setBoardTab('map')
+    setPanelTab('learn')
     localStorage.setItem('knowterra-world', next.id)
   }
 
@@ -166,6 +200,7 @@ export function App() {
     setRegion(next)
     setNode(null)
     setFocus(next ? { regionId: next.id, stamp: ++moveStamp.current } : null)
+    setBoardTab('map')
   }
 
   function updateProgress(worldId: string, nodeId: string, update: NodeProgress) {
@@ -180,6 +215,10 @@ export function App() {
   function chooseNode(next: KnowledgeNode, area: Region) {
     setRegion(area)
     setNode(next)
+    setPanelTab('learn')
+    if (window.matchMedia('(max-width: 920px)').matches) {
+      requestAnimationFrame(() => inspector.current?.scrollIntoView({ block: 'start' }))
+    }
     if (world && !world.progress[next.id]) {
       const id = world.id
       void api.progress(id, next.id, 'open').then(result => updateProgress(id, next.id, result.progress)).catch(() => {})
@@ -200,27 +239,37 @@ export function App() {
     }
   }
 
+  const previewRegion = world?.regions.find(area => area.nodes.some(card => card.id === 'inorder')) ?? world?.regions[0]
+  const displayRegion = region ?? previewRegion
+  const displayNode = node ?? (region ? region.nodes[0] : displayRegion?.nodes.find(card => card.id === 'inorder') ?? displayRegion?.nodes[0])
+  const totalCards = world?.regions.reduce((sum, item) => sum + item.nodes.length, 0)
+
+  useEffect(() => {
+    lessonViewport.current?.scrollTo({ top: 0 })
+  }, [world?.id, displayNode?.id])
+
   return (
     <div className="workspace-shell">
       <header className="app-header">
-        <div className="brand"><span className="brand-mark"><Compass size={27} strokeWidth={1.45} /></span><div><strong>知洲</strong><span>KnowTerra</span></div></div>
+        <div className="brand"><span className="brand-mark"><Network size={22} strokeWidth={1.9} /></span><div><strong>知洲</strong><span>KnowTerra</span></div></div>
         <div className="header-actions">
-          <button type="button" className="model-indicator" onClick={() => setOverlay('settings')}><i className={service?.model_configured ? 'connected' : ''} />{service?.model_configured ? '模型已配置' : '本地演示'}</button>
+          <Badge variant="secondary" className="model-indicator"><i className={service?.model_configured ? 'connected' : ''} />{service?.model_configured ? '模型已配置' : '本地演示'}</Badge>
           <Button variant="outline" size="sm" onClick={() => setOverlay('settings')}><Settings2 /> 模型配置</Button>
         </div>
       </header>
 
-      {world ? <div className="workspace-columns">
+      {world ? <div className={`workspace-columns ${expanded ? 'inspector-expanded' : ''}`}>
         <aside className="library" aria-label="知识库">
           <div className="library-content">
-            <div className="library-heading"><h2>知识世界</h2></div>
+            <div className="library-heading"><h2>知识世界</h2><span>{list.length}</span></div>
             <div className="world-list">
               {list.map(item => <button className={item.id === world.id ? 'world-entry selected' : 'world-entry'} key={item.id} type="button"
                 aria-current={item.id === world.id ? 'page' : undefined} onClick={() => { if (item.id !== world.id) void loadWorld(item.id) }}>
-                <i><Map size={18} /></i><span>{item.title}</span>{item.format === 'example' && <small>示例</small>}
+                <i><Map size={17} /></i><span>{item.title}</span>{item.format === 'example' && <Badge variant="secondary">示例</Badge>}
               </button>)}
             </div>
             <Button variant="outline" className="import-button" onClick={() => setOverlay('import')}><Upload /> 导入课件</Button>
+            <Separator />
             <section className="library-section" aria-label="知识区域">
               <div className="section-title"><Layers3 size={16} /><h2>知识区域</h2><span>{world.regions.length}</span></div>
               <div className="region-list">
@@ -234,6 +283,7 @@ export function App() {
                 {world.progress[item.id]?.explored ? <Check size={13} /> : <Circle size={10} />}<span>{item.title}</span>
               </button>)}</div>}
             </section>
+            <Separator />
             <section className="library-section" aria-label="学习资料">
               <div className="section-title"><FolderOpen size={16} /><h2>学习资料</h2></div>
               <div className="source-summary"><FileText size={15} /><span>{world.filename}</span></div>
@@ -243,20 +293,41 @@ export function App() {
         </aside>
 
         <main className="atlas-main">
-          <div className="world-banner">
-            <div className="world-heading"><span className="world-breadcrumb"><MapPin size={14} /> {region ? `知识地图 / ${region.title}` : '知识地图 / 世界总览'}</span><h1>{world.title}</h1><p>{world.description}</p></div>
-            <div className="world-meta"><span><Layers3 size={15} /> {world.regions.length} 个区域</span><span><BookOpen size={15} /> {world.regions.reduce((sum, item) => sum + item.nodes.length, 0)} 个节点</span></div>
-          </div>
-          <div className="map-workspace">
-            <Atlas key={world.id} world={world} focus={focus} activeRegion={region?.id ?? null} activeNode={node?.id ?? null} onRegion={chooseRegion} onNode={chooseNode} />
-            {node && region && <Learning key={`${world.id}:${node.id}`} world={world} region={region} node={node} onClose={() => setNode(null)} onSource={number => void openSource(number)} onProgress={updateProgress} />}
+          <Tabs value={boardTab} onValueChange={setBoardTab} className="world-tabs">
+            <header className="world-banner">
+              <div className="world-heading"><h1>{world.title}</h1><p>{world.description}</p></div>
+              <div className="world-tools">
+                <TabsList aria-label="知识世界视图"><TabsTrigger value="map"><Map />白板</TabsTrigger><TabsTrigger value="directory"><LayoutGrid />卡片目录</TabsTrigger></TabsList>
+                <span className="world-meta"><Layers3 size={15} />{world.regions.length} 个分区 · {totalCards} 张卡片</span>
+              </div>
+            </header>
+            <TabsContent value="map" forceMount className="map-workspace data-[state=inactive]:hidden">
+              <Atlas key={world.id} world={world} focus={focus} activeRegion={region?.id ?? null} activeNode={node?.id ?? null} onRegion={chooseRegion} onNode={chooseNode} />
+            </TabsContent>
+            <TabsContent value="directory" className="directory-workspace"><Directory key={world.id} world={world} onNode={chooseNode} /></TabsContent>
+          </Tabs>
             {loadingWorld && <div className="map-loading" role="status"><LoaderCircle className="animate-spin" /> 正在打开知识世界…</div>}
             {error && <div className="map-warning" role="alert">{error}</div>}
-          </div>
-          <div className="map-hint"><Compass size={14} /> 滚轮缩放 · 拖动平移 · 点击节点开始学习</div>
         </main>
 
-        <Tutor key={world.id} world={world} region={region} node={node} canChat={Boolean(service?.model_configured)} onConfig={() => setOverlay('settings')} onSource={number => void openSource(number)} />
+        <aside className="inspector" ref={inspector} aria-label="学习面板">
+          <Tabs value={panelTab} onValueChange={setPanelTab} className="inspector-tabs">
+            <div className="inspector-bar">
+              <TabsList aria-label="学习面板视图"><TabsTrigger value="learn"><BookOpen />学习卡片</TabsTrigger><TabsTrigger value="tutor"><Sparkles />AI 导师</TabsTrigger></TabsList>
+              <Button variant="ghost" size="icon" className="inspector-resize" aria-label={expanded ? '恢复面板宽度' : '展开学习面板'} onClick={() => setExpanded(value => !value)}>
+                {expanded ? <Minimize2 /> : <Maximize2 />}
+              </Button>
+            </div>
+            <TabsContent value="learn" forceMount ref={lessonViewport} className="inspector-learn data-[state=inactive]:hidden">
+              {displayNode && displayRegion && <Learning key={`${world.id}:${displayNode.id}`} world={world} region={displayRegion} node={displayNode}
+                onSource={number => void openSource(number)} onProgress={updateProgress} />}
+            </TabsContent>
+            <TabsContent value="tutor" forceMount className="inspector-tutor data-[state=inactive]:hidden">
+              <Tutor key={world.id} world={world} region={displayRegion ?? null} node={displayNode ?? null} canChat={Boolean(service?.model_configured)}
+                onConfig={() => setOverlay('settings')} onSource={number => void openSource(number)} />
+            </TabsContent>
+          </Tabs>
+        </aside>
       </div> : (
         <main className="empty-workspace">
           {loadingWorld ? <p role="status"><LoaderCircle className="animate-spin" /> 正在加载知洲…</p> : <><p role="alert">{error || '没有可用的知识世界。'}</p><Button onClick={() => void boot()}>重新加载</Button></>}

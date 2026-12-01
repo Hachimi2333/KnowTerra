@@ -19,6 +19,7 @@ export type Block =
   | { type: 'text'; title: string; text: string }
   | { type: 'formula'; title: string; latex: string; text: string }
   | { type: 'steps'; title: string; steps: Array<{ title: string; text: string }> }
+  | { type: 'diagram'; title: string; layout: 'flow' | 'compare'; items: Array<{ title: string; text: string }> }
 
 export interface KnowledgeNode {
   id: string

@@ -32,7 +32,14 @@ class StepsBlock(BaseModel):
     steps: Annotated[list[Step], Field(min_length=2, max_length=8)]
 
 
-Block = Annotated[TextBlock | FormulaBlock | StepsBlock, Field(discriminator="type")]
+class DiagramBlock(BaseModel):
+    type: Literal["diagram"]
+    title: ShortText
+    layout: Literal["flow", "compare"]
+    items: Annotated[list[Step], Field(min_length=2, max_length=6)]
+
+
+Block = Annotated[TextBlock | FormulaBlock | StepsBlock | DiagramBlock, Field(discriminator="type")]
 
 
 class Quiz(BaseModel):

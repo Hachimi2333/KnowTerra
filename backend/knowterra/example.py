@@ -1,3 +1,4 @@
+from .example_lessons import teaching_blocks
 from .schema import SourcePage, WorldDefinition
 
 EXAMPLE_ID = "data-structures"
@@ -21,7 +22,7 @@ def node(identifier, title, page, text, *, quiz=None, extra=()):
         "title": title,
         "summary": text,
         "source_pages": [page],
-        "blocks": [{"type": "text", "title": "概念导读", "text": text}, *extra],
+        "blocks": [*teaching_blocks(identifier), *extra],
     }
     if quiz:
         question, options, answer, explanation = quiz

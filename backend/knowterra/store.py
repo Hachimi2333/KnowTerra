@@ -47,7 +47,14 @@ class Store:
                     PRIMARY KEY (world_id, node_id)
                 );
             """)
-            seeded = self.insert(db, EXAMPLE_ID, example_world(), EXAMPLE_FILENAME, "example", EXAMPLE_PAGES, seed=True)
+            example = example_world()
+            seeded = self.insert(db, EXAMPLE_ID, example, EXAMPLE_FILENAME, "example", EXAMPLE_PAGES, seed=True)
+            if not seeded:
+                definition = example.model_dump_json()
+                db.execute(
+                    "UPDATE worlds SET definition = ? WHERE id = ? AND format = 'example' AND definition != ?",
+                    (definition, EXAMPLE_ID, definition),
+                )
             if seeded:
                 db.executemany("INSERT INTO progress VALUES (?, ?, 1, ?, ?, ?)", [
                     (EXAMPLE_ID, "array", 1, 1, 1),
