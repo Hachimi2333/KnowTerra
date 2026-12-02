@@ -1,2 +1,54 @@
-# KnowTerra
-AI-powered knowledge exploration platform.
+# KnowTerra 知洲
+
+把课件整理成一张可缩放的知识白板。放大分区看带摘要和连线的卡片，在学习面板读讲解、操作实验、提交测验，或让 AI 导师结合卡片和来源回答问题。前端通用控件来自 shadcn/ui，组件配置位于 `frontend/components.json`。
+
+## 本地启动
+
+需要 Python 3.11 或更高版本、[uv](https://docs.astral.sh/uv/) 和 Node.js 22.12 或更高版本。在仓库根目录安装依赖。
+
+```powershell
+uv sync --locked
+npm --prefix frontend ci
+```
+
+分别在两个终端启动后端和前端。浏览器打开 [http://127.0.0.1:5173](http://127.0.0.1:5173)。
+
+```powershell
+uv run uvicorn knowterra.main:app --app-dir backend --host 127.0.0.1 --port 8765 --reload --reload-dir backend
+```
+
+```powershell
+npm --prefix frontend run dev
+```
+
+也可以先运行 `npm --prefix frontend run build`，再启动或重启后端，从 [http://127.0.0.1:8765](http://127.0.0.1:8765) 打开构建后的应用。
+
+## 配置模型
+
+无需模型即可打开内置的《数据结构》示例，体验地图、交互步骤和测验。生成新地图和实时问答需要配置模型。把仓库根目录中的 `.env.example` **复制**为 `.env`，按服务商的配置填写后重启后端。
+
+| 配置 | 用途 |
+| --- | --- |
+| `KNOWTERRA_MODEL_URL` | OpenAI 兼容的基础地址（例如 `http://127.0.0.1:11434/v1`）或完整的 `/chat/completions` 地址。样例已填写华为云 MaaS 的接口地址。 |
+| `KNOWTERRA_MODEL_NAME` | 服务中已启用的对话模型名。 |
+| `KNOWTERRA_API_KEY` | 模型密钥。本地服务无需鉴权时可留空。 |
+| `KNOWTERRA_DB_PATH` | 可选，默认为 `.data/knowterra.sqlite3`。 |
+
+使用远程模型时，生成和问答会把相关课件文字发送给所配置的服务。模型密钥由后端读取。默认 SQLite 文件保存已生成的地图、课件文字和学习状态。
+
+## 演示与验收
+
+1. 在《数据结构》示例中放大「树与二叉树」区域，打开「中序遍历」卡片。在「动手实验」切换遍历顺序并拖动进度条，再对照「讲解」和「测验」。也可以从「卡片目录」搜索「广度优先搜索」「归并排序」或「栈」体验其他实验。
+2. 配置模型后，分别上传带可选中文字的 PDF 和含文本框的 PPTX。打开生成的节点，核对卡片和导师回答的来源页码或幻灯片编号。
+3. 重启应用，确认已生成的知识世界、测验结果和探索进度仍可读取。
+
+课件只解析文字。单个文件最大 12 MB，最多 120 页或张，文字上限 10 万字符。纯扫描课件会得到明确提示。大课件生成地图时按页截取供模型分析的文字，读取来源时仍可查看已提取的完整内容。
+
+内置课程包含 16 张卡片和可直接操作的实验。新导入课件的卡片由模型按原文生成讲解，也可生成可点选的流程或对照图。
+
+```powershell
+uv run python -m unittest discover -s backend/tests
+npm --prefix frontend run build
+```
+
+测试使用真实 PDF 和 PPTX 文件与本地模拟模型端点，覆盖协议调用、来源定位、测验校验和重启后的进度恢复。可用的真实模型另按上面的演示流程验证。

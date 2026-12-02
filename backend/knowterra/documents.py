@@ -1,0 +1,86 @@
+from io import BytesIO
+from pathlib import PurePath
+from zipfile import BadZipFile, ZipFile
+
+from pptx import Presentation
+from pptx.enum.shapes import MSO_SHAPE_TYPE
+from pypdf import PdfReader
+
+from .schema import SourcePage
+
+MAX_UPLOAD_BYTES = 12 * 1024 * 1024
+MAX_PAGES = 120
+MAX_TEXT_LENGTH = 100_000
+
+
+class DocumentError(ValueError):
+    pass
+
+
+def extract_document(filename: str, contents: bytes) -> tuple[str, list[SourcePage]]:
+    kind = PurePath(filename).suffix.lower().lstrip(".")
+    if kind not in {"pdf", "pptx"}:
+        raise DocumentError("请选择 PDF 或 PPTX 课件。")
+    if not contents:
+        raise DocumentError("课件文件为空。")
+    try:
+        raw_pages = pdf_pages(contents) if kind == "pdf" else slide_pages(contents)
+        pages = []
+        total = 0
+        for number, content in enumerate(raw_pages, start=1):
+            lines = [" ".join(line.split()) for line in content.splitlines()]
+            text = "\n".join(line for line in lines if line)
+            if not text:
+                continue
+            total += len(text)
+            if total > MAX_TEXT_LENGTH:
+                raise DocumentError("课件文字过长，请拆分成较小的课件后再上传。")
+            pages.append(SourcePage(number=number, text=text))
+    except DocumentError:
+        raise
+    except Exception as error:
+        raise DocumentError("无法读取这个文件，请检查课件是否损坏或加密。") from error
+    if not pages:
+        raise DocumentError("未找到可提取的文字。请上传文字可选中的 PDF，或含文本框的 PPTX。")
+    return kind, pages
+
+
+def pdf_pages(contents: bytes):
+    if b"%PDF-" not in contents[:1024]:
+        raise DocumentError("文件内容与 PDF 格式不符。")
+    reader = PdfReader(BytesIO(contents))
+    if reader.is_encrypted:
+        raise DocumentError("请先解除 PDF 的保护，再上传课件。")
+    if len(reader.pages) > MAX_PAGES:
+        raise DocumentError(f"课件最多支持 {MAX_PAGES} 页，请拆分后再上传。")
+    for page in reader.pages:
+        yield page.extract_text() or ""
+
+
+def slide_pages(contents: bytes):
+    try:
+        with ZipFile(BytesIO(contents)) as archive:
+            members = archive.infolist()
+            if "ppt/presentation.xml" not in archive.namelist():
+                raise DocumentError("文件内容与 PPTX 格式不符。")
+            if len(members) > 3500 or sum(part.file_size for part in members) > 96 * 1024 * 1024:
+                raise DocumentError("PPTX 解压后体积过大，请缩减课件大小。")
+    except BadZipFile as error:
+        raise DocumentError("文件内容与 PPTX 格式不符。") from error
+
+    presentation = Presentation(BytesIO(contents))
+    if len(presentation.slides) > MAX_PAGES:
+        raise DocumentError(f"课件最多支持 {MAX_PAGES} 张幻灯片，请拆分后再上传。")
+    for slide in presentation.slides:
+        yield "\n".join(shape_text(slide.shapes))
+
+
+def shape_text(shapes):
+    for shape in shapes:
+        if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+            yield from shape_text(shape.shapes)
+        elif shape.has_text_frame:
+            yield shape.text_frame.text.replace("\v", "\n")
+        elif shape.has_table:
+            for row in shape.table.rows:
+                yield " | ".join(cell.text for cell in row.cells if not cell.is_spanned)
