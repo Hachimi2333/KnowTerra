@@ -1,5 +1,5 @@
 import {
-  CheckCircle2, ChevronDown, ChevronRight, ChevronsUpDown, Circle,
+  CheckCircle2, ChevronRight, ChevronsUpDown, Circle,
   CircleHelp, FileText, Map, Network, Plus, Upload,
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem,
   DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Progress } from '@/components/ui/progress'
@@ -17,9 +17,9 @@ import {
   SidebarMenuItem, SidebarMenuSub, SidebarMenuSubButton, SidebarMenuSubItem,
   SidebarRail,
 } from '@/components/ui/sidebar'
-import { cn } from '@/lib/utils'
-import { regionTone } from '@/lib/region-colors'
 import type { KnowledgeNode, Region, World, WorldSummary } from '@/lib/api'
+import { regionTone } from '@/lib/region-colors'
+import { cn } from '@/lib/utils'
 
 interface AppSidebarProps {
   world: World
@@ -47,7 +47,7 @@ export function AppSidebar({
   const progressPercent = allNodes.length ? (exploredCount / allNodes.length) * 100 : 0
 
   return (
-    <Sidebar collapsible="icon" aria-label="知识库导航">
+    <Sidebar collapsible="icon" aria-label="目录">
       <SidebarHeader className="gap-2 border-b px-3 py-3">
         <SidebarMenu>
           <SidebarMenuItem>
@@ -55,10 +55,7 @@ export function AppSidebar({
               <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground">
                 <Network className="size-4" />
               </div>
-              <div className="grid flex-1 text-left text-sm leading-tight">
-                <span className="truncate font-semibold tracking-tight">知洲 KnowTerra</span>
-                <span className="truncate text-xs text-muted-foreground">交互式知识文档工作台</span>
-              </div>
+              <span className="truncate text-sm font-semibold tracking-tight">KnowTerra</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
 
@@ -69,7 +66,7 @@ export function AppSidebar({
                   size="default"
                   variant="outline"
                   className="justify-between bg-background"
-                  tooltip="切换知识世界"
+                  tooltip={world.title}
                 >
                   <span className="flex min-w-0 items-center gap-2">
                     <Map className="size-4 shrink-0 text-muted-foreground" />
@@ -79,10 +76,6 @@ export function AppSidebar({
                 </SidebarMenuButton>
               </DropdownMenuTrigger>
               <DropdownMenuContent className="w-64" align="start">
-                <DropdownMenuLabel className="text-xs text-muted-foreground">
-                  知识世界 ({worlds.length})
-                </DropdownMenuLabel>
-                <DropdownMenuSeparator />
                 {worlds.map(item => (
                   <DropdownMenuItem
                     key={item.id}
@@ -105,7 +98,7 @@ export function AppSidebar({
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onClick={onOpenImport} className="gap-2">
                   <Plus className="size-4" />
-                  <span>导入新课件 (PDF / PPTX)</span>
+                  <span>导入课件</span>
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -115,7 +108,7 @@ export function AppSidebar({
         <Button
           variant="outline"
           size="sm"
-          className="w-full justify-start border-dashed group-data-[collapsible=icon]:hidden"
+          className="w-full justify-start group-data-[collapsible=icon]:hidden"
           onClick={onOpenImport}
         >
           <Upload className="size-3.5" />
@@ -125,7 +118,7 @@ export function AppSidebar({
 
       <SidebarContent>
         <SidebarGroup>
-          <SidebarGroupLabel>知识目录 · {world.regions.length} 个分区</SidebarGroupLabel>
+          <SidebarGroupLabel>目录</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
               {world.regions.map((region, regionIndex) => {
@@ -143,7 +136,7 @@ export function AppSidebar({
                     <SidebarMenuItem>
                       <CollapsibleTrigger asChild>
                         <SidebarMenuButton tooltip={region.title}>
-                          <span className={cn('size-2 shrink-0 rounded-full', tone.dot)} />
+                          <Badge className={cn('size-2 shrink-0 rounded-full p-0', tone.dot)} />
                           <span className="truncate font-medium">{region.title}</span>
                           <span className="ml-auto flex items-center gap-1 text-xs tabular-nums text-muted-foreground">
                             {done}/{region.nodes.length}
@@ -158,10 +151,7 @@ export function AppSidebar({
                             const isSelected = activeNodeId === node.id
                             return (
                               <SidebarMenuSubItem key={node.id}>
-                                <SidebarMenuSubButton
-                                  asChild
-                                  isActive={isSelected}
-                                >
+                                <SidebarMenuSubButton asChild isActive={isSelected}>
                                   <button
                                     type="button"
                                     onClick={() => onSelectNode(node, region)}
@@ -199,14 +189,14 @@ export function AppSidebar({
         <Card className="gap-2 py-3 shadow-none">
           <CardContent className="space-y-2 px-3">
             <div className="flex items-baseline justify-between text-xs">
-              <span className="font-medium text-muted-foreground">探索进度</span>
+              <span className="font-medium text-muted-foreground">进度</span>
               <span className="font-semibold tabular-nums">
-                {exploredCount} <span className="text-muted-foreground">/ {allNodes.length}</span>
+                {exploredCount} / {allNodes.length}
               </span>
             </div>
-            <Progress value={progressPercent} aria-label="探索进度" className="h-1.5" />
+            <Progress value={progressPercent} aria-label="进度" className="h-1.5" />
             <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-              <span>测验掌握</span>
+              <span>测验</span>
               <span className="tabular-nums">{masteredCount} / {quizCount}</span>
             </div>
           </CardContent>

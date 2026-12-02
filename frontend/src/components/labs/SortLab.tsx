@@ -1,17 +1,16 @@
 import { useMemo, useState } from 'react'
 import { Bar, BarChart, CartesianGrid, Cell, LabelList, XAxis, YAxis } from 'recharts'
-import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from '@/components/ui/chart'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { StepControls } from './StepControls'
 
-type SortFrame = { values: number[]; active: number[]; note: string }
+type SortFrame = { values: number[]; active: number[] }
 
 function sortFrames(id: string, input: number[]): SortFrame[] {
   const values = [...input]
-  const frames: SortFrame[] = [{ values: [...values], active: [], note: '从这组输入开始，点击“下一步”或拖动滑块观察每次操作。' }]
-  const record = (active: number[], note: string) => frames.push({ values: [...values], active, note })
+  const frames: SortFrame[] = [{ values: [...values], active: [] }]
+  const record = (active: number[]) => frames.push({ values: [...values], active })
 
   if (id === 'insertion') {
     for (let i = 1; i < values.length; i++) {
@@ -22,7 +21,7 @@ function sortFrames(id: string, input: number[]): SortFrame[] {
         j--
       }
       values[j] = next
-      record([j, i], `把 ${next} 插入已排序前缀的下标 ${j}，前 ${i + 1} 个元素已经有序。`)
+      record([j, i])
     }
   } else if (id === 'merge') {
     const merge = (start: number, end: number) => {
@@ -37,10 +36,7 @@ function sortFrames(id: string, input: number[]): SortFrame[] {
       for (let i = start; i < end; i++) {
         values[i] = b >= right.length || (a < left.length && left[a] <= right[b]) ? left[a++] : right[b++]
       }
-      record(
-        Array.from({ length: end - start }, (_, index) => start + index),
-        `合并 [${left.join(', ')}] 和 [${right.join(', ')}]。`
-      )
+      record(Array.from({ length: end - start }, (_, index) => start + index))
     }
     merge(0, values.length)
   } else {
@@ -55,7 +51,7 @@ function sortFrames(id: string, input: number[]): SortFrame[] {
         }
       }
       ;[values[border], values[end]] = [values[end], values[border]]
-      record([border], `以 ${pivot} 为枢轴完成划分，它位于下标 ${border}，两侧子区间继续递归。`)
+      record([border])
       quick(start, border - 1)
       quick(border + 1, end)
     }
@@ -66,8 +62,8 @@ function sortFrames(id: string, input: number[]): SortFrame[] {
 }
 
 const chartConfig = {
-  value: { label: '元素值', color: 'var(--chart-3)' },
-  active: { label: '当前操作位置', color: 'var(--chart-1)' },
+  value: { label: '值', color: 'var(--chart-3)' },
+  active: { label: '活动', color: 'var(--chart-1)' },
 } satisfies ChartConfig
 
 export function SortLab({ id }: { id: string }) {
@@ -88,31 +84,23 @@ export function SortLab({ id }: { id: string }) {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-medium text-muted-foreground">输入序列</span>
-          <ToggleGroup
-            type="single"
-            variant="outline"
-            size="sm"
-            value={preset}
-            onValueChange={val => {
-              if (val === 'mixed' || val === 'reversed') {
-                setPreset(val)
-                setStep(0)
-              }
-            }}
-          >
-            <ToggleGroupItem value="mixed">混合输入</ToggleGroupItem>
-            <ToggleGroupItem value="reversed">逆序输入</ToggleGroupItem>
-          </ToggleGroup>
-        </div>
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <Badge variant="outline" className="gap-1.5 font-normal">
-            <span className="size-2 rounded-xs bg-primary" />
-            当前操作位
-          </Badge>
-          {step === frames.length - 1 && <Badge>已排序完成</Badge>}
-        </div>
+        <ToggleGroup
+          type="single"
+          variant="outline"
+          size="sm"
+          value={preset}
+          onValueChange={val => {
+            if (val === 'mixed' || val === 'reversed') {
+              setPreset(val)
+              setStep(0)
+            }
+          }}
+        >
+          <ToggleGroupItem value="mixed">混合</ToggleGroupItem>
+          <ToggleGroupItem value="reversed">逆序</ToggleGroupItem>
+        </ToggleGroup>
+
+        {step === frames.length - 1 && <Badge>有序</Badge>}
       </div>
 
       <ChartContainer config={chartConfig} className="h-[200px] w-full">
@@ -132,13 +120,6 @@ export function SortLab({ id }: { id: string }) {
           </Bar>
         </BarChart>
       </ChartContainer>
-
-      <Alert className="bg-muted/40">
-        <AlertDescription aria-live="polite" className="text-sm text-foreground">
-          {frame.note}
-          {step === frames.length - 1 ? ' 整段序列已完全有序。' : ''}
-        </AlertDescription>
-      </Alert>
 
       <StepControls step={step} length={frames.length} onChange={setStep} />
     </div>

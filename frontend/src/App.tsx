@@ -1,14 +1,15 @@
 import {
-  AlertCircle, BookOpen, LayoutGrid, LoaderCircle, Map as MapIcon,
-  Moon, PanelRightClose, PanelRightOpen, Settings2, Sparkles, Sun,
+  AlertCircle, BookOpen, LoaderCircle, MessageSquare, Moon,
+  Network, PanelRightClose, Settings2, Sun,
 } from 'lucide-react'
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import {
   Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator,
 } from '@/components/ui/breadcrumb'
 import { Button } from '@/components/ui/button'
+import { Card, CardContent } from '@/components/ui/card'
 import { Dialog } from '@/components/ui/dialog'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { Separator } from '@/components/ui/separator'
@@ -22,15 +23,14 @@ import {
   type Region, type ServiceStatus, type World, type WorldSummary,
 } from '@/lib/api'
 import { AppSidebar } from './components/AppSidebar'
-import { DirectoryView } from './components/DirectoryView'
-import { DocumentWorkspace } from './components/DocumentWorkspace'
+import { DocumentCanvas } from './components/DocumentCanvas'
 import { SettingsDialog, SourceDialog, UploadDialog } from './components/HeaderDialogs'
 import { OverviewAtlas } from './components/OverviewAtlas'
 import { ThemeProvider, useTheme } from './components/ThemeProvider'
 import { Tutor } from './components/Tutor'
 
 type Overlay = 'import' | 'settings' | 'source' | null
-type WorkspaceView = 'document' | 'overview' | 'directory'
+type WorkspaceView = 'document' | 'overview'
 
 function summaryOf(world: World): WorldSummary {
   const { id, title, filename, format, created_at } = world
@@ -60,13 +60,13 @@ function ThemeToggleButton() {
           type="button"
           variant="ghost"
           size="icon-sm"
-          aria-label={resolvedTheme === 'dark' ? '切换浅色模式' : '切换深色模式'}
+          aria-label={resolvedTheme === 'dark' ? '浅色' : '深色'}
           onClick={toggleTheme}
         >
           {resolvedTheme === 'dark' ? <Sun className="size-4" /> : <Moon className="size-4" />}
         </Button>
       </TooltipTrigger>
-      <TooltipContent>{resolvedTheme === 'dark' ? '浅色模式' : '深色模式'}</TooltipContent>
+      <TooltipContent>{resolvedTheme === 'dark' ? '浅色' : '深色'}</TooltipContent>
     </Tooltip>
   )
 }
@@ -79,7 +79,8 @@ function KnowTerraShell() {
   const [region, setRegion] = useState<Region | null>(null)
   const [node, setNode] = useState<KnowledgeNode | null>(null)
   const [view, setView] = useState<WorkspaceView>('document')
-  const [tutorOpen, setTutorOpen] = useState(true)
+  const [focusTick, setFocusTick] = useState(0)
+  const [tutorOpen, setTutorOpen] = useState(false)
   const [mobileTutorOpen, setMobileTutorOpen] = useState(false)
   const [overlay, setOverlay] = useState<Overlay>(null)
   const [page, setPage] = useState<Citation | null>(null)
@@ -96,6 +97,7 @@ function KnowTerraShell() {
     setRegion(initial?.region ?? null)
     setNode(initial?.node ?? null)
     setView('document')
+    setFocusTick(t => t + 1)
     localStorage.setItem('knowterra-world', next.id)
   }
 
@@ -142,7 +144,7 @@ function KnowTerraShell() {
     setOverlay(null)
   }
 
-  function updateProgress(worldId: string, nodeId: string, update: NodeProgress) {
+  const updateProgress = useCallback((worldId: string, nodeId: string, update: NodeProgress) => {
     setWorld(current => {
       if (!current || current.id !== worldId) return current
       const previous = current.progress[nodeId]
@@ -151,12 +153,11 @@ function KnowTerraShell() {
       }
       return { ...current, progress: { ...current.progress, [nodeId]: update } }
     })
-  }
+  }, [])
 
-  function chooseNode(next: KnowledgeNode, area: Region) {
+  const selectNodeOnly = useCallback((next: KnowledgeNode, area: Region) => {
     setRegion(area)
     setNode(next)
-    setView('document')
     if (world) {
       localStorage.setItem(`knowterra-node:${world.id}`, next.id)
       if (!world.progress[next.id]) {
@@ -166,9 +167,15 @@ function KnowTerraShell() {
           .catch(() => {})
       }
     }
-  }
+  }, [world, updateProgress])
 
-  async function openSource(number: number) {
+  const jumpToNode = useCallback((next: KnowledgeNode, area: Region) => {
+    selectNodeOnly(next, area)
+    setView('document')
+    setFocusTick(t => t + 1)
+  }, [selectNodeOnly])
+
+  const openSource = useCallback(async (number: number) => {
     if (!world) return
     const request = ++sourceRequest.current
     setPage(null)
@@ -180,12 +187,7 @@ function KnowTerraShell() {
     } catch (cause) {
       if (request === sourceRequest.current) setSourceError(errorText(cause))
     }
-  }
-
-  function openTutor() {
-    if (isMobile) setMobileTutorOpen(true)
-    else setTutorOpen(true)
-  }
+  }, [world])
 
   if (!world) {
     return (
@@ -193,15 +195,15 @@ function KnowTerraShell() {
         {loadingWorld ? (
           <div className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
             <LoaderCircle className="size-4 animate-spin" />
-            <span>正在加载知洲 KnowTerra…</span>
+            <span>KnowTerra</span>
           </div>
         ) : (
           <div className="max-w-md space-y-4 text-center">
             <Alert variant="destructive">
               <AlertCircle className="size-4" />
-              <AlertDescription>{error || '没有可用的知识世界。'}</AlertDescription>
+              <AlertDescription>{error}</AlertDescription>
             </Alert>
-            <Button onClick={() => void boot()}>重新加载</Button>
+            <Button onClick={() => void boot()}>重试</Button>
           </div>
         )}
       </main>
@@ -219,12 +221,11 @@ function KnowTerraShell() {
         activeRegionId={activeRegion?.id ?? null}
         activeNodeId={activeNode?.id ?? null}
         onSelectWorld={id => void loadWorld(id)}
-        onSelectNode={chooseNode}
+        onSelectNode={jumpToNode}
         onOpenImport={() => setOverlay('import')}
       />
 
       <SidebarInset className="min-w-0 overflow-hidden">
-        {/* Top Workspace Header */}
         <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b bg-background px-3 sm:px-4">
           <div className="flex min-w-0 items-center gap-2">
             <SidebarTrigger className="-ml-1" />
@@ -256,33 +257,22 @@ function KnowTerraShell() {
             </Breadcrumb>
           </div>
 
-          {/* Center View Switcher: Document (Default) / Overview Atlas / Card Directory */}
           <Tabs value={view} onValueChange={v => setView(v as WorkspaceView)}>
-            <TabsList aria-label="主工作区视图">
+            <TabsList aria-label="视图">
               <TabsTrigger value="document" className="gap-1.5 text-xs sm:text-sm">
                 <BookOpen className="size-3.5" />
-                <span>文档学习</span>
+                <span>看文档</span>
               </TabsTrigger>
               <TabsTrigger value="overview" className="gap-1.5 text-xs sm:text-sm">
-                <MapIcon className="size-3.5" />
-                <span>知识总览</span>
-              </TabsTrigger>
-              <TabsTrigger value="directory" className="gap-1.5 text-xs sm:text-sm">
-                <LayoutGrid className="size-3.5" />
-                <span>卡片目录</span>
+                <Network className="size-3.5" />
+                <span>总览</span>
               </TabsTrigger>
             </TabsList>
           </Tabs>
 
-          {/* Right Actions */}
           <div className="flex items-center gap-1.5">
-            <Badge variant="outline" className="hidden gap-1.5 font-normal lg:inline-flex">
-              <span
-                className={`size-1.5 rounded-full ${
-                  service?.model_configured ? 'bg-emerald-500' : 'bg-muted-foreground'
-                }`}
-              />
-              {service?.model_configured ? '模型已连接' : '本地演示'}
+            <Badge variant={service?.model_configured ? 'secondary' : 'outline'} className="hidden font-normal lg:inline-flex">
+              {service?.model_configured ? '已配置模型' : '本地'}
             </Badge>
 
             <Tooltip>
@@ -310,28 +300,27 @@ function KnowTerraShell() {
                     else setTutorOpen(v => !v)
                   }}
                 >
-                  {isMobile ? (
-                    <Sparkles className="size-3.5" />
-                  ) : tutorOpen ? (
+                  {!isMobile && tutorOpen ? (
                     <PanelRightClose className="size-3.5" />
                   ) : (
-                    <PanelRightOpen className="size-3.5" />
+                    <MessageSquare className="size-3.5" />
                   )}
-                  <span className="hidden sm:inline">AI 导师</span>
+                  <span className="hidden sm:inline">问答</span>
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>展开或收起 AI 导师</TooltipContent>
+              <TooltipContent>问答</TooltipContent>
             </Tooltip>
           </div>
         </header>
 
-        {/* Main Workspace Body */}
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
           {loadingWorld && (
-            <div className="absolute top-4 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border bg-card px-4 py-1.5 text-xs shadow-sm" role="status">
-              <LoaderCircle className="size-3.5 animate-spin" />
-              <span>正在打开知识世界…</span>
-            </div>
+            <Card className="absolute top-4 left-1/2 z-30 -translate-x-1/2 py-1.5 shadow-sm" role="status">
+              <CardContent className="flex items-center gap-2 px-3 text-xs">
+                <LoaderCircle className="size-3.5 animate-spin" />
+                <span>{world.title}</span>
+              </CardContent>
+            </Card>
           )}
 
           {error && (
@@ -345,29 +334,20 @@ function KnowTerraShell() {
 
           {isMobile ? (
             <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
-              {view === 'document' && activeNode && activeRegion && (
-                <DocumentWorkspace
+              {view === 'document' ? (
+                <DocumentCanvas
                   world={world}
-                  region={activeRegion}
-                  node={activeNode}
-                  onSelectNode={chooseNode}
+                  activeNodeId={activeNode?.id ?? null}
+                  focusTick={focusTick}
+                  onSelectNode={selectNodeOnly}
                   onSource={number => void openSource(number)}
                   onProgress={updateProgress}
-                  onAskTutor={openTutor}
                 />
-              )}
-              {view === 'overview' && (
+              ) : (
                 <OverviewAtlas
                   world={world}
                   activeNodeId={activeNode?.id ?? null}
-                  onOpenNode={chooseNode}
-                />
-              )}
-              {view === 'directory' && (
-                <DirectoryView
-                  world={world}
-                  activeNodeId={activeNode?.id ?? null}
-                  onSelectNode={chooseNode}
+                  onOpenNode={jumpToNode}
                 />
               )}
             </main>
@@ -383,29 +363,20 @@ function KnowTerraShell() {
                 className="flex min-w-0 flex-col overflow-hidden"
               >
                 <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                  {view === 'document' && activeNode && activeRegion && (
-                    <DocumentWorkspace
+                  {view === 'document' ? (
+                    <DocumentCanvas
                       world={world}
-                      region={activeRegion}
-                      node={activeNode}
-                      onSelectNode={chooseNode}
+                      activeNodeId={activeNode?.id ?? null}
+                      focusTick={focusTick}
+                      onSelectNode={selectNodeOnly}
                       onSource={number => void openSource(number)}
                       onProgress={updateProgress}
-                      onAskTutor={openTutor}
                     />
-                  )}
-                  {view === 'overview' && (
+                  ) : (
                     <OverviewAtlas
                       world={world}
                       activeNodeId={activeNode?.id ?? null}
-                      onOpenNode={chooseNode}
-                    />
-                  )}
-                  {view === 'directory' && (
-                    <DirectoryView
-                      world={world}
-                      activeNodeId={activeNode?.id ?? null}
-                      onSelectNode={chooseNode}
+                      onOpenNode={jumpToNode}
                     />
                   )}
                 </div>
@@ -438,11 +409,10 @@ function KnowTerraShell() {
         </div>
       </SidebarInset>
 
-      {/* Mobile AI Tutor Sheet */}
       {isMobile && (
         <Sheet open={mobileTutorOpen} onOpenChange={setMobileTutorOpen}>
           <SheetContent side="right" className="w-[88vw] max-w-md p-0" showCloseButton={false}>
-            <SheetTitle className="sr-only">AI 学习导师</SheetTitle>
+            <SheetTitle className="sr-only">问答</SheetTitle>
             <Tutor
               key={world.id}
               world={world}
@@ -457,7 +427,6 @@ function KnowTerraShell() {
         </Sheet>
       )}
 
-      {/* Modals */}
       <Dialog open={overlay !== null} onOpenChange={open => { if (!open) setOverlay(null) }}>
         {overlay === 'import' && (
           <UploadDialog

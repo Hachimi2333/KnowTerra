@@ -3,8 +3,9 @@ import {
   Handle, MarkerType, Position, ReactFlow, ReactFlowProvider,
   type Edge, type Node, type NodeProps,
 } from '@xyflow/react'
-import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent } from '@/components/ui/card'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { cn } from '@/lib/utils'
 import { StepControls } from './StepControls'
@@ -17,20 +18,20 @@ type VertexNodeData = {
 
 function LabVertexNode({ data }: NodeProps<Node<VertexNodeData>>) {
   return (
-    <div
-      className={cn(
-        'flex size-10 items-center justify-center rounded-full border-2 text-sm font-semibold shadow-xs transition-colors',
-        data.clickable && 'cursor-pointer hover:ring-2 hover:ring-ring/50',
-        data.state === 'active'
-          ? 'border-primary bg-primary text-primary-foreground'
-          : data.state === 'visited'
-            ? 'border-primary/60 bg-secondary text-secondary-foreground'
-            : 'border-border bg-card text-card-foreground'
-      )}
-    >
+    <div className="relative">
       <Handle type="target" position={Position.Top} className="opacity-0!" />
       <Handle type="target" position={Position.Left} id="l" className="opacity-0!" />
-      <span>{data.label}</span>
+      <Button
+        type="button"
+        size="icon"
+        variant={data.state === 'active' ? 'default' : data.state === 'visited' ? 'secondary' : 'outline'}
+        className={cn(
+          'size-10 rounded-full text-sm font-semibold shadow-xs',
+          !data.clickable && 'pointer-events-none'
+        )}
+      >
+        {data.label}
+      </Button>
       <Handle type="source" position={Position.Bottom} className="opacity-0!" />
       <Handle type="source" position={Position.Right} id="r" className="opacity-0!" />
     </div>
@@ -55,12 +56,6 @@ const TRAVERSALS = {
   后序: [1, 3, 2, 5, 7, 6, 4],
 } as const
 
-const ORDER_NOTES = {
-  中序: '左子树 → 根 → 右子树',
-  先序: '根 → 左子树 → 右子树',
-  后序: '左子树 → 右子树 → 根',
-} as const
-
 function TreeLabInner({ search }: { search: boolean }) {
   const [mode, setMode] = useState<keyof typeof TRAVERSALS>('中序')
   const [target, setTarget] = useState(5)
@@ -74,17 +69,6 @@ function TreeLabInner({ search }: { search: boolean }) {
   const order = search ? searchPath : TRAVERSALS[mode]
   const visited = order.slice(0, step)
   const active = visited.at(-1)
-  const done = step === order.length
-
-  const note = search
-    ? step === 0
-      ? '从根节点 4 开始，每次比较目标键与当前节点的值。'
-      : done
-        ? `找到目标 ${target}，本次共比较 ${step} 个节点。`
-        : `${target} ${target < active! ? '小于' : '大于'} ${active}，下一步进入${target < active! ? '左' : '右'}子树。`
-    : step === 0
-      ? ORDER_NOTES[mode]
-      : `${done ? '遍历完成' : `记录节点 ${active}`} · 已记录 ${step} / ${order.length} 个值`
 
   const nodes: Node<VertexNodeData>[] = useMemo(
     () =>
@@ -125,49 +109,43 @@ function TreeLabInner({ search }: { search: boolean }) {
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         {search ? (
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-medium text-muted-foreground">目标键</span>
-            <ToggleGroup
-              type="single"
-              variant="outline"
-              size="sm"
-              value={String(target)}
-              onValueChange={val => {
-                if (val) {
-                  setTarget(Number(val))
-                  setStep(0)
-                }
-              }}
-            >
-              {[1, 3, 4, 5, 7].map(val => (
-                <ToggleGroupItem key={val} value={String(val)}>{val}</ToggleGroupItem>
-              ))}
-            </ToggleGroup>
-          </div>
+          <ToggleGroup
+            type="single"
+            variant="outline"
+            size="sm"
+            value={String(target)}
+            onValueChange={val => {
+              if (val) {
+                setTarget(Number(val))
+                setStep(0)
+              }
+            }}
+          >
+            {[1, 3, 4, 5, 7].map(val => (
+              <ToggleGroupItem key={val} value={String(val)}>{val}</ToggleGroupItem>
+            ))}
+          </ToggleGroup>
         ) : (
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-medium text-muted-foreground">遍历顺序</span>
-            <ToggleGroup
-              type="single"
-              variant="outline"
-              size="sm"
-              value={mode}
-              onValueChange={val => {
-                if (val === '中序' || val === '先序' || val === '后序') {
-                  setMode(val)
-                  setStep(0)
-                }
-              }}
-            >
-              {(Object.keys(TRAVERSALS) as Array<keyof typeof TRAVERSALS>).map(m => (
-                <ToggleGroupItem key={m} value={m}>{m}</ToggleGroupItem>
-              ))}
-            </ToggleGroup>
-          </div>
+          <ToggleGroup
+            type="single"
+            variant="outline"
+            size="sm"
+            value={mode}
+            onValueChange={val => {
+              if (val === '中序' || val === '先序' || val === '后序') {
+                setMode(val)
+                setStep(0)
+              }
+            }}
+          >
+            {(Object.keys(TRAVERSALS) as Array<keyof typeof TRAVERSALS>).map(m => (
+              <ToggleGroupItem key={m} value={m}>{m}</ToggleGroupItem>
+            ))}
+          </ToggleGroup>
         )}
       </div>
 
-      <div className="h-[210px] w-full rounded-lg border bg-muted/20">
+      <div className="nodrag nowheel h-[210px] w-full rounded-lg border bg-muted/20">
         <ReactFlow
           nodes={nodes}
           edges={edges}
@@ -192,24 +170,20 @@ function TreeLabInner({ search }: { search: boolean }) {
         />
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs">
-        <span className="text-muted-foreground">{search ? '比较路径' : '输出序列'}</span>
-        <div className="flex flex-wrap items-center gap-1 font-mono font-semibold">
-          {visited.length ? (
-            visited.map((val, i) => (
-              <Badge key={`${val}-${i}`} variant={val === active ? 'default' : 'secondary'} className="text-xs">
-                {val}
-              </Badge>
-            ))
-          ) : (
-            <span className="text-muted-foreground">等待开始</span>
-          )}
-        </div>
-      </div>
-
-      <Alert className="bg-muted/40">
-        <AlertDescription className="text-sm text-foreground">{note}</AlertDescription>
-      </Alert>
+      {visited.length > 0 && (
+        <Card className="bg-muted/30 py-2 shadow-none">
+          <CardContent className="flex flex-wrap items-center justify-between gap-2 px-3 text-xs">
+            <span className="text-muted-foreground">{search ? '路径' : '序列'}</span>
+            <div className="flex flex-wrap items-center gap-1 font-mono font-semibold">
+              {visited.map((val, i) => (
+                <Badge key={`${val}-${i}`} variant={val === active ? 'default' : 'secondary'} className="text-xs">
+                  {val}
+                </Badge>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       <StepControls step={step} length={order.length + 1} onChange={setStep} />
     </div>
@@ -300,6 +274,8 @@ function GraphLabInner({ id }: { id: string }) {
     [inspect, start, current.order]
   )
 
+  const listItems = inspect ? adjacent : current.order
+
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -316,33 +292,30 @@ function GraphLabInner({ id }: { id: string }) {
               }
             }}
           >
-            <ToggleGroupItem value="BFS">BFS 广度优先</ToggleGroupItem>
-            <ToggleGroupItem value="DFS">DFS 深度优先</ToggleGroupItem>
+            <ToggleGroupItem value="BFS">BFS</ToggleGroupItem>
+            <ToggleGroupItem value="DFS">DFS</ToggleGroupItem>
           </ToggleGroup>
         )}
 
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-medium text-muted-foreground">{inspect ? '选择顶点' : '选择起点'}</span>
-          <ToggleGroup
-            type="single"
-            variant="outline"
-            size="sm"
-            value={start}
-            onValueChange={val => {
-              if (val && val in GRAPH_POINTS) {
-                setStart(val as Vertex)
-                setStep(0)
-              }
-            }}
-          >
-            {VERTICES.map(vertex => (
-              <ToggleGroupItem key={vertex} value={vertex}>{vertex}</ToggleGroupItem>
-            ))}
-          </ToggleGroup>
-        </div>
+        <ToggleGroup
+          type="single"
+          variant="outline"
+          size="sm"
+          value={start}
+          onValueChange={val => {
+            if (val && val in GRAPH_POINTS) {
+              setStart(val as Vertex)
+              setStep(0)
+            }
+          }}
+        >
+          {VERTICES.map(vertex => (
+            <ToggleGroupItem key={vertex} value={vertex}>{vertex}</ToggleGroupItem>
+          ))}
+        </ToggleGroup>
       </div>
 
-      <div className="h-[200px] w-full rounded-lg border bg-muted/20">
+      <div className="nodrag nowheel h-[200px] w-full rounded-lg border bg-muted/20">
         <ReactFlow
           nodes={nodes}
           edges={edges}
@@ -366,28 +339,20 @@ function GraphLabInner({ id }: { id: string }) {
         />
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs">
-        <span className="text-muted-foreground">{inspect ? `${start} 的邻接顶点` : '访问顺序'}</span>
-        <div className="flex flex-wrap items-center gap-1 font-mono font-semibold">
-          {(inspect ? adjacent : current.order).length ? (
-            (inspect ? adjacent : current.order).map((v, i) => (
-              <Badge key={`${v}-${i}`} variant={v === active ? 'default' : 'secondary'} className="text-xs">
-                {v}
-              </Badge>
-            ))
-          ) : (
-            <span className="text-muted-foreground">等待开始</span>
-          )}
-        </div>
-      </div>
-
-      <Alert className="bg-muted/40">
-        <AlertDescription className="text-sm text-foreground">
-          {inspect
-            ? `点击任意顶点（当前 ${start}），高亮显示与其直接相连的边和邻居。`
-            : `${mode === 'BFS' ? '待访问队列' : '待处理栈（顶端在前）'}：${current.frontier.join('、') || '为空'}`}
-        </AlertDescription>
-      </Alert>
+      {listItems.length > 0 && (
+        <Card className="bg-muted/30 py-2 shadow-none">
+          <CardContent className="flex flex-wrap items-center justify-between gap-2 px-3 text-xs">
+            <span className="text-muted-foreground">{inspect ? `${start} 邻接` : '访问'}</span>
+            <div className="flex flex-wrap items-center gap-1 font-mono font-semibold">
+              {listItems.map((v, i) => (
+                <Badge key={`${v}-${i}`} variant={v === active ? 'default' : 'secondary'} className="text-xs">
+                  {v}
+                </Badge>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       {!inspect && <StepControls step={step} length={frames.length} onChange={setStep} />}
     </div>

@@ -1,0 +1,67 @@
+# Repository Guidelines (`AGENTS.md`)
+
+## Project Overview
+
+KnowTerra transforms courseware (`PDF` / `PPTX`) and structured knowledge graphs into an interactive document-canvas and tech-tree learning workspace.
+
+- **Backend (`backend/knowterra/`)**: Python 3.11+ FastAPI application serving REST endpoints (`/api/status`, `/api/worlds`, `/api/worlds/:id`, `/api/worlds/:id/sources/:number`, `/api/worlds/:id/nodes/:node_id/progress`, `/api/worlds/:id/chat`) and static frontend assets from `frontend/dist/`. Backed by SQLite (`.data/knowterra.sqlite3` by default), `pypdf`, `python-pptx`, `httpx` (OpenAI-compatible chat/generation endpoint), and built-in Data Structures example curriculum (`example.py`, `example_lessons.py`).
+- **Frontend (`frontend/`)**: Vite 7 + React 19 + TypeScript (strict) + Tailwind CSS v4 + Shadcn UI (`new-york`, Neutral palette) + `@xyflow/react` + `@dagrejs/dagre` + `recharts` + `katex`.
+
+---
+
+## Architecture & UI Rules
+
+1. **Strict Shadcn UI Only**
+   - All UI controls, containers, forms, navigation chrome, buttons, badges, tables, charts, dialogs, sheets, and sliders must use Shadcn UI primitives from `frontend/src/components/ui/` (and `@/components/ui/chart` for Recharts).
+   - Do not create hand-rolled custom controls or custom component stylesheets outside `frontend/src/styles.css` theme tokens and React Flow CSS variable bindings.
+   - Note: `npx shadcn@latest add ...` may emit `import { cn } from "cn"` in this repo setup; always replace `"cn"` with `"@/lib/utils"` after adding primitives.
+
+2. **Two-View Main Workspace**
+   - **`看文档` (`DocumentCanvas.tsx`)**: Default view. Renders all knowledge nodes in the active world simultaneously as connected, full-content Word-style `DocumentCard` components on a single infinite `@xyflow/react` canvas laid out with `@dagrejs/dagre` using measured card heights to prevent overlap. Interactive card regions (`Button`, `ToggleGroup`, `RadioGroup`, `Slider`, `BuiltInLab`, embedded flow diagrams) use `nodrag` / `nowheel` where needed so interactions do not conflict with canvas navigation.
+   - **`总览` (`OverviewAtlas.tsx`)**: Tech-tree dependency DAG displaying compact node cards (region badge, title, completion icon). Clicking any node switches back to `看文档` and centers the viewport on that document card.
+   - Do not reintroduce extra top-level workspace tabs beyond these two views.
+
+3. **Zero Descriptive Fluff / Zero AI-Slop Styling**
+   - Keep UI chrome utilitarian and terse. Do not add decorative `Sparkles` icons, hero taglines, instructional hint bars, `DialogDescription` copy, empty-state helper paragraphs, preset AI prompt pills, or redundant descriptive labels.
+   - The right-hand `问答` drawer (`Tutor.tsx`) stays collapsed by default and opens on user toggle.
+
+4. **Known Library Constraints**
+   - `react-resizable-panels` v4 (`ResizablePanel`) treats numeric `defaultSize` / `minSize` / `maxSize` values as **pixels**, not percentages. Always pass percentage strings (`"70%"`, `"30%"`, `"45%"`).
+   - Nested `@xyflow/react` diagrams inside canvas nodes must isolate pointer/wheel handling (`nodrag nowheel`) and call `fitView` with `ResizeObserver` + low `minZoom` (`0.25`) so containers scale cleanly inside resizable panels.
+
+---
+
+## Development & Verification Commands
+
+Run all commands from the repository root (`KnowTerra/`):
+
+```powershell
+# Install dependencies
+uv sync --locked
+npm --prefix frontend ci
+
+# Start backend dev server (port 8765)
+uv run uvicorn knowterra.main:app --app-dir backend --host 127.0.0.1 --port 8765 --reload --reload-dir backend
+
+# Start frontend dev server (port 5173, proxies /api to 8765)
+npm --prefix frontend run dev
+
+# Type-check and build production bundle (also served directly by FastAPI on /)
+npm --prefix frontend run build
+
+# Run backend unit tests
+uv run python -m unittest discover -s backend/tests
+```
+
+Optional environment variables (configured via root `.env`, copied from `.env.example`):
+- `KNOWTERRA_MODEL_URL`: OpenAI-compatible base URL or full `/chat/completions` URL.
+- `KNOWTERRA_MODEL_NAME`: Chat model identifier.
+- `KNOWTERRA_API_KEY`: API key (optional for unauthenticated local models).
+- `KNOWTERRA_DB_PATH`: Override SQLite database path (defaults to `.data/knowterra.sqlite3`).
+
+---
+
+## Git Workflow
+
+- Active initial v1 development is currently consolidated on `main`.
+- For subsequent features after v1, create a dedicated feature branch off `main` and merge cleanly once tests and builds pass.

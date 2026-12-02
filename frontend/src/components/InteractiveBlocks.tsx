@@ -3,9 +3,8 @@ import {
   Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, useReactFlow,
   type Edge, type Node, type NodeProps,
 } from '@xyflow/react'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
-import { Card, CardContent } from '@/components/ui/card'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import type { Block } from '@/lib/api'
@@ -96,7 +95,7 @@ function FlowDiagram({ items }: { items: Array<{ title: string; text: string }> 
 
   return (
     <div className="space-y-3">
-      <div ref={containerRef} className="h-[118px] w-full rounded-lg border bg-muted/20">
+      <div ref={containerRef} className="nodrag nowheel h-[118px] w-full rounded-lg border bg-muted/20">
         <ReactFlow
           nodes={nodes}
           edges={edges}
@@ -117,15 +116,17 @@ function FlowDiagram({ items }: { items: Array<{ title: string; text: string }> 
         />
       </div>
 
-      <Alert className="bg-muted/40">
-        <AlertTitle className="flex items-center gap-2 text-sm">
-          <Badge variant="outline" className="text-[11px]">步骤 {safeIndex + 1}</Badge>
-          <span>{items[safeIndex].title}</span>
-        </AlertTitle>
-        <AlertDescription aria-live="polite" className="mt-1 text-sm leading-relaxed text-muted-foreground">
+      <Card className="gap-1.5 bg-muted/30 py-3.5 shadow-none">
+        <CardHeader className="px-4 pb-0">
+          <CardTitle className="flex items-center gap-2 text-sm">
+            <Badge variant="outline" className="text-[11px]">{safeIndex + 1}</Badge>
+            <span>{items[safeIndex].title}</span>
+          </CardTitle>
+        </CardHeader>
+        <CardContent aria-live="polite" className="px-4 text-sm leading-relaxed text-muted-foreground">
           {items[safeIndex].text}
-        </AlertDescription>
-      </Alert>
+        </CardContent>
+      </Card>
 
       <StepControls step={safeIndex} length={items.length} onChange={setSelected} />
     </div>
@@ -176,10 +177,7 @@ function CompareDiagram({ items }: { items: Array<{ title: string; text: string 
               )}
             >
               <CardContent className="space-y-1.5 px-4">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-semibold">{item.title}</span>
-                  {isActive && <Badge className="text-[10px]">聚焦</Badge>}
-                </div>
+                <div className="text-sm font-semibold">{item.title}</div>
                 <p className="text-sm leading-relaxed text-muted-foreground">{item.text}</p>
               </CardContent>
             </Card>
@@ -191,8 +189,8 @@ function CompareDiagram({ items }: { items: Array<{ title: string; text: string 
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead className="w-[150px]">对比项</TableHead>
-              <TableHead>核心特征</TableHead>
+              <TableHead className="w-[150px]">项</TableHead>
+              <TableHead>特征</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
