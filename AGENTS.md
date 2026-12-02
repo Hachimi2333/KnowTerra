@@ -36,21 +36,27 @@ KnowTerra transforms courseware (`PDF` / `PPTX`) and structured knowledge graphs
 Run all commands from the repository root (`KnowTerra/`):
 
 ```powershell
-# Install dependencies
-uv sync --locked
+# Initialize .venv and install backend & frontend dependencies
+python scripts/setup.py
+
+# Interactive TUI to configure .env
+python scripts/configure_env.py
+
+# Start both backend (8765) and frontend (5173) dev servers
+python scripts/start_dev.py
+
+# Or install / start manually:
+python -m venv .venv
+.\.venv\Scripts\python -m pip install -r requirements.txt
 npm --prefix frontend ci
-
-# Start backend dev server (port 8765)
-uv run uvicorn knowterra.main:app --app-dir backend --host 127.0.0.1 --port 8765 --reload --reload-dir backend
-
-# Start frontend dev server (port 5173, proxies /api to 8765)
+.\.venv\Scripts\python -m uvicorn knowterra.main:app --app-dir backend --host 127.0.0.1 --port 8765 --reload --reload-dir backend
 npm --prefix frontend run dev
 
 # Type-check and build production bundle (also served directly by FastAPI on /)
 npm --prefix frontend run build
 
 # Run backend unit tests
-uv run python -m unittest discover -s backend/tests
+.\.venv\Scripts\python -m unittest discover -s backend/tests
 ```
 
 Optional environment variables (configured via root `.env`, copied from `.env.example`):
@@ -65,3 +71,4 @@ Optional environment variables (configured via root `.env`, copied from `.env.ex
 
 - Active initial v1 development is currently consolidated on `main`.
 - For subsequent features after v1, create a dedicated feature branch off `main` and merge cleanly once tests and builds pass.
+- Commit after completing each step, following [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `chore:`, `docs:`, `refactor:`, `test:`, etc.).

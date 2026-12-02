@@ -4,17 +4,30 @@
 
 ## 本地启动
 
-需要 Python 3.11 或更高版本、[uv](https://docs.astral.sh/uv/) 和 Node.js 22.12 或更高版本。在仓库根目录安装依赖。
+需要 Python 3.11 或更高版本和 Node.js 22.12 或更高版本。在仓库根目录运行初始化脚本创建 `.venv` 并安装前后端依赖：
 
 ```powershell
-uv sync --locked
+python scripts/setup.py
+```
+
+也可以手动安装依赖：
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python -m pip install -r requirements.txt
 npm --prefix frontend ci
 ```
 
-分别在两个终端启动后端和前端。浏览器打开 [http://127.0.0.1:5173](http://127.0.0.1:5173)。
+运行开发启动脚本同时开启前后端开发服务器，浏览器打开 [http://127.0.0.1:5173](http://127.0.0.1:5173)。
 
 ```powershell
-uv run uvicorn knowterra.main:app --app-dir backend --host 127.0.0.1 --port 8765 --reload --reload-dir backend
+python scripts/start_dev.py
+```
+
+也可以分别在两个终端启动后端和前端：
+
+```powershell
+.\.venv\Scripts\python -m uvicorn knowterra.main:app --app-dir backend --host 127.0.0.1 --port 8765 --reload --reload-dir backend
 ```
 
 ```powershell
@@ -25,7 +38,11 @@ npm --prefix frontend run dev
 
 ## 配置模型
 
-无需模型即可打开内置的《数据结构》示例，体验地图、交互步骤和测验。生成新地图和实时问答需要配置模型。把仓库根目录中的 `.env.example` **复制**为 `.env`，按服务商的配置填写后重启后端。
+无需模型即可打开内置的《数据结构》示例，体验地图、交互步骤和测验。生成新地图和实时问答需要配置模型。可以运行可视化 TUI 配置工具填写 `.env`，也可以把仓库根目录中的 `.env.example` **复制**为 `.env` 手动编辑，完成后重启后端。
+
+```powershell
+python scripts/configure_env.py
+```
 
 | 配置 | 用途 |
 | --- | --- |
@@ -47,7 +64,7 @@ npm --prefix frontend run dev
 内置课程包含 16 张卡片和可直接操作的实验。新导入课件的卡片由模型按原文生成讲解，也可生成可点选的流程或对照图。
 
 ```powershell
-uv run python -m unittest discover -s backend/tests
+.\.venv\Scripts\python -m unittest discover -s backend/tests
 npm --prefix frontend run build
 ```
 
