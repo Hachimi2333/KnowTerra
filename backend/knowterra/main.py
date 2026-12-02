@@ -1,15 +1,28 @@
+import json
 from contextlib import asynccontextmanager
 from pathlib import Path
+from uuid import uuid4
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from .documents import MAX_UPLOAD_BYTES, DocumentError, extract_document
 from .example import EXAMPLE_ID
-from .model import ROOT, ModelError, Settings, generate_world, tutor_answer, tutor_context
-from .schema import ChatRequest, ProgressRequest, WorldDefinition
-from .store import Store
+from .model import ROOT, ModelError, Settings, generate_project, tutor_answer
+from .schema import (
+    ChatTurn,
+    CreateSessionRequest,
+    ProgressRequest,
+    ProjectDefinition,
+    RenameSessionRequest,
+    SendMessageRequest,
+    SourceRef,
+)
+from .store import MaterialRecord, Store
+
+MAX_FILES_PER_PROJECT = 8
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -23,108 +36,262 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="KnowTerra API", lifespan=lifespan)
 
-    def get_world(world_id):
-        row = store.get(world_id)
+    def get_project_row(project_id: str):
+        row = store.get_project(project_id)
         if row is None:
-            raise HTTPException(404, "找不到这个知识世界。")
+            raise HTTPException(404, "找不到这个学习工程。")
         return row
 
-    def definition_of(row):
-        return WorldDefinition.model_validate_json(row["definition"])
+    def definition_of(row) -> ProjectDefinition:
+        return ProjectDefinition.model_validate_json(row["definition"])
 
-    def get_node(definition, node_id):
+    def get_node(definition: ProjectDefinition, node_id: str):
         for region in definition.regions:
             for node in region.nodes:
                 if node.id == node_id:
                     return node, region
-        raise HTTPException(404, "找不到这个知识节点。")
+        raise HTTPException(404, "找不到这个知识卡片。")
 
-    def world_payload(row):
+    def project_payload(row):
         definition = definition_of(row)
+        materials = store.list_materials(row["id"])
+        primary_material_id = materials[0]["id"] if materials else ""
         data = definition.model_dump(mode="json")
         for region in data["regions"]:
             for node in region["nodes"]:
+                if not node.get("source_refs") and primary_material_id:
+                    node["source_refs"] = [
+                        {"material_id": primary_material_id, "page": page}
+                        for page in node.get("source_pages", [])
+                    ]
                 if node["quiz"]:
                     node["quiz"].pop("answer_index")
                     node["quiz"].pop("explanation")
         return {
-            **data, "id": row["id"], "filename": row["filename"], "format": row["format"],
-            "created_at": row["created_at"], "progress": store.progress(row["id"]),
+            **data,
+            "id": row["id"],
+            "format": row["format"],
+            "created_at": row["created_at"],
+            "materials": [
+                {
+                    "id": item["id"],
+                    "filename": item["filename"],
+                    "format": item["format"],
+                    "page_count": item["page_count"],
+                    "created_at": item["created_at"],
+                }
+                for item in materials
+            ],
+            "progress": store.progress(row["id"]),
         }
+
+    async def read_uploads(files: list[UploadFile]) -> list[tuple[str, bytes]]:
+        if not files:
+            raise HTTPException(422, "请至少上传一份 PDF 或 PPTX 资料。")
+        if len(files) > MAX_FILES_PER_PROJECT:
+            raise HTTPException(422, f"单个工程最多同时导入 {MAX_FILES_PER_PROJECT} 份资料。")
+        payloads: list[tuple[str, bytes]] = []
+        for file in files:
+            filename = Path((file.filename or "").replace("\\", "/")).name[:250] or "未命名资料"
+            try:
+                contents = await file.read(MAX_UPLOAD_BYTES + 1)
+            finally:
+                await file.close()
+            if len(contents) > MAX_UPLOAD_BYTES:
+                raise HTTPException(413, f"「{filename}」超过 12 MB，请缩减文件或分段上传。")
+            payloads.append((filename, contents))
+        return payloads
 
     @app.get("/api/status")
     def status():
         return {"model_configured": settings.configured, "example_id": EXAMPLE_ID}
 
-    @app.get("/api/worlds")
-    def worlds():
-        return [dict(row) for row in store.list()]
+    @app.get("/api/projects")
+    def projects():
+        return store.list_projects()
 
-    @app.get("/api/worlds/{world_id}")
-    def world(world_id: str):
-        return world_payload(get_world(world_id))
+    @app.get("/api/projects/{project_id}")
+    def project(project_id: str):
+        return project_payload(get_project_row(project_id))
 
-    @app.post("/api/worlds", status_code=201)
-    async def upload(file: UploadFile = File(...)):
-        filename = Path((file.filename or "").replace("\\", "/")).name[:250]
+    @app.delete("/api/projects/{project_id}")
+    def delete_project(project_id: str):
+        row = get_project_row(project_id)
+        if row["format"] == "example":
+            raise HTTPException(422, "演示工程不支持删除。")
+        store.delete_project(project_id)
+        return {"deleted": True}
+
+    @app.post("/api/projects", status_code=201)
+    async def create_project(
+        files: list[UploadFile] = File(...),
+        title: str | None = Form(None),
+    ):
+        raw_files = await read_uploads(files)
+        clean_title = title.strip()[:80] if title and title.strip() else None
+        material_records: list[MaterialRecord] = []
         try:
-            contents = await file.read(MAX_UPLOAD_BYTES + 1)
-        finally:
-            await file.close()
-        if len(contents) > MAX_UPLOAD_BYTES:
-            raise HTTPException(413, "课件超过 12 MB，请缩减文件或分段上传。")
-        try:
-            kind, pages = await run_in_threadpool(extract_document, filename, contents)
-            definition = await run_in_threadpool(generate_world, settings, filename, pages)
+            for filename, contents in raw_files:
+                kind, pages = await run_in_threadpool(extract_document, filename, contents)
+                material_records.append(MaterialRecord(id=uuid4().hex, filename=filename, format=kind, pages=pages))
+            definition = await run_in_threadpool(generate_project, settings, material_records, clean_title)
         except DocumentError as error:
             raise HTTPException(422, str(error)) from error
         except ModelError as error:
             raise HTTPException(error.status, str(error)) from error
-        world_id = await run_in_threadpool(store.create, definition, filename, kind, pages)
-        return await run_in_threadpool(lambda: world_payload(get_world(world_id)))
+        project_id = await run_in_threadpool(store.create_project, definition, material_records)
+        return await run_in_threadpool(lambda: project_payload(get_project_row(project_id)))
 
-    @app.get("/api/worlds/{world_id}/sources/{number}")
-    def source(world_id: str, number: int):
-        row = get_world(world_id)
+    @app.post("/api/projects/stream")
+    async def create_project_stream(
+        files: list[UploadFile] = File(...),
+        title: str | None = Form(None),
+    ):
+        raw_files = await read_uploads(files)
+        clean_title = title.strip()[:80] if title and title.strip() else None
+
+        def event(payload: dict) -> str:
+            return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+        async def stream():
+            total = len(raw_files)
+            material_records: list[MaterialRecord] = []
+            try:
+                for idx, (filename, contents) in enumerate(raw_files, start=1):
+                    yield event({
+                        "stage": "extracting",
+                        "current": idx,
+                        "total": total,
+                        "filename": filename,
+                        "percent": int((idx - 1) / max(1, total) * 40) + 10,
+                    })
+                    kind, pages = await run_in_threadpool(extract_document, filename, contents)
+                    material_records.append(MaterialRecord(id=uuid4().hex, filename=filename, format=kind, pages=pages))
+
+                yield event({"stage": "generating", "percent": 55})
+                definition = await run_in_threadpool(generate_project, settings, material_records, clean_title)
+
+                yield event({"stage": "saving", "percent": 90})
+                project_id = await run_in_threadpool(store.create_project, definition, material_records)
+                created = await run_in_threadpool(lambda: project_payload(get_project_row(project_id)))
+                yield event({"stage": "done", "percent": 100, "project": created})
+            except (DocumentError, ModelError) as error:
+                yield event({"stage": "error", "detail": str(error)})
+            except Exception:
+                yield event({"stage": "error", "detail": "创建工程失败，请重试。"})
+
+        return StreamingResponse(
+            stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.get("/api/projects/{project_id}/materials/{material_id}")
+    def material_detail(project_id: str, material_id: str):
+        get_project_row(project_id)
+        row = store.get_material(project_id, material_id)
+        if row is None:
+            raise HTTPException(404, "找不到这份工程资料。")
+        pages = store.pages(row)
+        return {
+            "id": row["id"],
+            "project_id": row["project_id"],
+            "filename": row["filename"],
+            "format": row["format"],
+            "page_count": row["page_count"],
+            "created_at": row["created_at"],
+            "pages": [page.model_dump() for page in pages],
+        }
+
+    @app.get("/api/projects/{project_id}/materials/{material_id}/pages/{number}")
+    def material_page(project_id: str, material_id: str, number: int):
+        get_project_row(project_id)
+        row = store.get_material(project_id, material_id)
+        if row is None:
+            raise HTTPException(404, "找不到这份工程资料。")
         for page in store.pages(row):
             if page.number == number:
-                return {**page.model_dump(), "filename": row["filename"], "format": row["format"]}
+                return {
+                    **page.model_dump(),
+                    "material_id": row["id"],
+                    "filename": row["filename"],
+                    "format": row["format"],
+                }
         raise HTTPException(404, "这个来源没有可阅读的文字。")
 
-    @app.post("/api/worlds/{world_id}/nodes/{node_id}/progress")
-    def progress(world_id: str, node_id: str, request: ProgressRequest):
-        node, _ = get_node(definition_of(get_world(world_id)), node_id)
+    @app.post("/api/projects/{project_id}/nodes/{node_id}/progress")
+    def progress(project_id: str, node_id: str, request: ProgressRequest):
+        node, _ = get_node(definition_of(get_project_row(project_id)), node_id)
         if request.action == "mark" and node.quiz:
-            raise HTTPException(422, "完成这个节点的测验后即可点亮。")
+            raise HTTPException(422, "完成这个卡片的测验后即可点亮。")
         if request.action != "answer":
-            return {"progress": store.update_progress(world_id, node_id, request.action)}
+            return {"progress": store.update_progress(project_id, node_id, request.action)}
         quiz = node.quiz
         if quiz is None or request.option is None or request.option >= len(quiz.options):
             raise HTTPException(422, "请选择有效的测验选项。")
         correct = quiz.answer_index == request.option
-        state = store.update_progress(world_id, node_id, request.action, correct, request.option)
+        state = store.update_progress(project_id, node_id, request.action, correct, request.option)
         return {"progress": state, "correct": correct, "explanation": quiz.explanation if correct else ""}
 
-    @app.post("/api/worlds/{world_id}/chat")
-    def chat(world_id: str, request: ChatRequest):
-        row = get_world(world_id)
+    @app.get("/api/projects/{project_id}/sessions")
+    def list_sessions(project_id: str):
+        get_project_row(project_id)
+        return store.list_sessions(project_id)
+
+    @app.post("/api/projects/{project_id}/sessions", status_code=201)
+    def create_session(project_id: str, request: CreateSessionRequest | None = None):
+        get_project_row(project_id)
+        return store.create_session(project_id, request.title if request else None)
+
+    @app.get("/api/projects/{project_id}/sessions/{session_id}")
+    def get_session(project_id: str, session_id: str):
+        get_project_row(project_id)
+        session = store.get_session(project_id, session_id)
+        if session is None:
+            raise HTTPException(404, "找不到这个对话会话。")
+        return session
+
+    @app.patch("/api/projects/{project_id}/sessions/{session_id}")
+    def rename_session(project_id: str, session_id: str, request: RenameSessionRequest):
+        get_project_row(project_id)
+        updated = store.rename_session(project_id, session_id, request.title)
+        if updated is None:
+            raise HTTPException(404, "找不到这个对话会话。")
+        return updated
+
+    @app.delete("/api/projects/{project_id}/sessions/{session_id}")
+    def delete_session(project_id: str, session_id: str):
+        get_project_row(project_id)
+        if not store.delete_session(project_id, session_id):
+            raise HTTPException(404, "找不到这个对话会话。")
+        return {"deleted": True}
+
+    @app.post("/api/projects/{project_id}/sessions/{session_id}/messages")
+    def send_message(project_id: str, session_id: str, request: SendMessageRequest):
+        row = get_project_row(project_id)
+        session = store.get_session(project_id, session_id)
+        if session is None:
+            raise HTTPException(404, "找不到这个对话会话。")
         definition = definition_of(row)
-        region = None
+        materials = store.list_material_records(project_id)
         node = None
         if request.node_id:
-            node, region = get_node(definition, request.node_id)
-        elif request.region_id:
-            region = next((item for item in definition.regions if item.id == request.region_id), None)
-            if not region:
-                raise HTTPException(404, "找不到这个知识区域。")
-        preferred = set(node.source_pages) if node else set()
-        if region and not preferred:
-            preferred = {number for item in region.nodes for number in item.source_pages}
-        pages = tutor_context(store.pages(row), request.question, preferred)
+            node, _ = get_node(definition, request.node_id)
+            if not node.source_refs and materials:
+                node.source_refs = [SourceRef(material_id=materials[0].id, page=page) for page in node.source_pages]
+        history = [ChatTurn(role=msg["role"], text=msg["text"][:2800]) for msg in session["messages"]]
         try:
-            return tutor_answer(settings, definition.title, region.title if region else "世界总览", node, pages, request)
+            answer = tutor_answer(settings, definition.title, node, materials, request.question, history)
         except ModelError as error:
             raise HTTPException(error.status, str(error)) from error
+        return store.append_chat_turn(
+            project_id,
+            session_id,
+            request.question,
+            answer.text,
+            node.id if node else None,
+            answer.citations,
+        )
 
     frontend = ROOT / "frontend" / "dist"
     if frontend.is_dir():

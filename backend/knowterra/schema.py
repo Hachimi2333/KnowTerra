@@ -55,13 +55,25 @@ class Quiz(BaseModel):
         return self
 
 
+class SourceRef(BaseModel):
+    material_id: Identifier
+    page: PageNumber
+
+
 class Node(BaseModel):
     id: Identifier
     title: ShortText
     summary: BodyText
-    source_pages: Annotated[list[PageNumber], Field(min_length=1, max_length=6)]
+    source_pages: Annotated[list[PageNumber], Field(max_length=12)] = Field(default_factory=list)
+    source_refs: Annotated[list[SourceRef], Field(max_length=12)] = Field(default_factory=list)
     blocks: Annotated[list[Block], Field(min_length=1, max_length=6)]
     quiz: Quiz | None = None
+
+    @model_validator(mode="after")
+    def valid_sources(self):
+        if not self.source_pages and not self.source_refs:
+            raise ValueError("Node must cite at least one source page")
+        return self
 
 
 class Region(BaseModel):
@@ -77,7 +89,7 @@ class Edge(BaseModel):
     label: ShortText
 
 
-class WorldDefinition(BaseModel):
+class ProjectDefinition(BaseModel):
     title: ShortText
     description: BodyText
     regions: Annotated[list[Region], Field(min_length=1, max_length=7)]
@@ -103,14 +115,24 @@ class WorldDefinition(BaseModel):
         return self
 
 
+WorldDefinition = ProjectDefinition
+
+
 class SourcePage(BaseModel):
     number: PageNumber
     text: str
 
 
+class CitationRef(BaseModel):
+    material_id: Identifier
+    filename: str
+    format: Literal["example", "pdf", "pptx"]
+    page: PageNumber
+
+
 class Answer(BaseModel):
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=6000)]
-    citations: Annotated[list[PageNumber], Field(max_length=8)] = Field(default_factory=list)
+    citations: Annotated[list[CitationRef], Field(max_length=10)] = Field(default_factory=list)
 
 
 class ChatTurn(BaseModel):
@@ -118,11 +140,17 @@ class ChatTurn(BaseModel):
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2800)]
 
 
-class ChatRequest(BaseModel):
+class CreateSessionRequest(BaseModel):
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)] | None = None
+
+
+class RenameSessionRequest(BaseModel):
+    title: ShortText
+
+
+class SendMessageRequest(BaseModel):
     question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1500)]
     node_id: Identifier | None = None
-    region_id: Identifier | None = None
-    history: Annotated[list[ChatTurn], Field(max_length=8)] = Field(default_factory=list)
 
 
 class ProgressRequest(BaseModel):

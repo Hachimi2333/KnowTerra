@@ -42,21 +42,22 @@ def pptx_fixture():
     return output.getvalue()
 
 
-WORLD = {
-    "title": "二叉树课件",
-    "description": "关于树和遍历的知识地图。",
-    "regions": [{"id": "trees", "title": "树", "summary": "认识树。", "nodes": [{
-        "id": "binary-tree", "title": "二叉树", "summary": "每个节点最多两个孩子。",
-        "source_pages": [2], "blocks": [
-            {"type": "text", "title": "定义", "text": "二叉树的子节点数量有上限。"},
-            {"type": "diagram", "title": "子节点的位置", "layout": "compare", "items": [
-                {"title": "左孩子", "text": "占用左侧位置。"},
-                {"title": "右孩子", "text": "占用右侧位置。"},
-            ]},
-        ],
-        "quiz": {"question": "最多有几个孩子？", "options": ["1 个", "2 个"], "answer_index": 1, "explanation": "每个节点最多两个孩子。"},
-    }]}],
-}
+def make_world(source_pages):
+    return {
+        "title": "二叉树工程",
+        "description": "关于树和遍历的知识图谱。",
+        "regions": [{"id": "trees", "title": "树", "summary": "认识树。", "nodes": [{
+            "id": "binary-tree", "title": "二叉树", "summary": "每个节点最多两个孩子。",
+            "source_pages": source_pages, "blocks": [
+                {"type": "text", "title": "定义", "text": "二叉树的子节点数量有上限。"},
+                {"type": "diagram", "title": "子节点的位置", "layout": "compare", "items": [
+                    {"title": "左孩子", "text": "占用左侧位置。"},
+                    {"title": "右孩子", "text": "占用右侧位置。"},
+                ]},
+            ],
+            "quiz": {"question": "最多有几个孩子？", "options": ["1 个", "2 个"], "answer_index": 1, "explanation": "每个节点最多两个孩子。"},
+        }]}],
+    }
 
 
 class ModelStub(BaseHTTPRequestHandler):
@@ -66,9 +67,16 @@ class ModelStub(BaseHTTPRequestHandler):
         messages = request["messages"]
         context = messages[-1]["content"]
         if "教育内容编辑" in messages[0]["content"]:
-            content = WORLD if "[来源 2]" in context else {"unexpected": True}
+            if "[来源 1｜" in context and "[来源 2｜" in context:
+                content = make_world([1, 2])
+            elif "[来源 2]" in context:
+                content = make_world([2])
+            else:
+                content = {"unexpected": True}
         elif "太阳" in context:
-            content = {"text": "当前课件没有足够信息回答这个问题。", "citations": []}
+            content = {"text": "当前资料没有足够信息回答这个问题。", "citations": []}
+        elif "[来源 1｜" in context:
+            content = {"text": "二叉树的每个节点最多有两个孩子。", "citations": [1, 2, 99]}
         else:
             content = {"text": "二叉树的每个节点最多有两个孩子。", "citations": [2, 99, 2]}
         reply = json.dumps({"choices": [{"message": {"content": json.dumps(content, ensure_ascii=False)}}]}).encode()
@@ -88,7 +96,7 @@ class DemoTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.database = Path(temp.name) / "local.sqlite3"
 
-    def test_real_documents_model_protocol_and_restored_progress(self):
+    def test_projects_multi_materials_sessions_and_restored_state(self):
         with ThreadingHTTPServer(("127.0.0.1", 0), ModelStub) as provider:
             provider.requests = []
             worker = Thread(target=provider.serve_forever, daemon=True)
@@ -98,22 +106,37 @@ class DemoTests(unittest.TestCase):
                 ids = []
                 with TestClient(create_app(settings)) as client:
                     for filename, data in [("course.pdf", pdf_fixture()), ("course.pptx", pptx_fixture())]:
-                        response = client.post("/api/worlds", files={"file": (filename, data)})
+                        response = client.post("/api/projects", files=[("files", (filename, data))])
                         self.assertEqual(response.status_code, 201, response.text)
-                        world = response.json()
-                        world_id = world["id"]
-                        ids.append(world_id)
-                        base = f"/api/worlds/{world_id}"
-                        node = world["regions"][0]["nodes"][0]
-                        self.assertEqual(node["source_pages"], [2])
+                        project = response.json()
+                        project_id = project["id"]
+                        ids.append(project_id)
+                        base = f"/api/projects/{project_id}"
+                        mat_id = project["materials"][0]["id"]
+                        node = project["regions"][0]["nodes"][0]
+                        self.assertEqual(node["source_refs"], [{"material_id": mat_id, "page": 2}])
                         self.assertEqual(node["blocks"][1]["items"][1]["title"], "右孩子")
                         self.assertNotIn("answer_index", node["quiz"])
-                        self.assertIn("two children", client.get(f"{base}/sources/2").json()["text"])
-                        self.assertEqual(client.get(f"{base}/sources/1").status_code, 404)
-                        chat = client.post(f"{base}/chat", json={"question": "什么是二叉树？", "node_id": node["id"]})
-                        self.assertEqual(chat.json()["citations"], [2])
-                        outside = client.post(f"{base}/chat", json={"question": "太阳有多重？", "node_id": node["id"]})
-                        self.assertEqual(outside.json()["citations"], [])
+                        self.assertIn("two children", client.get(f"{base}/materials/{mat_id}/pages/2").json()["text"])
+                        self.assertEqual(client.get(f"{base}/materials/{mat_id}/pages/1").status_code, 404)
+                        self.assertEqual(len(client.get(f"{base}/materials/{mat_id}").json()["pages"]), 1)
+
+                        session = client.post(f"{base}/sessions").json()
+                        session_id = session["id"]
+                        chat = client.post(
+                            f"{base}/sessions/{session_id}/messages",
+                            json={"question": "什么是二叉树？", "node_id": node["id"]},
+                        ).json()
+                        self.assertEqual(chat["assistant_message"]["citations"][0]["page"], 2)
+                        self.assertEqual(chat["session"]["title"], "什么是二叉树？")
+
+                        outside = client.post(
+                            f"{base}/sessions/{session_id}/messages",
+                            json={"question": "太阳有多重？", "node_id": None},
+                        ).json()
+                        self.assertEqual(outside["assistant_message"]["citations"], [])
+                        self.assertIsNone(outside["user_message"]["node_id"])
+
                         progress_path = f"{base}/nodes/{node['id']}/progress"
                         self.assertEqual(client.post(progress_path, json={"action": "mark"}).status_code, 422)
                         wrong = client.post(progress_path, json={"action": "answer", "option": 0}).json()
@@ -121,47 +144,118 @@ class DemoTests(unittest.TestCase):
                         right = client.post(progress_path, json={"action": "answer", "option": 1}).json()
                         self.assertTrue(right["progress"]["mastered"])
                         self.assertEqual(right["progress"]["attempts"], 2)
+
+                    stream_res = client.post(
+                        "/api/projects/stream",
+                        data={"title": "多资料联合工程"},
+                        files=[
+                            ("files", ("part1.pdf", pdf_fixture())),
+                            ("files", ("part2.pptx", pptx_fixture())),
+                        ],
+                    )
+                    self.assertEqual(stream_res.status_code, 200)
+                    events = [
+                        json.loads(line[6:])
+                        for line in stream_res.text.splitlines()
+                        if line.startswith("data: ")
+                    ]
+                    self.assertEqual([evt["stage"] for evt in events[:3]], ["extracting", "extracting", "generating"])
+                    self.assertEqual(events[-1]["stage"], "done")
+                    multi_project = events[-1]["project"]
+                    self.assertEqual(multi_project["title"], "多资料联合工程")
+                    self.assertEqual(len(multi_project["materials"]), 2)
+                    ids.append(multi_project["id"])
+
                 for path, authorization, request in provider.requests:
                     self.assertEqual(path, "/v1/chat/completions")
                     self.assertEqual(authorization, "Bearer qa-fixture")
                     self.assertEqual(request["model"], "qa-model")
+
                 with TestClient(create_app(settings)) as restarted:
-                    for world_id in ids:
-                        progress = restarted.get(f"/api/worlds/{world_id}").json()["progress"]["binary-tree"]
+                    for project_id in ids[:2]:
+                        loaded = restarted.get(f"/api/projects/{project_id}").json()
+                        progress = loaded["progress"]["binary-tree"]
                         self.assertTrue(progress["explored"])
                         self.assertEqual(progress["selected_option"], 1)
+                        sessions = restarted.get(f"/api/projects/{project_id}/sessions").json()
+                        self.assertEqual(len(sessions), 1)
+                        detail = restarted.get(f"/api/projects/{project_id}/sessions/{sessions[0]['id']}").json()
+                        self.assertEqual(len(detail["messages"]), 4)
             finally:
                 provider.shutdown()
                 worker.join()
 
-    def test_offline_example_and_useful_errors(self):
+    def test_offline_example_errors_and_legacy_migration(self):
         with TestClient(create_app(Settings(database=self.database))) as client:
             status = client.get("/api/status").json()
             self.assertFalse(status["model_configured"])
-            base = f"/api/worlds/{status['example_id']}"
-            world = client.get(base).json()
-            self.assertEqual(world["format"], "example")
+            base = f"/api/projects/{status['example_id']}"
+            project = client.get(base).json()
+            self.assertEqual(project["format"], "example")
+            self.assertEqual(project["title"], "[演示]数据结构")
+            self.assertEqual(project["materials"][0]["filename"], "[演示]数据结构")
+            self.assertEqual(client.delete(base).status_code, 422)
+
             mark = client.post(f"{base}/nodes/merge/progress", json={"action": "mark"}).json()["progress"]
             self.assertTrue(mark["explored"])
             self.assertFalse(mark["mastered"])
-            self.assertEqual(client.post(f"{base}/chat", json={"question": "你好"}).status_code, 503)
-            no_text = client.post("/api/worlds", files={"file": ("blank.pdf", pdf_fixture(with_text=False))})
+
+            session = client.post(f"{base}/sessions").json()
+            self.assertEqual(
+                client.post(f"{base}/sessions/{session['id']}/messages", json={"question": "你好"}).status_code,
+                503,
+            )
+            self.assertTrue(client.delete(f"{base}/sessions/{session['id']}").json()["deleted"])
+
+            no_text = client.post("/api/projects", files=[("files", ("blank.pdf", pdf_fixture(with_text=False)))])
             self.assertEqual(no_text.status_code, 422)
             self.assertIn("未找到可提取的文字", no_text.json()["detail"])
-            no_model = client.post("/api/worlds", files={"file": ("course.pptx", pptx_fixture())})
+
+            no_model = client.post("/api/projects", files=[("files", ("course.pptx", pptx_fixture()))])
             self.assertEqual(no_model.status_code, 503)
-            self.assertEqual(len(client.get("/api/worlds").json()), 1)
+            self.assertEqual(len(client.get("/api/projects").json()), 1)
 
-        with closing(sqlite3.connect(self.database)) as db, db:
-            row = db.execute("SELECT definition FROM worlds WHERE format = 'example'").fetchone()
-            legacy = json.loads(row[0])
-            legacy["regions"][0]["nodes"][0]["blocks"] = [{"type": "text", "title": "概念导读", "text": "旧示例。"}]
-            db.execute("UPDATE worlds SET definition = ? WHERE format = 'example'", (json.dumps(legacy),))
+        legacy_db = self.database.parent / "legacy.sqlite3"
+        with closing(sqlite3.connect(legacy_db)) as db, db:
+            db.executescript("""
+                CREATE TABLE worlds (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    filename TEXT NOT NULL,
+                    format TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    definition TEXT NOT NULL,
+                    source_pages TEXT NOT NULL
+                );
+                CREATE TABLE progress (
+                    world_id TEXT NOT NULL,
+                    node_id TEXT NOT NULL,
+                    explored INTEGER NOT NULL DEFAULT 0,
+                    mastered INTEGER NOT NULL DEFAULT 0,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    selected_option INTEGER,
+                    PRIMARY KEY (world_id, node_id)
+                );
+            """)
+            db.execute(
+                "INSERT INTO worlds (id, title, filename, format, definition, source_pages) VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    "custom-old",
+                    "二叉树工程",
+                    "legacy.pdf",
+                    "pdf",
+                    json.dumps(make_world([2]), ensure_ascii=False),
+                    json.dumps([{"number": 2, "text": "Legacy page text"}], ensure_ascii=False),
+                ),
+            )
+            db.execute("INSERT INTO progress VALUES ('custom-old', 'binary-tree', 1, 1, 3, 1)")
 
-        with TestClient(create_app(Settings(database=self.database))) as restarted:
-            refreshed = restarted.get(base).json()
-            self.assertEqual(refreshed["regions"][0]["nodes"][0]["blocks"][0]["title"], "原理与方法")
-            self.assertTrue(refreshed["progress"]["merge"]["explored"])
+        with TestClient(create_app(Settings(database=legacy_db))) as migrated:
+            loaded = migrated.get("/api/projects/custom-old").json()
+            self.assertEqual(loaded["title"], "二叉树工程")
+            self.assertEqual(loaded["materials"][0]["filename"], "legacy.pdf")
+            self.assertTrue(loaded["progress"]["binary-tree"]["mastered"])
+            self.assertEqual(loaded["progress"]["binary-tree"]["attempts"], 3)
 
 
 if __name__ == "__main__":

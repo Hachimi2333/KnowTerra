@@ -1,8 +1,10 @@
 from .example_lessons import teaching_blocks
-from .schema import SourcePage, WorldDefinition
+from .schema import ProjectDefinition, SourcePage
 
 EXAMPLE_ID = "data-structures"
-EXAMPLE_FILENAME = "数据结构｜知洲自编讲义"
+EXAMPLE_MATERIAL_ID = "data-structures-doc"
+EXAMPLE_TITLE = "[演示]数据结构"
+EXAMPLE_FILENAME = "[演示]数据结构"
 
 EXAMPLE_PAGES = [
     SourcePage(number=1, text="数组用连续地址保存一系列元素。已知起始地址、单元长度和下标，可以直接计算元素位置，因此按下标访问为 O(1)。在数组中部插入通常需要移动后续元素。"),
@@ -22,6 +24,7 @@ def node(identifier, title, page, text, *, quiz=None, extra=()):
         "title": title,
         "summary": text,
         "source_pages": [page],
+        "source_refs": [{"material_id": EXAMPLE_MATERIAL_ID, "page": page}],
         "blocks": [*teaching_blocks(identifier), *extra],
     }
     if quiz:
@@ -41,7 +44,7 @@ TRAVERSAL_STEPS = {
 }
 
 
-def example_world() -> WorldDefinition:
+def example_project() -> ProjectDefinition:
     regions = [
         {"id": "linear", "title": "线性结构", "summary": "从连续存储到按顺序取出的数据结构。", "nodes": [
             node("array", "数组", 1, "数组把元素放在连续位置。知道下标就能计算地址，但中间插入通常要移动其他元素。", quiz=("按下标读取数组元素的时间复杂度是？", ["O(log n)", "O(1)", "O(n)"], 1, "下标可直接换算成存储偏移，一次定位即可。")),
@@ -75,9 +78,12 @@ def example_world() -> WorldDefinition:
         ("merge", "quick"), ("quick", "stability"), ("queue", "bfs"),
         ("stack", "dfs"), ("array", "insertion"), ("binary-tree", "graph"),
     ]
-    return WorldDefinition.model_validate({
-        "title": "数据结构",
+    return ProjectDefinition.model_validate({
+        "title": EXAMPLE_TITLE,
         "description": "从线性结构出发，穿过树与图的分岔，抵达排序算法。",
         "regions": regions,
         "edges": [{"source": source, "target": target, "label": "知识关联"} for source, target in connections],
     })
+
+
+example_world = example_project

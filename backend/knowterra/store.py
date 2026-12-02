@@ -1,11 +1,20 @@
 import json
 import sqlite3
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
-from .example import EXAMPLE_FILENAME, EXAMPLE_ID, EXAMPLE_PAGES, example_world
-from .schema import SourcePage, WorldDefinition
+from .example import EXAMPLE_FILENAME, EXAMPLE_ID, EXAMPLE_MATERIAL_ID, EXAMPLE_PAGES, example_project
+from .schema import CitationRef, ProjectDefinition, SourcePage
+
+
+@dataclass(frozen=True)
+class MaterialRecord:
+    id: str
+    filename: str
+    format: str
+    pages: list[SourcePage]
 
 
 class Store:
@@ -27,35 +36,72 @@ class Store:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connection() as db:
             db.execute("PRAGMA journal_mode = WAL")
+            self._migrate_legacy_tables(db)
             db.executescript("""
-                CREATE TABLE IF NOT EXISTS worlds (
+                CREATE TABLE IF NOT EXISTS projects (
                     id TEXT PRIMARY KEY,
                     title TEXT NOT NULL,
-                    filename TEXT NOT NULL,
                     format TEXT NOT NULL,
                     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    definition TEXT NOT NULL,
-                    source_pages TEXT NOT NULL
+                    definition TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS materials (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    filename TEXT NOT NULL,
+                    format TEXT NOT NULL,
+                    page_count INTEGER NOT NULL,
+                    source_pages TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
                 CREATE TABLE IF NOT EXISTS progress (
-                    world_id TEXT NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
                     node_id TEXT NOT NULL,
                     explored INTEGER NOT NULL DEFAULT 0,
                     mastered INTEGER NOT NULL DEFAULT 0,
                     attempts INTEGER NOT NULL DEFAULT 0,
                     selected_option INTEGER,
-                    PRIMARY KEY (world_id, node_id)
+                    PRIMARY KEY (project_id, node_id)
+                );
+                CREATE TABLE IF NOT EXISTS chat_sessions (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    title TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE TABLE IF NOT EXISTS chat_messages (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+                    role TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    node_id TEXT,
+                    citations TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
             """)
-            example = example_world()
-            seeded = self.insert(db, EXAMPLE_ID, example, EXAMPLE_FILENAME, "example", EXAMPLE_PAGES, seed=True)
+            self._import_legacy_rows(db)
+            example = example_project()
+            seeded = self._insert_project(
+                db,
+                EXAMPLE_ID,
+                example,
+                "example",
+                [MaterialRecord(EXAMPLE_MATERIAL_ID, EXAMPLE_FILENAME, "example", EXAMPLE_PAGES)],
+                seed=True,
+            )
             if not seeded:
                 definition = example.model_dump_json()
                 db.execute(
-                    "UPDATE worlds SET definition = ? WHERE id = ? AND format = 'example' AND definition != ?",
-                    (definition, EXAMPLE_ID, definition),
+                    "UPDATE projects SET title = ?, definition = ? WHERE id = ? AND format = 'example' AND (title != ? OR definition != ?)",
+                    (example.title, definition, EXAMPLE_ID, example.title, definition),
                 )
-            if seeded:
+                db.execute(
+                    "UPDATE materials SET filename = ? WHERE id = ? AND project_id = ? AND filename != ?",
+                    (EXAMPLE_FILENAME, EXAMPLE_MATERIAL_ID, EXAMPLE_ID, EXAMPLE_FILENAME),
+                )
+            else:
                 db.executemany("INSERT INTO progress VALUES (?, ?, 1, ?, ?, ?)", [
                     (EXAMPLE_ID, "array", 1, 1, 1),
                     (EXAMPLE_ID, "list", 0, 0, None),
@@ -65,55 +111,341 @@ class Store:
                 ])
 
     @staticmethod
-    def insert(db, world_id, definition, filename, format, pages, *, seed=False):
-        statement = "INSERT OR IGNORE" if seed else "INSERT"
-        result = db.execute(
-            f"{statement} INTO worlds (id, title, filename, format, definition, source_pages) VALUES (?, ?, ?, ?, ?, ?)",
-            (world_id, definition.title, filename, format, definition.model_dump_json(), json.dumps([page.model_dump() for page in pages], ensure_ascii=False)),
-        )
-        return result.rowcount == 1
-
-    def create(self, definition: WorldDefinition, filename: str, format: str, pages: list[SourcePage]) -> str:
-        world_id = uuid4().hex
-        with self.connection() as db:
-            self.insert(db, world_id, definition, filename, format, pages)
-        return world_id
-
-    def list(self):
-        with self.connection() as db:
-            return db.execute("SELECT id, title, filename, format, created_at FROM worlds ORDER BY format = 'example', created_at DESC, rowid DESC").fetchall()
-
-    def get(self, world_id):
-        with self.connection() as db:
-            return db.execute("SELECT * FROM worlds WHERE id = ?", (world_id,)).fetchone()
+    def _table_exists(db: sqlite3.Connection, name: str) -> bool:
+        row = db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)).fetchone()
+        return row is not None
 
     @staticmethod
-    def pages(row):
+    def _table_columns(db: sqlite3.Connection, name: str) -> set[str]:
+        return {row["name"] for row in db.execute(f"PRAGMA table_info({name})").fetchall()}
+
+    def _migrate_legacy_tables(self, db: sqlite3.Connection):
+        if self._table_exists(db, "progress") and "world_id" in self._table_columns(db, "progress"):
+            db.execute("ALTER TABLE progress RENAME TO legacy_progress")
+
+    def _import_legacy_rows(self, db: sqlite3.Connection):
+        if self._table_exists(db, "worlds"):
+            for row in db.execute("SELECT * FROM worlds").fetchall():
+                exists = db.execute("SELECT 1 FROM projects WHERE id = ?", (row["id"],)).fetchone()
+                if exists:
+                    continue
+                is_example = row["format"] == "example"
+                material_id = EXAMPLE_MATERIAL_ID if is_example else uuid4().hex
+                definition = json.loads(row["definition"])
+                for region in definition.get("regions", []):
+                    for item in region.get("nodes", []):
+                        if not item.get("source_refs"):
+                            item["source_refs"] = [{"material_id": material_id, "page": page} for page in item.get("source_pages", [])]
+                pages = json.loads(row["source_pages"])
+                db.execute(
+                    "INSERT INTO projects (id, title, format, created_at, definition) VALUES (?, ?, ?, ?, ?)",
+                    (row["id"], row["title"], "example" if is_example else "custom", row["created_at"], json.dumps(definition, ensure_ascii=False)),
+                )
+                db.execute(
+                    "INSERT INTO materials (id, project_id, sort_order, filename, format, page_count, source_pages, created_at) VALUES (?, ?, 0, ?, ?, ?, ?, ?)",
+                    (material_id, row["id"], row["filename"], row["format"], len(pages), row["source_pages"], row["created_at"]),
+                )
+            db.execute("DROP TABLE worlds")
+
+        if self._table_exists(db, "legacy_progress"):
+            db.execute("""
+                INSERT OR IGNORE INTO progress (project_id, node_id, explored, mastered, attempts, selected_option)
+                SELECT world_id, node_id, explored, mastered, attempts, selected_option
+                FROM legacy_progress
+                WHERE world_id IN (SELECT id FROM projects)
+            """)
+            db.execute("DROP TABLE legacy_progress")
+
+    @staticmethod
+    def _insert_project(
+        db: sqlite3.Connection,
+        project_id: str,
+        definition: ProjectDefinition,
+        project_format: str,
+        materials: list[MaterialRecord],
+        *,
+        seed: bool = False,
+    ) -> bool:
+        statement = "INSERT OR IGNORE" if seed else "INSERT"
+        result = db.execute(
+            f"{statement} INTO projects (id, title, format, definition) VALUES (?, ?, ?, ?)",
+            (project_id, definition.title, project_format, definition.model_dump_json()),
+        )
+        if result.rowcount != 1:
+            return False
+        for index, material in enumerate(materials):
+            db.execute(
+                "INSERT INTO materials (id, project_id, sort_order, filename, format, page_count, source_pages) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    material.id,
+                    project_id,
+                    index,
+                    material.filename,
+                    material.format,
+                    len(material.pages),
+                    json.dumps([page.model_dump() for page in material.pages], ensure_ascii=False),
+                ),
+            )
+        return True
+
+    def create_project(self, definition: ProjectDefinition, materials: list[MaterialRecord]) -> str:
+        project_id = uuid4().hex
+        with self.connection() as db:
+            self._insert_project(db, project_id, definition, "custom", materials)
+        return project_id
+
+    def delete_project(self, project_id: str) -> bool:
+        with self.connection() as db:
+            result = db.execute("DELETE FROM projects WHERE id = ? AND format != 'example'", (project_id,))
+            return result.rowcount == 1
+
+    def list_projects(self):
+        with self.connection() as db:
+            rows = db.execute("""
+                SELECT
+                    p.id,
+                    p.title,
+                    p.format,
+                    p.created_at,
+                    p.definition,
+                    (SELECT COUNT(*) FROM materials m WHERE m.project_id = p.id) AS material_count,
+                    (SELECT COUNT(*) FROM progress pr WHERE pr.project_id = p.id AND pr.explored = 1) AS explored_count
+                FROM projects p
+                ORDER BY p.format = 'example', p.created_at DESC, p.rowid DESC
+            """).fetchall()
+            summaries = []
+            for row in rows:
+                data = json.loads(row["definition"])
+                node_count = sum(len(region.get("nodes", [])) for region in data.get("regions", []))
+                summaries.append({
+                    "id": row["id"],
+                    "title": row["title"],
+                    "format": row["format"],
+                    "created_at": row["created_at"],
+                    "material_count": row["material_count"],
+                    "node_count": node_count,
+                    "explored_count": row["explored_count"],
+                })
+            return summaries
+
+    def get_project(self, project_id: str):
+        with self.connection() as db:
+            return db.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+
+    def list_materials(self, project_id: str):
+        with self.connection() as db:
+            return db.execute(
+                "SELECT id, project_id, sort_order, filename, format, page_count, created_at FROM materials WHERE project_id = ? ORDER BY sort_order ASC, rowid ASC",
+                (project_id,),
+            ).fetchall()
+
+    def list_material_records(self, project_id: str) -> list[MaterialRecord]:
+        with self.connection() as db:
+            rows = db.execute(
+                "SELECT id, filename, format, source_pages FROM materials WHERE project_id = ? ORDER BY sort_order ASC, rowid ASC",
+                (project_id,),
+            ).fetchall()
+        return [
+            MaterialRecord(
+                id=row["id"],
+                filename=row["filename"],
+                format=row["format"],
+                pages=[SourcePage.model_validate(page) for page in json.loads(row["source_pages"])],
+            )
+            for row in rows
+        ]
+
+    def get_material(self, project_id: str, material_id: str):
+        with self.connection() as db:
+            return db.execute(
+                "SELECT * FROM materials WHERE project_id = ? AND id = ?",
+                (project_id, material_id),
+            ).fetchone()
+
+    @staticmethod
+    def pages(row) -> list[SourcePage]:
         return [SourcePage.model_validate(page) for page in json.loads(row["source_pages"])]
 
     @staticmethod
     def progress_record(row):
         return {
-            "explored": bool(row["explored"]), "mastered": bool(row["mastered"]),
-            "attempts": row["attempts"], "selected_option": row["selected_option"],
+            "explored": bool(row["explored"]),
+            "mastered": bool(row["mastered"]),
+            "attempts": row["attempts"],
+            "selected_option": row["selected_option"],
         }
 
-    def progress(self, world_id):
+    def progress(self, project_id: str):
         with self.connection() as db:
-            rows = db.execute("SELECT * FROM progress WHERE world_id = ?", (world_id,)).fetchall()
+            rows = db.execute("SELECT * FROM progress WHERE project_id = ?", (project_id,)).fetchall()
             return {row["node_id"]: self.progress_record(row) for row in rows}
 
-    def update_progress(self, world_id, node_id, action, correct=False, option=None):
+    def update_progress(self, project_id: str, node_id: str, action: str, correct: bool = False, option: int | None = None):
         explored = action == "mark" or correct
         with self.connection() as db:
             db.execute("""
                 INSERT INTO progress VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(world_id, node_id) DO UPDATE SET
+                ON CONFLICT(project_id, node_id) DO UPDATE SET
                     explored = MAX(progress.explored, excluded.explored),
                     mastered = MAX(progress.mastered, excluded.mastered),
                     attempts = progress.attempts + excluded.attempts,
                     selected_option = CASE WHEN progress.mastered AND NOT excluded.mastered
                         THEN progress.selected_option ELSE COALESCE(excluded.selected_option, progress.selected_option) END
-                """, (world_id, node_id, explored, correct, action == "answer", option))
-            row = db.execute("SELECT * FROM progress WHERE world_id = ? AND node_id = ?", (world_id, node_id)).fetchone()
+                """, (project_id, node_id, explored, correct, action == "answer", option))
+            row = db.execute("SELECT * FROM progress WHERE project_id = ? AND node_id = ?", (project_id, node_id)).fetchone()
             return self.progress_record(row)
+
+    def list_sessions(self, project_id: str):
+        with self.connection() as db:
+            rows = db.execute("""
+                SELECT
+                    s.id,
+                    s.project_id,
+                    s.title,
+                    s.created_at,
+                    s.updated_at,
+                    (SELECT COUNT(*) FROM chat_messages m WHERE m.session_id = s.id) AS message_count
+                FROM chat_sessions s
+                WHERE s.project_id = ?
+                ORDER BY s.updated_at DESC, s.rowid DESC
+            """, (project_id,)).fetchall()
+            return [dict(row) for row in rows]
+
+    def create_session(self, project_id: str, title: str | None = None) -> dict:
+        session_id = uuid4().hex
+        session_title = (title or "").strip()[:80] or "新对话"
+        with self.connection() as db:
+            db.execute(
+                "INSERT INTO chat_sessions (id, project_id, title) VALUES (?, ?, ?)",
+                (session_id, project_id, session_title),
+            )
+            row = db.execute(
+                "SELECT id, project_id, title, created_at, updated_at, 0 AS message_count FROM chat_sessions WHERE id = ?",
+                (session_id,),
+            ).fetchone()
+            return dict(row)
+
+    def get_session(self, project_id: str, session_id: str):
+        with self.connection() as db:
+            session = db.execute(
+                "SELECT id, project_id, title, created_at, updated_at FROM chat_sessions WHERE id = ? AND project_id = ?",
+                (session_id, project_id),
+            ).fetchone()
+            if session is None:
+                return None
+            messages = db.execute(
+                "SELECT id, session_id, role, text, node_id, citations, created_at FROM chat_messages WHERE session_id = ? ORDER BY rowid ASC",
+                (session_id,),
+            ).fetchall()
+            return {
+                **dict(session),
+                "messages": [
+                    {
+                        "id": msg["id"],
+                        "role": msg["role"],
+                        "text": msg["text"],
+                        "node_id": msg["node_id"],
+                        "citations": json.loads(msg["citations"]),
+                        "created_at": msg["created_at"],
+                    }
+                    for msg in messages
+                ],
+            }
+
+    def rename_session(self, project_id: str, session_id: str, title: str) -> dict | None:
+        with self.connection() as db:
+            result = db.execute(
+                "UPDATE chat_sessions SET title = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ?",
+                (title, session_id, project_id),
+            )
+            if result.rowcount != 1:
+                return None
+            row = db.execute(
+                """
+                SELECT s.id, s.project_id, s.title, s.created_at, s.updated_at,
+                    (SELECT COUNT(*) FROM chat_messages m WHERE m.session_id = s.id) AS message_count
+                FROM chat_sessions s WHERE s.id = ?
+                """,
+                (session_id,),
+            ).fetchone()
+            return dict(row)
+
+    def delete_session(self, project_id: str, session_id: str) -> bool:
+        with self.connection() as db:
+            result = db.execute(
+                "DELETE FROM chat_sessions WHERE id = ? AND project_id = ?",
+                (session_id, project_id),
+            )
+            return result.rowcount == 1
+
+    def append_chat_turn(
+        self,
+        project_id: str,
+        session_id: str,
+        question: str,
+        answer_text: str,
+        node_id: str | None,
+        citations: list[CitationRef],
+    ) -> dict:
+        user_id = uuid4().hex
+        assistant_id = uuid4().hex
+        citations_json = json.dumps([item.model_dump() for item in citations], ensure_ascii=False)
+        with self.connection() as db:
+            count_row = db.execute(
+                "SELECT COUNT(*) AS cnt FROM chat_messages WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            session_row = db.execute(
+                "SELECT title FROM chat_sessions WHERE id = ? AND project_id = ?",
+                (session_id, project_id),
+            ).fetchone()
+            if count_row["cnt"] == 0 and session_row and session_row["title"] == "新对话":
+                auto_title = question.strip().splitlines()[0][:24] or "新对话"
+                db.execute(
+                    "UPDATE chat_sessions SET title = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (auto_title, session_id),
+                )
+            else:
+                db.execute(
+                    "UPDATE chat_sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (session_id,),
+                )
+            db.execute(
+                "INSERT INTO chat_messages (id, session_id, role, text, node_id, citations) VALUES (?, ?, 'user', ?, ?, '[]')",
+                (user_id, session_id, question, node_id),
+            )
+            db.execute(
+                "INSERT INTO chat_messages (id, session_id, role, text, node_id, citations) VALUES (?, ?, 'assistant', ?, ?, ?)",
+                (assistant_id, session_id, answer_text, node_id, citations_json),
+            )
+            rows = db.execute(
+                "SELECT id, role, text, node_id, citations, created_at FROM chat_messages WHERE id IN (?, ?) ORDER BY rowid ASC",
+                (user_id, assistant_id),
+            ).fetchall()
+            session_meta = db.execute(
+                """
+                SELECT s.id, s.project_id, s.title, s.created_at, s.updated_at,
+                    (SELECT COUNT(*) FROM chat_messages m WHERE m.session_id = s.id) AS message_count
+                FROM chat_sessions s WHERE s.id = ?
+                """,
+                (session_id,),
+            ).fetchone()
+            return {
+                "session": dict(session_meta),
+                "user_message": {
+                    "id": rows[0]["id"],
+                    "role": rows[0]["role"],
+                    "text": rows[0]["text"],
+                    "node_id": rows[0]["node_id"],
+                    "citations": json.loads(rows[0]["citations"]),
+                    "created_at": rows[0]["created_at"],
+                },
+                "assistant_message": {
+                    "id": rows[1]["id"],
+                    "role": rows[1]["role"],
+                    "text": rows[1]["text"],
+                    "node_id": rows[1]["node_id"],
+                    "citations": json.loads(rows[1]["citations"]),
+                    "created_at": rows[1]["created_at"],
+                },
+            }
