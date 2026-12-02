@@ -1,8 +1,8 @@
 import {
-  AlertCircle, BookOpen, LoaderCircle, MessageSquare, Moon,
-  Network, PanelRightClose, Settings2, Sun,
+  AlertCircle, LoaderCircle, MessageSquare, Moon,
+  PanelRightClose, Settings2, Sun,
 } from 'lucide-react'
-import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import {
@@ -11,44 +11,41 @@ import {
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Dialog } from '@/components/ui/dialog'
+import { Progress } from '@/components/ui/progress'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { Separator } from '@/components/ui/separator'
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar'
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { useIsMobile } from '@/hooks/use-mobile'
 import {
-  api, errorText, type Citation, type KnowledgeNode, type NodeProgress,
-  type Region, type ServiceStatus, type World, type WorldSummary,
+  api, errorText, type Citation, type KnowledgeNode, type MaterialDetail,
+  type MaterialSummary, type NodeProgress, type Project, type ProjectSummary,
+  type Region, type ServiceStatus,
 } from '@/lib/api'
 import { AppSidebar } from './components/AppSidebar'
-import { DocumentCanvas } from './components/DocumentCanvas'
-import { SettingsDialog, SourceDialog, UploadDialog } from './components/HeaderDialogs'
+import { DocumentFloatingViewer } from './components/DocumentFloatingViewer'
+import {
+  CreateProjectDialog, MaterialDialog, SettingsDialog, SourceDialog,
+} from './components/HeaderDialogs'
 import { OverviewAtlas } from './components/OverviewAtlas'
 import { ThemeProvider, useTheme } from './components/ThemeProvider'
 import { Tutor } from './components/Tutor'
 
-type Overlay = 'import' | 'settings' | 'source' | null
-type WorkspaceView = 'document' | 'overview'
+type Overlay = 'create' | 'settings' | 'source' | 'material' | null
 
-function summaryOf(world: World): WorldSummary {
-  const { id, title, filename, format, created_at } = world
-  return { id, title, filename, format, created_at }
-}
-
-function pickInitialNode(world: World): { region: Region; node: KnowledgeNode } | null {
-  const savedNodeId = localStorage.getItem(`knowterra-node:${world.id}`)
-  if (savedNodeId) {
-    for (const region of world.regions) {
-      const found = region.nodes.find(n => n.id === savedNodeId)
-      if (found) return { region, node: found }
-    }
+function summaryOf(project: Project): ProjectSummary {
+  const allNodes = project.regions.flatMap(region => region.nodes)
+  const exploredCount = allNodes.filter(node => project.progress[node.id]?.explored).length
+  return {
+    id: project.id,
+    title: project.title,
+    format: project.format,
+    created_at: project.created_at,
+    material_count: project.materials.length,
+    node_count: allNodes.length,
+    explored_count: exploredCount,
   }
-  const preferredRegion = world.regions.find(r => r.nodes.some(n => n.id === 'inorder')) ?? world.regions[0]
-  if (!preferredRegion) return null
-  const preferredNode = preferredRegion.nodes.find(n => n.id === 'inorder') ?? preferredRegion.nodes[0]
-  return preferredNode ? { region: preferredRegion, node: preferredNode } : null
 }
 
 function ThemeToggleButton() {
@@ -73,61 +70,59 @@ function ThemeToggleButton() {
 
 function KnowTerraShell() {
   const isMobile = useIsMobile()
-  const [list, setList] = useState<WorldSummary[]>([])
-  const [world, setWorld] = useState<World | null>(null)
+  const [list, setList] = useState<ProjectSummary[]>([])
+  const [project, setProject] = useState<Project | null>(null)
   const [service, setService] = useState<ServiceStatus | null>(null)
-  const [region, setRegion] = useState<Region | null>(null)
-  const [node, setNode] = useState<KnowledgeNode | null>(null)
-  const [view, setView] = useState<WorkspaceView>('document')
-  const [focusTick, setFocusTick] = useState(0)
+  const [openNodeId, setOpenNodeId] = useState<string | null>(null)
+  const [tutorNodeId, setTutorNodeId] = useState<string | null>(null)
   const [tutorOpen, setTutorOpen] = useState(false)
   const [mobileTutorOpen, setMobileTutorOpen] = useState(false)
   const [overlay, setOverlay] = useState<Overlay>(null)
   const [page, setPage] = useState<Citation | null>(null)
   const [sourceError, setSourceError] = useState('')
+  const [materialDetail, setMaterialDetail] = useState<MaterialDetail | null>(null)
+  const [materialError, setMaterialError] = useState('')
   const [error, setError] = useState('')
-  const [loadingWorld, setLoadingWorld] = useState(true)
+  const [loadingProject, setLoadingProject] = useState(true)
 
-  const latestWorld = useRef(0)
+  const latestProject = useRef(0)
   const sourceRequest = useRef(0)
+  const materialRequest = useRef(0)
 
-  function showWorld(next: World) {
-    const initial = pickInitialNode(next)
-    setWorld(next)
-    setRegion(initial?.region ?? null)
-    setNode(initial?.node ?? null)
-    setView('document')
-    setFocusTick(t => t + 1)
-    localStorage.setItem('knowterra-world', next.id)
+  function showProject(next: Project) {
+    setProject(next)
+    setOpenNodeId(null)
+    setTutorNodeId(null)
+    localStorage.setItem('knowterra-project', next.id)
   }
 
-  async function loadWorld(id: string) {
-    const request = ++latestWorld.current
-    setLoadingWorld(true)
+  async function loadProject(id: string) {
+    const request = ++latestProject.current
+    setLoadingProject(true)
     setError('')
     try {
-      const next = await api.world(id)
-      if (request === latestWorld.current) showWorld(next)
+      const next = await api.project(id)
+      if (request === latestProject.current) showProject(next)
     } catch (cause) {
-      if (request === latestWorld.current) setError(errorText(cause))
+      if (request === latestProject.current) setError(errorText(cause))
     } finally {
-      if (request === latestWorld.current) setLoadingWorld(false)
+      if (request === latestProject.current) setLoadingProject(false)
     }
   }
 
   async function boot() {
-    setLoadingWorld(true)
+    setLoadingProject(true)
     setError('')
     try {
-      const [status, worlds] = await Promise.all([api.status(), api.worlds()])
+      const [status, projects] = await Promise.all([api.status(), api.projects()])
       setService(status)
-      setList(worlds)
-      const last = localStorage.getItem('knowterra-world')
-      const initial = worlds.find(item => item.id === last)?.id ?? status.example_id
-      await loadWorld(initial)
+      setList(projects)
+      const last = localStorage.getItem('knowterra-project') ?? localStorage.getItem('knowterra-world')
+      const initial = projects.find(item => item.id === last)?.id ?? status.example_id
+      await loadProject(initial)
     } catch (cause) {
       setError(errorText(cause))
-      setLoadingWorld(false)
+      setLoadingProject(false)
     }
   }
 
@@ -135,18 +130,33 @@ function KnowTerraShell() {
     void boot()
   }, [])
 
-  function createWorld(next: World) {
-    latestWorld.current++
-    setLoadingWorld(false)
+  function handleCreatedProject(next: Project) {
+    latestProject.current++
+    setLoadingProject(false)
     setError('')
     setList(current => [summaryOf(next), ...current.filter(item => item.id !== next.id)])
-    showWorld(next)
+    showProject(next)
     setOverlay(null)
   }
 
-  const updateProgress = useCallback((worldId: string, nodeId: string, update: NodeProgress) => {
-    setWorld(current => {
-      if (!current || current.id !== worldId) return current
+  async function handleDeleteProject(id: string) {
+    setError('')
+    try {
+      await api.deleteProject(id)
+      const remaining = list.filter(item => item.id !== id)
+      setList(remaining)
+      if (project?.id === id) {
+        const fallback = remaining[0]?.id ?? service?.example_id
+        if (fallback) await loadProject(fallback)
+      }
+    } catch (cause) {
+      setError(errorText(cause))
+    }
+  }
+
+  const updateProgress = useCallback((projectId: string, nodeId: string, update: NodeProgress) => {
+    setProject(current => {
+      if (!current || current.id !== projectId) return current
       const previous = current.progress[nodeId]
       if (previous && (previous.attempts > update.attempts || (previous.explored && !update.explored))) {
         return current
@@ -155,44 +165,64 @@ function KnowTerraShell() {
     })
   }, [])
 
-  const selectNodeOnly = useCallback((next: KnowledgeNode, area: Region) => {
-    setRegion(area)
-    setNode(next)
-    if (world) {
-      localStorage.setItem(`knowterra-node:${world.id}`, next.id)
-      if (!world.progress[next.id]) {
-        const id = world.id
-        void api.progress(id, next.id, 'open')
-          .then(result => updateProgress(id, next.id, result.progress))
-          .catch(() => {})
-      }
+  const openNodeCard = useCallback((next: KnowledgeNode, _area: Region) => {
+    setOpenNodeId(next.id)
+    if (project && !project.progress[next.id]) {
+      const id = project.id
+      void api.progress(id, next.id, 'open')
+        .then(result => updateProgress(id, next.id, result.progress))
+        .catch(() => {})
     }
-  }, [world, updateProgress])
+  }, [project, updateProgress])
 
-  const jumpToNode = useCallback((next: KnowledgeNode, area: Region) => {
-    selectNodeOnly(next, area)
-    setView('document')
-    setFocusTick(t => t + 1)
-  }, [selectNodeOnly])
-
-  const openSource = useCallback(async (number: number) => {
-    if (!world) return
+  const openSource = useCallback(async (materialId: string, number: number) => {
+    if (!project) return
     const request = ++sourceRequest.current
     setPage(null)
     setSourceError('')
     setOverlay('source')
     try {
-      const next = await api.source(world.id, number)
+      const next = await api.materialPage(project.id, materialId, number)
       if (request === sourceRequest.current) setPage(next)
     } catch (cause) {
       if (request === sourceRequest.current) setSourceError(errorText(cause))
     }
-  }, [world])
+  }, [project])
 
-  if (!world) {
+  const openMaterial = useCallback(async (material: MaterialSummary) => {
+    if (!project) return
+    const request = ++materialRequest.current
+    setMaterialDetail(null)
+    setMaterialError('')
+    setOverlay('material')
+    try {
+      const detail = await api.material(project.id, material.id)
+      if (request === materialRequest.current) setMaterialDetail(detail)
+    } catch (cause) {
+      if (request === materialRequest.current) setMaterialError(errorText(cause))
+    }
+  }, [project])
+
+  const handleAskNode = useCallback((target: KnowledgeNode) => {
+    setTutorNodeId(target.id)
+    if (isMobile) setMobileTutorOpen(true)
+    else setTutorOpen(true)
+  }, [isMobile])
+
+  const openEntry = useMemo(() => {
+    if (!project || !openNodeId) return null
+    for (let regionIndex = 0; regionIndex < project.regions.length; regionIndex++) {
+      const region = project.regions[regionIndex]
+      const node = region.nodes.find(item => item.id === openNodeId)
+      if (node) return { region, regionIndex, node }
+    }
+    return null
+  }, [project, openNodeId])
+
+  if (!project) {
     return (
       <main className="flex min-h-dvh flex-col items-center justify-center gap-4 p-6">
-        {loadingWorld ? (
+        {loadingProject ? (
           <div className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
             <LoaderCircle className="size-4 animate-spin" />
             <span>KnowTerra</span>
@@ -210,19 +240,47 @@ function KnowTerraShell() {
     )
   }
 
-  const activeRegion = region ?? world.regions[0]
-  const activeNode = node ?? activeRegion?.nodes[0] ?? null
+  const allNodes = project.regions.flatMap(item => item.nodes)
+  const exploredCount = allNodes.filter(item => project.progress[item.id]?.explored).length
+  const masteredCount = allNodes.filter(item => project.progress[item.id]?.mastered).length
+  const quizCount = allNodes.filter(item => item.quiz).length
+  const progressPercent = allNodes.length ? (exploredCount / allNodes.length) * 100 : 0
+
+  const mainWorkspace = (
+    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      <OverviewAtlas
+        project={project}
+        activeNodeId={openNodeId}
+        onOpenNode={openNodeCard}
+      />
+      {openEntry && (
+        <DocumentFloatingViewer
+          project={project}
+          region={openEntry.region}
+          regionIndex={openEntry.regionIndex}
+          node={openEntry.node}
+          canCloseOnEscape={overlay === null}
+          onClose={() => setOpenNodeId(null)}
+          onAskNode={handleAskNode}
+          onSource={(materialId, number) => void openSource(materialId, number)}
+          onProgress={updateProgress}
+        />
+      )}
+    </div>
+  )
 
   return (
     <SidebarProvider className="h-dvh overflow-hidden">
       <AppSidebar
-        world={world}
-        worlds={list}
-        activeRegionId={activeRegion?.id ?? null}
-        activeNodeId={activeNode?.id ?? null}
-        onSelectWorld={id => void loadWorld(id)}
-        onSelectNode={jumpToNode}
-        onOpenImport={() => setOverlay('import')}
+        project={project}
+        projects={list}
+        activeRegionId={openEntry?.region.id ?? null}
+        activeNodeId={openNodeId}
+        onSelectProject={id => void loadProject(id)}
+        onDeleteProject={id => void handleDeleteProject(id)}
+        onSelectNode={openNodeCard}
+        onSelectMaterial={material => void openMaterial(material)}
+        onOpenCreateProject={() => setOverlay('create')}
       />
 
       <SidebarInset className="min-w-0 overflow-hidden">
@@ -230,25 +288,27 @@ function KnowTerraShell() {
           <div className="flex min-w-0 items-center gap-2">
             <SidebarTrigger className="-ml-1" />
             <Separator orientation="vertical" className="mr-1 h-4" />
-            <Breadcrumb className="hidden min-w-0 lg:flex">
+            <Breadcrumb className="min-w-0">
               <BreadcrumbList className="flex-nowrap whitespace-nowrap">
-                <BreadcrumbItem className="hidden min-w-0 xl:inline-flex">
-                  <span className="max-w-[110px] truncate text-muted-foreground">{world.title}</span>
+                <BreadcrumbItem className="min-w-0">
+                  {openEntry ? (
+                    <span className="max-w-[140px] truncate text-muted-foreground">{project.title}</span>
+                  ) : (
+                    <BreadcrumbPage className="max-w-[180px] truncate font-medium">
+                      {project.title}
+                    </BreadcrumbPage>
+                  )}
                 </BreadcrumbItem>
-                {activeRegion && (
+                {openEntry && (
                   <Fragment>
-                    <BreadcrumbSeparator className="hidden xl:inline-flex" />
-                    <BreadcrumbItem className="min-w-0">
-                      <span className="max-w-[100px] truncate text-muted-foreground">{activeRegion.title}</span>
+                    <BreadcrumbSeparator className="hidden md:inline-flex" />
+                    <BreadcrumbItem className="hidden min-w-0 md:inline-flex">
+                      <span className="max-w-[110px] truncate text-muted-foreground">{openEntry.region.title}</span>
                     </BreadcrumbItem>
-                  </Fragment>
-                )}
-                {activeNode && view === 'document' && (
-                  <Fragment>
                     <BreadcrumbSeparator />
                     <BreadcrumbItem className="min-w-0">
-                      <BreadcrumbPage className="max-w-[130px] truncate font-medium">
-                        {activeNode.title}
+                      <BreadcrumbPage className="max-w-[140px] truncate font-medium">
+                        {openEntry.node.title}
                       </BreadcrumbPage>
                     </BreadcrumbItem>
                   </Fragment>
@@ -257,68 +317,77 @@ function KnowTerraShell() {
             </Breadcrumb>
           </div>
 
-          <Tabs value={view} onValueChange={v => setView(v as WorkspaceView)}>
-            <TabsList aria-label="视图">
-              <TabsTrigger value="document" className="gap-1.5 text-xs sm:text-sm">
-                <BookOpen className="size-3.5" />
-                <span>看文档</span>
-              </TabsTrigger>
-              <TabsTrigger value="overview" className="gap-1.5 text-xs sm:text-sm">
-                <Network className="size-3.5" />
-                <span>总览</span>
-              </TabsTrigger>
-            </TabsList>
-          </Tabs>
-
-          <div className="flex items-center gap-1.5">
-            <Badge variant={service?.model_configured ? 'secondary' : 'outline'} className="hidden font-normal lg:inline-flex">
-              {service?.model_configured ? '已配置模型' : '本地'}
-            </Badge>
-
+          <div className="flex items-center gap-2 sm:gap-3">
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button variant="ghost" size="icon-sm" aria-label="模型配置" onClick={() => setOverlay('settings')}>
-                  <Settings2 className="size-4" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>模型配置</TooltipContent>
-            </Tooltip>
-
-            <ThemeToggleButton />
-
-            <Separator orientation="vertical" className="mx-0.5 h-4" />
-
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  type="button"
-                  variant={(!isMobile && tutorOpen) || (isMobile && mobileTutorOpen) ? 'secondary' : 'outline'}
-                  size="sm"
-                  className="gap-1.5"
-                  onClick={() => {
-                    if (isMobile) setMobileTutorOpen(v => !v)
-                    else setTutorOpen(v => !v)
-                  }}
-                >
-                  {!isMobile && tutorOpen ? (
-                    <PanelRightClose className="size-3.5" />
-                  ) : (
-                    <MessageSquare className="size-3.5" />
+                <div className="flex items-center gap-2 rounded-md border bg-muted/30 px-2.5 py-1.5">
+                  <span className="hidden text-xs text-muted-foreground sm:inline">进度</span>
+                  <Progress value={progressPercent} aria-label="学习进度" className="h-1.5 w-16 sm:w-24" />
+                  <span className="text-xs font-medium tabular-nums">
+                    {exploredCount}/{allNodes.length}
+                  </span>
+                  {quizCount > 0 && (
+                    <Badge variant="secondary" className="hidden h-5 px-1.5 text-[10px] font-normal md:inline-flex">
+                      测验 {masteredCount}/{quizCount}
+                    </Badge>
                   )}
-                  <span className="hidden sm:inline">问答</span>
-                </Button>
+                </div>
               </TooltipTrigger>
-              <TooltipContent>问答</TooltipContent>
+              <TooltipContent>
+                已探索 {exploredCount} / {allNodes.length} 个卡片 · 测验通过 {masteredCount} / {quizCount}
+              </TooltipContent>
             </Tooltip>
+
+            <div className="flex items-center gap-1.5">
+              <Badge variant={service?.model_configured ? 'secondary' : 'outline'} className="hidden font-normal lg:inline-flex">
+                {service?.model_configured ? '已配置模型' : '本地'}
+              </Badge>
+
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button variant="ghost" size="icon-sm" aria-label="模型配置" onClick={() => setOverlay('settings')}>
+                    <Settings2 className="size-4" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>模型配置</TooltipContent>
+              </Tooltip>
+
+              <ThemeToggleButton />
+
+              <Separator orientation="vertical" className="mx-0.5 h-4" />
+
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant={(!isMobile && tutorOpen) || (isMobile && mobileTutorOpen) ? 'secondary' : 'outline'}
+                    size="sm"
+                    className="gap-1.5"
+                    onClick={() => {
+                      if (isMobile) setMobileTutorOpen(v => !v)
+                      else setTutorOpen(v => !v)
+                    }}
+                  >
+                    {!isMobile && tutorOpen ? (
+                      <PanelRightClose className="size-3.5" />
+                    ) : (
+                      <MessageSquare className="size-3.5" />
+                    )}
+                    <span className="hidden sm:inline">问答</span>
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>问答</TooltipContent>
+              </Tooltip>
+            </div>
           </div>
         </header>
 
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
-          {loadingWorld && (
+          {loadingProject && (
             <Card className="absolute top-4 left-1/2 z-30 -translate-x-1/2 py-1.5 shadow-sm" role="status">
               <CardContent className="flex items-center gap-2 px-3 text-xs">
                 <LoaderCircle className="size-3.5 animate-spin" />
-                <span>{world.title}</span>
+                <span>{project.title}</span>
               </CardContent>
             </Card>
           )}
@@ -334,22 +403,7 @@ function KnowTerraShell() {
 
           {isMobile ? (
             <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
-              {view === 'document' ? (
-                <DocumentCanvas
-                  world={world}
-                  activeNodeId={activeNode?.id ?? null}
-                  focusTick={focusTick}
-                  onSelectNode={selectNodeOnly}
-                  onSource={number => void openSource(number)}
-                  onProgress={updateProgress}
-                />
-              ) : (
-                <OverviewAtlas
-                  world={world}
-                  activeNodeId={activeNode?.id ?? null}
-                  onOpenNode={jumpToNode}
-                />
-              )}
+              {mainWorkspace}
             </main>
           ) : (
             <ResizablePanelGroup
@@ -362,24 +416,7 @@ function KnowTerraShell() {
                 minSize="45%"
                 className="flex min-w-0 flex-col overflow-hidden"
               >
-                <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                  {view === 'document' ? (
-                    <DocumentCanvas
-                      world={world}
-                      activeNodeId={activeNode?.id ?? null}
-                      focusTick={focusTick}
-                      onSelectNode={selectNodeOnly}
-                      onSource={number => void openSource(number)}
-                      onProgress={updateProgress}
-                    />
-                  ) : (
-                    <OverviewAtlas
-                      world={world}
-                      activeNodeId={activeNode?.id ?? null}
-                      onOpenNode={jumpToNode}
-                    />
-                  )}
-                </div>
+                {mainWorkspace}
               </ResizablePanel>
 
               {tutorOpen && (
@@ -392,13 +429,13 @@ function KnowTerraShell() {
                     className="min-w-0 overflow-hidden"
                   >
                     <Tutor
-                      key={world.id}
-                      world={world}
-                      region={activeRegion ?? null}
-                      node={activeNode ?? null}
+                      key={project.id}
+                      project={project}
+                      selectedNodeId={tutorNodeId}
+                      onSelectNodeId={setTutorNodeId}
                       canChat={Boolean(service?.model_configured)}
                       onConfig={() => setOverlay('settings')}
-                      onSource={number => void openSource(number)}
+                      onSource={(materialId, number) => void openSource(materialId, number)}
                       onClose={() => setTutorOpen(false)}
                     />
                   </ResizablePanel>
@@ -414,13 +451,13 @@ function KnowTerraShell() {
           <SheetContent side="right" className="w-[88vw] max-w-md p-0" showCloseButton={false}>
             <SheetTitle className="sr-only">问答</SheetTitle>
             <Tutor
-              key={world.id}
-              world={world}
-              region={activeRegion ?? null}
-              node={activeNode ?? null}
+              key={project.id}
+              project={project}
+              selectedNodeId={tutorNodeId}
+              onSelectNodeId={setTutorNodeId}
               canChat={Boolean(service?.model_configured)}
               onConfig={() => setOverlay('settings')}
-              onSource={number => void openSource(number)}
+              onSource={(materialId, number) => void openSource(materialId, number)}
               onClose={() => setMobileTutorOpen(false)}
             />
           </SheetContent>
@@ -428,15 +465,16 @@ function KnowTerraShell() {
       )}
 
       <Dialog open={overlay !== null} onOpenChange={open => { if (!open) setOverlay(null) }}>
-        {overlay === 'import' && (
-          <UploadDialog
+        {overlay === 'create' && (
+          <CreateProjectDialog
             configured={Boolean(service?.model_configured)}
-            onCreated={createWorld}
+            onCreated={handleCreatedProject}
             onConfig={() => setOverlay('settings')}
           />
         )}
         {overlay === 'settings' && <SettingsDialog configured={Boolean(service?.model_configured)} />}
         {overlay === 'source' && <SourceDialog page={page} error={sourceError} />}
+        {overlay === 'material' && <MaterialDialog material={materialDetail} error={materialError} />}
       </Dialog>
     </SidebarProvider>
   )

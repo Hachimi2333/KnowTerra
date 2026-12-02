@@ -10,7 +10,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import type { KnowledgeNode, Region, World } from '@/lib/api'
+import type { KnowledgeNode, Project, Region } from '@/lib/api'
 import { regionTone } from '@/lib/region-colors'
 import { cn } from '@/lib/utils'
 
@@ -66,7 +66,7 @@ function TechTreeNodeCard({ data }: NodeProps<Node<TechNodeData>>) {
 const techNodeTypes = { techNode: TechTreeNodeCard }
 
 function computeTechTreeLayout(
-  world: World,
+  project: Project,
   direction: 'LR' | 'TB',
   regionFilter: string
 ) {
@@ -80,7 +80,7 @@ function computeTechTreeLayout(
     marginy: 32,
   })
 
-  const includedRegions = world.regions.filter(r => regionFilter === 'all' || r.id === regionFilter)
+  const includedRegions = project.regions.filter(r => regionFilter === 'all' || r.id === regionFilter)
   const includedIds = new Set(includedRegions.flatMap(r => r.nodes.map(n => n.id)))
 
   includedRegions.forEach(region => {
@@ -89,7 +89,7 @@ function computeTechTreeLayout(
     })
   })
 
-  const activeEdges = world.edges.filter(e => includedIds.has(e.source) && includedIds.has(e.target))
+  const activeEdges = project.edges.filter(e => includedIds.has(e.source) && includedIds.has(e.target))
   activeEdges.forEach(edge => {
     graph.setEdge(edge.source, edge.target)
   })
@@ -108,12 +108,12 @@ function computeTechTreeLayout(
 }
 
 interface OverviewAtlasProps {
-  world: World
+  project: Project
   activeNodeId: string | null
   onOpenNode: (node: KnowledgeNode, region: Region) => void
 }
 
-function OverviewAtlasInner({ world, activeNodeId, onOpenNode }: OverviewAtlasProps) {
+function OverviewAtlasInner({ project, activeNodeId, onOpenNode }: OverviewAtlasProps) {
   const { fitView } = useReactFlow()
   const [direction, setDirection] = useState<'LR' | 'TB'>('LR')
   const [regionFilter, setRegionFilter] = useState<string>('all')
@@ -121,9 +121,14 @@ function OverviewAtlasInner({ world, activeNodeId, onOpenNode }: OverviewAtlasPr
 
   const focusId = hoveredId ?? activeNodeId
 
+  useEffect(() => {
+    setRegionFilter('all')
+    setHoveredId(null)
+  }, [project.id])
+
   const { positions, activeEdges, includedRegions } = useMemo(
-    () => computeTechTreeLayout(world, direction, regionFilter),
-    [world, direction, regionFilter]
+    () => computeTechTreeLayout(project, direction, regionFilter),
+    [project, direction, regionFilter]
   )
 
   const connectedToFocus = useMemo(() => {
@@ -140,10 +145,10 @@ function OverviewAtlasInner({ world, activeNodeId, onOpenNode }: OverviewAtlasPr
   const nodes: Node<TechNodeData>[] = useMemo(() => {
     const list: Node<TechNodeData>[] = []
     includedRegions.forEach(region => {
-      const regionIndex = world.regions.findIndex(r => r.id === region.id)
+      const regionIndex = project.regions.findIndex(r => r.id === region.id)
       region.nodes.forEach(node => {
         const position = positions.get(node.id) ?? { x: 0, y: 0 }
-        const progress = world.progress[node.id]
+        const progress = project.progress[node.id]
         list.push({
           id: node.id,
           type: 'techNode',
@@ -163,7 +168,7 @@ function OverviewAtlasInner({ world, activeNodeId, onOpenNode }: OverviewAtlasPr
       })
     })
     return list
-  }, [includedRegions, world.regions, world.progress, positions, direction, activeNodeId, hoveredId, connectedToFocus])
+  }, [includedRegions, project.regions, project.progress, positions, direction, activeNodeId, hoveredId, connectedToFocus])
 
   const edges: Edge[] = useMemo(
     () =>
@@ -203,7 +208,7 @@ function OverviewAtlasInner({ world, activeNodeId, onOpenNode }: OverviewAtlasPr
 
   useEffect(() => {
     handleFit()
-  }, [world.id, direction, regionFilter, handleFit])
+  }, [project.id, direction, regionFilter, handleFit])
 
   return (
     <div className="relative h-full w-full flex-1 bg-muted/20">
@@ -217,7 +222,7 @@ function OverviewAtlasInner({ world, activeNodeId, onOpenNode }: OverviewAtlasPr
             className="flex-wrap"
           >
             <ToggleGroupItem value="all" className="text-xs">全部</ToggleGroupItem>
-            {world.regions.map((region, idx) => (
+            {project.regions.map((region, idx) => (
               <ToggleGroupItem key={region.id} value={region.id} className="gap-1.5 text-xs">
                 <Badge className={cn('size-2 rounded-full p-0', regionTone(idx).dot)} />
                 {region.title}

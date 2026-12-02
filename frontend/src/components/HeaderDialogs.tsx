@@ -1,5 +1,7 @@
-import { AlertCircle, CheckCircle2, FileText, LoaderCircle, Upload, X } from 'lucide-react'
-import { useRef, useState, type DragEvent, type FormEvent } from 'react'
+import {
+  AlertCircle, CheckCircle2, FileText, FolderPlus, LoaderCircle, Search, Upload, X,
+} from 'lucide-react'
+import { useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -7,143 +9,283 @@ import { Card, CardContent } from '@/components/ui/card'
 import {
   DialogContent, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Progress } from '@/components/ui/progress'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { api, errorText, sourceLabel, type Citation, type World } from '@/lib/api'
+import {
+  api, errorText, sourceLabel,
+  type Citation, type MaterialDetail, type Project, type ProjectStreamEvent,
+} from '@/lib/api'
 import { cn } from '@/lib/utils'
 
-interface UploadDialogProps {
+const MAX_FILES = 8
+const MAX_FILE_BYTES = 12 * 1024 * 1024
+
+function formatFileSize(bytes: number) {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+interface CreateProjectDialogProps {
   configured: boolean
-  onCreated: (world: World) => void
+  onCreated: (project: Project) => void
   onConfig: () => void
 }
 
-export function UploadDialog({ configured, onCreated, onConfig }: UploadDialogProps) {
-  const [selected, setSelected] = useState<File | null>(null)
-  const [pending, setPending] = useState(false)
+export function CreateProjectDialog({ configured, onCreated, onConfig }: CreateProjectDialogProps) {
+  const [title, setTitle] = useState('')
+  const [files, setFiles] = useState<File[]>([])
+  const [step, setStep] = useState<'form' | 'progress'>('form')
+  const [percent, setPercent] = useState(0)
+  const [stageEvent, setStageEvent] = useState<ProjectStreamEvent | null>(null)
   const [error, setError] = useState('')
   const [isDropping, setIsDropping] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
   const inFlight = useRef(false)
 
-  function select(file: File | undefined) {
-    if (!file || inFlight.current) return
+  function addFiles(incoming: FileList | null) {
+    if (!incoming || inFlight.current) return
     setError('')
-    setSelected(null)
-    if (!/\.(pdf|pptx)$/i.test(file.name)) return setError('仅支持 PDF / PPTX')
-    if (file.size > 12 * 1024 * 1024) return setError('文件超过 12 MB')
-    if (!file.size) return setError('文件为空')
-    setSelected(file)
+    const next = [...files]
+    for (const file of Array.from(incoming)) {
+      if (!/\.(pdf|pptx)$/i.test(file.name)) {
+        setError(`「${file.name}」不受支持，仅支持 PDF / PPTX`)
+        continue
+      }
+      if (file.size > MAX_FILE_BYTES) {
+        setError(`「${file.name}」超过 12 MB`)
+        continue
+      }
+      if (!file.size) {
+        setError(`「${file.name}」文件为空`)
+        continue
+      }
+      const duplicate = next.some(item => item.name === file.name && item.size === file.size)
+      if (!duplicate) {
+        if (next.length >= MAX_FILES) {
+          setError(`单个工程最多导入 ${MAX_FILES} 份资料`)
+          break
+        }
+        next.push(file)
+      }
+    }
+    setFiles(next)
+  }
+
+  function removeFile(index: number) {
+    if (inFlight.current) return
+    setFiles(current => current.filter((_, idx) => idx !== index))
+    setError('')
   }
 
   function drop(event: DragEvent) {
     event.preventDefault()
     setIsDropping(false)
-    select(event.dataTransfer.files[0])
+    addFiles(event.dataTransfer.files)
   }
 
   async function submit(event: FormEvent) {
     event.preventDefault()
-    if (!selected || inFlight.current || !configured) return
+    if (!files.length || inFlight.current || !configured) return
     inFlight.current = true
-    setPending(true)
     setError('')
+    setStep('progress')
+    setPercent(8)
+    setStageEvent({ stage: 'extracting', current: 1, total: files.length, filename: files[0].name, percent: 8 })
     try {
-      onCreated(await api.upload(selected))
+      const created = await api.createProjectStream(title, files, evt => {
+        setStageEvent(evt)
+        if ('percent' in evt) setPercent(evt.percent)
+      })
+      onCreated(created)
     } catch (cause) {
       setError(errorText(cause))
+      setStep('form')
     } finally {
       inFlight.current = false
-      setPending(false)
     }
   }
 
+  const busy = step === 'progress'
+  const currentStage = stageEvent?.stage ?? 'extracting'
+  const stages = [
+    {
+      key: 'extracting',
+      label: stageEvent?.stage === 'extracting'
+        ? `解析资料 (${stageEvent.current}/${stageEvent.total})：${stageEvent.filename}`
+        : '解析上传资料',
+      done: currentStage === 'generating' || currentStage === 'saving' || currentStage === 'done',
+      active: currentStage === 'extracting',
+    },
+    {
+      key: 'generating',
+      label: 'AI 构建知识图谱与学习卡片',
+      done: currentStage === 'saving' || currentStage === 'done',
+      active: currentStage === 'generating',
+    },
+    {
+      key: 'saving',
+      label: '保存工程并初始化学习环境',
+      done: currentStage === 'done',
+      active: currentStage === 'saving',
+    },
+  ]
+
   return (
     <DialogContent
-      onInteractOutside={event => { if (pending) event.preventDefault() }}
-      onEscapeKeyDown={event => { if (pending) event.preventDefault() }}
-      showCloseButton={!pending}
+      className="sm:max-w-lg"
+      onInteractOutside={event => { if (busy) event.preventDefault() }}
+      onEscapeKeyDown={event => { if (busy) event.preventDefault() }}
+      showCloseButton={!busy}
     >
       <DialogHeader>
-        <DialogTitle>导入课件</DialogTitle>
+        <div className="flex items-center justify-between gap-2">
+          <DialogTitle>新建工程</DialogTitle>
+          <Badge variant="outline" className="text-xs font-normal">
+            {busy ? '步骤 2 / 2' : '步骤 1 / 2'}
+          </Badge>
+        </div>
       </DialogHeader>
-      <form onSubmit={submit} className="space-y-4">
-        <Card
-          className={cn(
-            'border-dashed py-6 shadow-none transition-colors',
-            isDropping ? 'border-primary bg-accent' : 'bg-muted/30'
-          )}
-          onDragOver={event => { event.preventDefault(); setIsDropping(true) }}
-          onDragLeave={() => setIsDropping(false)}
-          onDrop={drop}
-        >
-          <CardContent className="flex flex-col items-center justify-center gap-3 px-4 text-center">
-            <Upload className="size-5 text-muted-foreground" />
-            <input
-              ref={fileInput}
-              type="file"
-              className="sr-only"
-              tabIndex={-1}
-              aria-label="选择文件"
-              accept=".pdf,.pptx"
-              onChange={event => { select(event.target.files?.[0]); event.target.value = '' }}
+
+      {step === 'form' ? (
+        <form onSubmit={submit} className="space-y-4">
+          <div className="space-y-1.5">
+            <Label htmlFor="project-title" className="text-xs">工程名称（可选）</Label>
+            <Input
+              id="project-title"
+              value={title}
+              maxLength={80}
+              placeholder="留空则由 AI 自动命名"
+              onChange={event => setTitle(event.target.value)}
             />
-            <Button type="button" variant="outline" size="sm" disabled={pending} onClick={() => fileInput.current?.click()}>
-              选择文件
+          </div>
+
+          <div className="space-y-2">
+            <Label className="text-xs">上传资料（支持多份 PDF / PPTX）</Label>
+            <Card
+              className={cn(
+                'border-dashed py-5 shadow-none transition-colors',
+                isDropping ? 'border-primary bg-accent' : 'bg-muted/30'
+              )}
+              onDragOver={event => { event.preventDefault(); setIsDropping(true) }}
+              onDragLeave={() => setIsDropping(false)}
+              onDrop={drop}
+            >
+              <CardContent className="flex flex-col items-center justify-center gap-2.5 px-4 text-center">
+                <Upload className="size-5 text-muted-foreground" />
+                <input
+                  ref={fileInput}
+                  type="file"
+                  multiple
+                  className="sr-only"
+                  tabIndex={-1}
+                  aria-label="选择资料文件"
+                  accept=".pdf,.pptx"
+                  onChange={event => { addFiles(event.target.files); event.target.value = '' }}
+                />
+                <Button type="button" variant="outline" size="sm" onClick={() => fileInput.current?.click()}>
+                  添加资料文件
+                </Button>
+                <div className="flex flex-wrap items-center justify-center gap-1.5">
+                  <Badge variant="outline">PDF</Badge>
+                  <Badge variant="outline">PPTX</Badge>
+                  <Badge variant="outline">单文件 ≤ 12 MB</Badge>
+                  <Badge variant="outline">最多 {MAX_FILES} 份</Badge>
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+
+          {!!files.length && (
+            <ScrollArea className="max-h-40 rounded-md border p-2">
+              <div className="space-y-1.5">
+                {files.map((file, index) => (
+                  <div
+                    key={`${file.name}-${file.size}`}
+                    className="flex items-center gap-2 rounded-md bg-muted/40 px-2.5 py-1.5 text-sm"
+                  >
+                    <FileText className="size-4 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1 truncate text-xs font-medium">{file.name}</span>
+                    <Badge variant="outline" className="shrink-0 text-[10px]">
+                      {formatFileSize(file.size)}
+                    </Badge>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={`移除 ${file.name}`}
+                      onClick={() => removeFile(index)}
+                    >
+                      <X className="size-3.5" />
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </ScrollArea>
+          )}
+
+          {!configured && (
+            <Alert>
+              <AlertCircle className="size-4" />
+              <AlertTitle className="flex items-center justify-between gap-2">
+                <span>未配置模型</span>
+                <Button type="button" variant="link" size="sm" className="h-auto p-0" onClick={onConfig}>
+                  配置
+                </Button>
+              </AlertTitle>
+            </Alert>
+          )}
+
+          {error && (
+            <Alert variant="destructive">
+              <AlertCircle className="size-4" />
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
+
+          <DialogFooter>
+            <Button type="submit" disabled={!configured || !files.length}>
+              <FolderPlus className="size-4" />
+              创建并生成 ({files.length})
             </Button>
-            <div className="flex items-center gap-1.5">
-              <Badge variant="outline">PDF</Badge>
-              <Badge variant="outline">PPTX</Badge>
-              <Badge variant="outline">≤ 12 MB</Badge>
+          </DialogFooter>
+        </form>
+      ) : (
+        <div className="space-y-5 py-2">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-foreground">
+                {title.trim() || '正在生成知识工程'}
+              </span>
+              <span className="tabular-nums text-muted-foreground">{percent}%</span>
             </div>
-          </CardContent>
-        </Card>
+            <Progress value={percent} className="h-2" />
+          </div>
 
-        {selected && (
-          <Card className="py-2 shadow-none">
-            <CardContent className="flex items-center gap-2 px-3 text-sm">
-              <FileText className="size-4 shrink-0 text-muted-foreground" />
-              <span className="min-w-0 flex-1 truncate">{selected.name}</span>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                disabled={pending}
-                aria-label="移除"
-                onClick={() => setSelected(null)}
+          <div className="space-y-2.5">
+            {stages.map(item => (
+              <div
+                key={item.key}
+                className={cn(
+                  'flex items-center gap-2.5 rounded-md border px-3 py-2.5 text-xs transition-colors',
+                  item.active ? 'border-primary/50 bg-accent/40 text-foreground' : 'text-muted-foreground'
+                )}
               >
-                <X className="size-3.5" />
-              </Button>
-            </CardContent>
-          </Card>
-        )}
-
-        {!configured && (
-          <Alert>
-            <AlertCircle className="size-4" />
-            <AlertTitle className="flex items-center justify-between gap-2">
-              <span>未配置模型</span>
-              <Button type="button" variant="link" size="sm" className="h-auto p-0" onClick={onConfig}>
-                配置
-              </Button>
-            </AlertTitle>
-          </Alert>
-        )}
-
-        {error && (
-          <Alert variant="destructive">
-            <AlertCircle className="size-4" />
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        )}
-
-        <DialogFooter>
-          <Button type="submit" disabled={pending || !configured || !selected}>
-            {pending ? <LoaderCircle className="animate-spin" /> : <Upload />}
-            {pending ? '处理中' : '导入'}
-          </Button>
-        </DialogFooter>
-      </form>
+                {item.done ? (
+                  <CheckCircle2 className="size-4 shrink-0 text-primary" />
+                ) : item.active ? (
+                  <LoaderCircle className="size-4 shrink-0 animate-spin text-primary" />
+                ) : (
+                  <span className="size-4 shrink-0 rounded-full border border-muted-foreground/40" />
+                )}
+                <span className="min-w-0 flex-1 truncate font-medium">{item.label}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </DialogContent>
   )
 }
@@ -197,9 +339,15 @@ export function SourceDialog({ page, error }: SourceDialogProps) {
   return (
     <DialogContent className="sm:max-w-xl">
       <DialogHeader>
-        <div className="flex items-center gap-2">
-          <DialogTitle>{page ? sourceLabel(page.format, page.number) : '来源'}</DialogTitle>
-          {page && <Badge variant="secondary">{page.format.toUpperCase()}</Badge>}
+        <div className="flex flex-wrap items-center gap-2">
+          <DialogTitle className="truncate">
+            {page ? `${page.filename} · ${sourceLabel(page.format, page.number)}` : '来源'}
+          </DialogTitle>
+          {page && (
+            <Badge variant="secondary">
+              {page.format === 'example' ? '示例' : page.format.toUpperCase()}
+            </Badge>
+          )}
         </div>
       </DialogHeader>
       {page ? (
@@ -213,6 +361,82 @@ export function SourceDialog({ page, error }: SourceDialogProps) {
         </Alert>
       ) : (
         <div className="flex items-center justify-center py-6 text-muted-foreground">
+          <LoaderCircle className="size-4 animate-spin" />
+        </div>
+      )}
+    </DialogContent>
+  )
+}
+
+interface MaterialDialogProps {
+  material: MaterialDetail | null
+  error: string
+}
+
+export function MaterialDialog({ material, error }: MaterialDialogProps) {
+  const [query, setQuery] = useState('')
+  const filteredPages = useMemo(() => {
+    if (!material) return []
+    const needle = query.trim().toLowerCase()
+    if (!needle) return material.pages
+    return material.pages.filter(page => (
+      String(page.number) === needle || page.text.toLowerCase().includes(needle)
+    ))
+  }, [material, query])
+
+  return (
+    <DialogContent className="sm:max-w-2xl">
+      <DialogHeader>
+        <div className="flex flex-wrap items-center gap-2 pr-6">
+          <DialogTitle className="truncate">{material ? material.filename : '资料详情'}</DialogTitle>
+          {material && (
+            <>
+              <Badge variant="secondary">
+                {material.format === 'example' ? '示例' : material.format.toUpperCase()}
+              </Badge>
+              <Badge variant="outline">{material.page_count} 页</Badge>
+            </>
+          )}
+        </div>
+      </DialogHeader>
+
+      {material ? (
+        <div className="space-y-3">
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={query}
+              onChange={event => setQuery(event.target.value)}
+              placeholder="搜索页码或关键词..."
+              className="h-8 pl-8 text-xs"
+            />
+          </div>
+
+          <ScrollArea className="h-[58dvh] pr-3">
+            <div className="space-y-3">
+              {filteredPages.map(page => (
+                <Card key={page.number} className="gap-2 bg-muted/20 py-3 shadow-none">
+                  <CardContent className="space-y-1.5 px-4">
+                    <Badge variant="outline" className="text-[11px]">
+                      {sourceLabel(material.format, page.number)}
+                    </Badge>
+                    <p className="whitespace-pre-wrap text-sm leading-6 text-foreground">{page.text}</p>
+                  </CardContent>
+                </Card>
+              ))}
+              {!filteredPages.length && (
+                <div className="py-8 text-center text-xs text-muted-foreground">无匹配内容</div>
+              )}
+            </div>
+          </ScrollArea>
+        </div>
+      ) : error ? (
+        <Alert variant="destructive">
+          <AlertCircle className="size-4" />
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      ) : (
+        <div className="flex items-center justify-center py-8 text-muted-foreground">
           <LoaderCircle className="size-4 animate-spin" />
         </div>
       )}

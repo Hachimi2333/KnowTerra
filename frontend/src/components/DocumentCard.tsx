@@ -1,7 +1,7 @@
 import {
   AlertCircle, CheckCircle2, CircleHelp, FileText, FlaskConical, Layers3,
 } from 'lucide-react'
-import { lazy, Suspense, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -9,7 +9,10 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Separator } from '@/components/ui/separator'
-import { api, errorText, sourceLabel, type Block, type KnowledgeNode, type NodeProgress, type Region, type World } from '@/lib/api'
+import {
+  api, errorText, sourceLabel,
+  type Block, type KnowledgeNode, type NodeProgress, type Project, type Region,
+} from '@/lib/api'
 import { regionTone } from '@/lib/region-colors'
 import { cn } from '@/lib/utils'
 import { InteractiveBlock } from './InteractiveBlocks'
@@ -18,13 +21,13 @@ import { BuiltInLab, builtInLabs } from './labs/BuiltInLab'
 const Formula = lazy(() => import('./Formula'))
 
 interface DocumentCardProps {
-  world: World
+  project: Project
   region: Region
   regionIndex: number
   node: KnowledgeNode
-  isFocused?: boolean
-  onSource: (page: number) => void
-  onProgress: (worldId: string, nodeId: string, progress: NodeProgress) => void
+  className?: string
+  onSource: (materialId: string, page: number) => void
+  onProgress: (projectId: string, nodeId: string, progress: NodeProgress) => void
 }
 
 function DocumentSection({ block }: { block: Block }) {
@@ -33,9 +36,7 @@ function DocumentSection({ block }: { block: Block }) {
       <h2 className="text-lg font-semibold tracking-tight text-foreground">{block.title}</h2>
 
       {block.type === 'steps' || block.type === 'diagram' ? (
-        <div className="nodrag nopan" onMouseDown={event => event.stopPropagation()}>
-          <InteractiveBlock block={block} />
-        </div>
+        <InteractiveBlock block={block} />
       ) : (
         <div className="space-y-3">
           {block.type === 'formula' && (
@@ -55,18 +56,18 @@ function DocumentSection({ block }: { block: Block }) {
 }
 
 export function DocumentCard({
-  world,
+  project,
   region,
   regionIndex,
   node,
-  isFocused = false,
+  className,
   onSource,
   onProgress,
 }: DocumentCardProps) {
-  const saved = world.progress[node.id]
+  const saved = project.progress[node.id]
   const tone = regionTone(regionIndex)
   const blocks = node.blocks.filter(block => block.type !== 'text' || block.text.trim() !== node.summary.trim())
-  const labTitle = world.format === 'example' ? builtInLabs[node.id] : undefined
+  const labTitle = project.format === 'example' ? builtInLabs[node.id] : undefined
 
   const [selection, setSelection] = useState<number | null>(saved?.selected_option ?? null)
   const [result, setResult] = useState<{ correct: boolean; explanation?: string } | null>(null)
@@ -74,14 +75,27 @@ export function DocumentCard({
   const [busy, setBusy] = useState(false)
   const inFlight = useRef(false)
 
+  useEffect(() => {
+    setSelection(saved?.selected_option ?? null)
+    setResult(null)
+    setError('')
+  }, [project.id, node.id, saved?.selected_option])
+
+  const materialMap = new Map(project.materials.map(item => [item.id, item]))
+  const refs = node.source_refs.length
+    ? node.source_refs
+    : project.materials[0]
+      ? node.source_pages.map(page => ({ material_id: project.materials[0].id, page }))
+      : []
+
   async function finish(action: 'mark' | 'answer') {
     if (inFlight.current || (action === 'answer' && selection === null)) return
     inFlight.current = true
     setBusy(true)
     setError('')
     try {
-      const next = await api.progress(world.id, node.id, action, selection ?? undefined)
-      onProgress(world.id, node.id, next.progress)
+      const next = await api.progress(project.id, node.id, action, selection ?? undefined)
+      onProgress(project.id, node.id, next.progress)
       if (typeof next.correct === 'boolean') {
         setResult({ correct: next.correct, explanation: next.explanation })
       }
@@ -95,11 +109,7 @@ export function DocumentCard({
 
   return (
     <Card
-      className={cn(
-        'nodrag w-full border-l-4 shadow-sm transition-shadow',
-        tone.border,
-        isFocused && 'ring-2 ring-ring/50 shadow-md'
-      )}
+      className={cn('w-full border-l-4 shadow-sm', tone.border, className)}
       aria-label={node.title}
     >
       <CardHeader className="space-y-3 border-b pb-5">
@@ -131,7 +141,7 @@ export function DocumentCard({
         {labTitle && (
           <>
             {blocks.length > 0 && <Separator />}
-            <section className="nodrag nopan space-y-3" onMouseDown={event => event.stopPropagation()}>
+            <section className="space-y-3">
               <div className="flex items-center gap-2">
                 <FlaskConical className="size-4 text-primary" />
                 <h2 className="text-lg font-semibold tracking-tight">{labTitle}</h2>
@@ -147,7 +157,7 @@ export function DocumentCard({
 
         <Separator />
 
-        <section className="nodrag nopan space-y-4" onMouseDown={event => event.stopPropagation()}>
+        <section className="space-y-4">
           <div className="flex items-center gap-2">
             <CircleHelp className="size-4 text-primary" />
             <h2 className="text-lg font-semibold tracking-tight">{node.quiz ? '测验' : '状态'}</h2>
@@ -252,26 +262,32 @@ export function DocumentCard({
         </section>
       </CardContent>
 
-      <CardFooter
-        className="nodrag nopan flex-wrap items-center justify-between gap-2 border-t bg-muted/20 py-3.5"
-        onMouseDown={event => event.stopPropagation()}
-      >
+      <CardFooter className="flex-wrap items-center justify-between gap-2 border-t bg-muted/20 py-3.5">
         <div className="flex flex-wrap items-center gap-2">
-          {node.source_pages.map(page => (
-            <Button
-              key={page}
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-7 gap-1.5 text-xs"
-              onClick={() => onSource(page)}
-            >
-              <FileText className="size-3.5" />
-              {sourceLabel(world.format, page)}
-            </Button>
-          ))}
+          {refs.map((ref, idx) => {
+            const material = materialMap.get(ref.material_id)
+            if (!material) return null
+            const showFilename = project.materials.length > 1
+            return (
+              <Button
+                key={`${ref.material_id}-${ref.page}-${idx}`}
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 gap-1.5 text-xs"
+                onClick={() => onSource(material.id, ref.page)}
+              >
+                <FileText className="size-3.5" />
+                <span className="max-w-[180px] truncate">
+                  {showFilename ? `${material.filename} · ${sourceLabel(material.format, ref.page)}` : sourceLabel(material.format, ref.page)}
+                </span>
+              </Button>
+            )
+          })}
         </div>
-        <span className="text-xs text-muted-foreground">{world.filename}</span>
+        {project.materials.length === 1 && (
+          <span className="text-xs text-muted-foreground">{project.materials[0].filename}</span>
+        )}
       </CardFooter>
     </Card>
   )

@@ -1,11 +1,32 @@
-export type Format = 'example' | 'pdf' | 'pptx'
+export type MaterialFormat = 'example' | 'pdf' | 'pptx'
+export type ProjectFormat = 'example' | 'custom'
 
-export interface WorldSummary {
+export interface MaterialSummary {
+  id: string
+  filename: string
+  format: MaterialFormat
+  page_count: number
+  created_at: string
+}
+
+export interface MaterialPage {
+  number: number
+  text: string
+}
+
+export interface MaterialDetail extends MaterialSummary {
+  project_id: string
+  pages: MaterialPage[]
+}
+
+export interface ProjectSummary {
   id: string
   title: string
-  filename: string
-  format: Format
+  format: ProjectFormat
   created_at: string
+  material_count: number
+  node_count: number
+  explored_count: number
 }
 
 export interface NodeProgress {
@@ -21,11 +42,17 @@ export type Block =
   | { type: 'steps'; title: string; steps: Array<{ title: string; text: string }> }
   | { type: 'diagram'; title: string; layout: 'flow' | 'compare'; items: Array<{ title: string; text: string }> }
 
+export interface SourceRef {
+  material_id: string
+  page: number
+}
+
 export interface KnowledgeNode {
   id: string
   title: string
   summary: string
   source_pages: number[]
+  source_refs: SourceRef[]
   blocks: Block[]
   quiz: { question: string; options: string[] } | null
 }
@@ -37,10 +64,15 @@ export interface Region {
   nodes: KnowledgeNode[]
 }
 
-export interface World extends WorldSummary {
+export interface Project {
+  id: string
+  title: string
   description: string
+  format: ProjectFormat
+  created_at: string
   regions: Region[]
   edges: Array<{ source: string; target: string; label: string }>
+  materials: MaterialSummary[]
   progress: Record<string, NodeProgress | undefined>
 }
 
@@ -56,17 +88,59 @@ export interface ProgressResult {
 }
 
 export interface Citation {
+  material_id: string
   number: number
   text: string
   filename: string
-  format: Format
+  format: MaterialFormat
+}
+
+export interface CitationRef {
+  material_id: string
+  filename: string
+  format: MaterialFormat
+  page: number
+}
+
+export interface ChatSessionSummary {
+  id: string
+  project_id: string
+  title: string
+  created_at: string
+  updated_at: string
+  message_count: number
 }
 
 export interface ChatMessage {
+  id: string
   role: 'user' | 'assistant'
   text: string
-  citations?: number[]
+  node_id: string | null
+  citations: CitationRef[]
+  created_at: string
 }
+
+export interface ChatSessionDetail {
+  id: string
+  project_id: string
+  title: string
+  created_at: string
+  updated_at: string
+  messages: ChatMessage[]
+}
+
+export interface SendMessageResult {
+  session: ChatSessionSummary
+  user_message: ChatMessage
+  assistant_message: ChatMessage
+}
+
+export type ProjectStreamEvent =
+  | { stage: 'extracting'; current: number; total: number; filename: string; percent: number }
+  | { stage: 'generating'; percent: number }
+  | { stage: 'saving'; percent: number }
+  | { stage: 'done'; percent: number; project: Project }
+  | { stage: 'error'; detail: string }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response
@@ -82,29 +156,100 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T
 }
 
-function post<T>(path: string, data: object) {
+function post<T>(path: string, data?: object) {
   return request<T>(path, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: data ? JSON.stringify(data) : undefined,
   })
 }
 
 export const api = {
   status: () => request<ServiceStatus>('/status'),
-  worlds: () => request<WorldSummary[]>('/worlds'),
-  world: (id: string) => request<World>(`/worlds/${id}`),
-  upload: (file: File) => {
-    const data = new FormData()
-    data.append('file', file)
-    return request<World>('/worlds', { method: 'POST', body: data })
+  projects: () => request<ProjectSummary[]>('/projects'),
+  project: (id: string) => request<Project>(`/projects/${id}`),
+  deleteProject: (id: string) => request<{ deleted: boolean }>(`/projects/${id}`, { method: 'DELETE' }),
+  createProjectStream: async (
+    title: string,
+    files: File[],
+    onProgress: (event: ProjectStreamEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<Project> => {
+    const form = new FormData()
+    if (title.trim()) form.append('title', title.trim())
+    for (const file of files) {
+      form.append('files', file)
+    }
+    let response: Response
+    try {
+      response = await fetch('/api/projects/stream', { method: 'POST', body: form, signal })
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') throw error
+      throw new Error('无法连接本地服务，请检查后端是否已启动。')
+    }
+    if (!response.ok || !response.body) {
+      const data = await response.json().catch(() => null)
+      throw new Error(typeof data?.detail === 'string' ? data.detail : '创建工程失败，请重试。')
+    }
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    let created: Project | null = null
+
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const chunks = buffer.split('\n\n')
+      buffer = chunks.pop() ?? ''
+      for (const chunk of chunks) {
+        const line = chunk.split('\n').find(item => item.startsWith('data: '))
+        if (!line) continue
+        const event = JSON.parse(line.slice(6)) as ProjectStreamEvent
+        onProgress(event)
+        if (event.stage === 'error') {
+          throw new Error(event.detail)
+        }
+        if (event.stage === 'done') {
+          created = event.project
+        }
+      }
+    }
+    if (!created) {
+      throw new Error('生成流程意外中断，请重试。')
+    }
+    return created
   },
-  source: (worldId: string, page: number) => request<Citation>(`/worlds/${worldId}/sources/${page}`),
-  progress: (worldId: string, nodeId: string, action: 'open' | 'mark' | 'answer', option?: number) => (
-    post<ProgressResult>(`/worlds/${worldId}/nodes/${nodeId}/progress`, { action, option })
+  material: (projectId: string, materialId: string) => (
+    request<MaterialDetail>(`/projects/${projectId}/materials/${materialId}`)
   ),
-  chat: (worldId: string, question: string, nodeId: string | null, regionId: string | null, history: ChatMessage[]) => (
-    post<{ text: string; citations: number[] }>(`/worlds/${worldId}/chat`, {
-      question, node_id: nodeId, region_id: regionId,
-      history: history.slice(-8).map(({ role, text }) => ({ role, text: text.slice(0, 2800) })),
+  materialPage: (projectId: string, materialId: string, page: number) => (
+    request<Citation>(`/projects/${projectId}/materials/${materialId}/pages/${page}`)
+  ),
+  progress: (projectId: string, nodeId: string, action: 'open' | 'mark' | 'answer', option?: number) => (
+    post<ProgressResult>(`/projects/${projectId}/nodes/${nodeId}/progress`, { action, option })
+  ),
+  sessions: (projectId: string) => request<ChatSessionSummary[]>(`/projects/${projectId}/sessions`),
+  createSession: (projectId: string, title?: string) => (
+    post<ChatSessionSummary>(`/projects/${projectId}/sessions`, title ? { title } : {})
+  ),
+  session: (projectId: string, sessionId: string) => (
+    request<ChatSessionDetail>(`/projects/${projectId}/sessions/${sessionId}`)
+  ),
+  renameSession: (projectId: string, sessionId: string, title: string) => (
+    request<ChatSessionSummary>(`/projects/${projectId}/sessions/${sessionId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title }),
+    })
+  ),
+  deleteSession: (projectId: string, sessionId: string) => (
+    request<{ deleted: boolean }>(`/projects/${projectId}/sessions/${sessionId}`, { method: 'DELETE' })
+  ),
+  sendMessage: (projectId: string, sessionId: string, question: string, nodeId: string | null) => (
+    post<SendMessageResult>(`/projects/${projectId}/sessions/${sessionId}/messages`, {
+      question,
+      node_id: nodeId,
     })
   ),
 }
@@ -113,6 +258,6 @@ export function errorText(error: unknown) {
   return error instanceof Error ? error.message : '操作失败，请重试。'
 }
 
-export function sourceLabel(format: Format, page: number) {
+export function sourceLabel(format: MaterialFormat, page: number) {
   return format === 'pptx' ? `第 ${page} 张幻灯片` : `第 ${page} 页`
 }

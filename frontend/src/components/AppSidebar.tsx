@@ -1,53 +1,50 @@
 import {
   CheckCircle2, ChevronRight, ChevronsUpDown, Circle,
-  CircleHelp, FileText, Map, Network, Plus, Upload,
+  CircleHelp, FileText, FolderKanban, FolderPlus, Network, Trash2,
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent } from '@/components/ui/card'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem,
   DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { Progress } from '@/components/ui/progress'
 import {
-  Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent,
-  SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuButton,
+  Sidebar, SidebarContent, SidebarGroup, SidebarGroupContent,
+  SidebarHeader, SidebarMenu, SidebarMenuButton,
   SidebarMenuItem, SidebarMenuSub, SidebarMenuSubButton, SidebarMenuSubItem,
   SidebarRail,
 } from '@/components/ui/sidebar'
-import type { KnowledgeNode, Region, World, WorldSummary } from '@/lib/api'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import type { KnowledgeNode, MaterialSummary, Project, ProjectSummary, Region } from '@/lib/api'
 import { regionTone } from '@/lib/region-colors'
 import { cn } from '@/lib/utils'
 
 interface AppSidebarProps {
-  world: World
-  worlds: WorldSummary[]
+  project: Project
+  projects: ProjectSummary[]
   activeRegionId: string | null
   activeNodeId: string | null
-  onSelectWorld: (id: string) => void
+  onSelectProject: (id: string) => void
+  onDeleteProject: (id: string) => void
   onSelectNode: (node: KnowledgeNode, region: Region) => void
-  onOpenImport: () => void
+  onSelectMaterial: (material: MaterialSummary) => void
+  onOpenCreateProject: () => void
 }
 
 export function AppSidebar({
-  world,
-  worlds,
+  project,
+  projects,
   activeRegionId,
   activeNodeId,
-  onSelectWorld,
+  onSelectProject,
+  onDeleteProject,
   onSelectNode,
-  onOpenImport,
+  onSelectMaterial,
+  onOpenCreateProject,
 }: AppSidebarProps) {
-  const allNodes = world.regions.flatMap(region => region.nodes)
-  const exploredCount = allNodes.filter(node => world.progress[node.id]?.explored).length
-  const masteredCount = allNodes.filter(node => world.progress[node.id]?.mastered).length
-  const quizCount = allNodes.filter(node => node.quiz).length
-  const progressPercent = allNodes.length ? (exploredCount / allNodes.length) * 100 : 0
-
   return (
-    <Sidebar collapsible="icon" aria-label="目录">
+    <Sidebar collapsible="icon" aria-label="工程导航">
       <SidebarHeader className="gap-2 border-b px-3 py-3">
         <SidebarMenu>
           <SidebarMenuItem>
@@ -66,39 +63,56 @@ export function AppSidebar({
                   size="default"
                   variant="outline"
                   className="justify-between bg-background"
-                  tooltip={world.title}
+                  tooltip={project.title}
                 >
                   <span className="flex min-w-0 items-center gap-2">
-                    <Map className="size-4 shrink-0 text-muted-foreground" />
-                    <span className="truncate font-medium">{world.title}</span>
+                    <FolderKanban className="size-4 shrink-0 text-muted-foreground" />
+                    <span className="truncate font-medium">{project.title}</span>
                   </span>
                   <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" />
                 </SidebarMenuButton>
               </DropdownMenuTrigger>
-              <DropdownMenuContent className="w-64" align="start">
-                {worlds.map(item => (
+              <DropdownMenuContent className="w-68" align="start">
+                {projects.map(item => (
                   <DropdownMenuItem
                     key={item.id}
-                    onClick={() => { if (item.id !== world.id) onSelectWorld(item.id) }}
+                    onClick={() => { if (item.id !== project.id) onSelectProject(item.id) }}
                     className="flex items-center justify-between gap-2"
                   >
-                    <span className={cn('truncate', item.id === world.id && 'font-semibold')}>
-                      {item.title}
-                    </span>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <span className={cn('truncate', item.id === project.id && 'font-semibold')}>
+                        {item.title}
+                      </span>
                       {item.format === 'example' && (
-                        <Badge variant="secondary" className="text-[10px]">示例</Badge>
+                        <Badge variant="secondary" className="shrink-0 text-[10px]">演示</Badge>
                       )}
-                      {item.id === world.id && (
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {item.id === project.id && (
                         <CheckCircle2 className="size-3.5 text-primary" />
+                      )}
+                      {item.format !== 'example' && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          aria-label={`删除 ${item.title}`}
+                          className="size-5 text-muted-foreground hover:text-destructive"
+                          onClick={event => {
+                            event.stopPropagation()
+                            onDeleteProject(item.id)
+                          }}
+                        >
+                          <Trash2 className="size-3" />
+                        </Button>
                       )}
                     </div>
                   </DropdownMenuItem>
                 ))}
                 <DropdownMenuSeparator />
-                <DropdownMenuItem onClick={onOpenImport} className="gap-2">
-                  <Plus className="size-4" />
-                  <span>导入课件</span>
+                <DropdownMenuItem onClick={onOpenCreateProject} className="gap-2">
+                  <FolderPlus className="size-4" />
+                  <span>新建工程</span>
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -109,99 +123,123 @@ export function AppSidebar({
           variant="outline"
           size="sm"
           className="w-full justify-start group-data-[collapsible=icon]:hidden"
-          onClick={onOpenImport}
+          onClick={onOpenCreateProject}
         >
-          <Upload className="size-3.5" />
-          <span>导入课件</span>
+          <FolderPlus className="size-3.5" />
+          <span>新建工程</span>
         </Button>
       </SidebarHeader>
 
-      <SidebarContent>
-        <SidebarGroup>
-          <SidebarGroupLabel>目录</SidebarGroupLabel>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              {world.regions.map((region, regionIndex) => {
-                const tone = regionTone(regionIndex)
-                const done = region.nodes.filter(node => world.progress[node.id]?.explored).length
-                const isOpen = activeRegionId ? activeRegionId === region.id : regionIndex === 0
+      <SidebarContent className="group-data-[collapsible=icon]:hidden">
+        <Tabs defaultValue="outline" className="flex min-h-0 flex-1 flex-col gap-0">
+          <div className="border-b px-3 py-2">
+            <TabsList className="grid h-8 w-full grid-cols-2">
+              <TabsTrigger value="outline" className="text-xs">
+                目录
+              </TabsTrigger>
+              <TabsTrigger value="materials" className="gap-1.5 text-xs">
+                <span>资料</span>
+                <Badge variant="secondary" className="h-4 px-1 text-[10px]">
+                  {project.materials.length}
+                </Badge>
+              </TabsTrigger>
+            </TabsList>
+          </div>
 
-                return (
-                  <Collapsible
-                    key={region.id}
-                    defaultOpen={isOpen}
-                    open={activeRegionId === region.id ? true : undefined}
-                    className="group/collapsible"
-                  >
-                    <SidebarMenuItem>
-                      <CollapsibleTrigger asChild>
-                        <SidebarMenuButton tooltip={region.title}>
-                          <Badge className={cn('size-2 shrink-0 rounded-full p-0', tone.dot)} />
-                          <span className="truncate font-medium">{region.title}</span>
-                          <span className="ml-auto flex items-center gap-1 text-xs tabular-nums text-muted-foreground">
-                            {done}/{region.nodes.length}
-                            <ChevronRight className="size-3.5 transition-transform duration-200 group-data-[state=open]/collapsible:rotate-90" />
-                          </span>
-                        </SidebarMenuButton>
-                      </CollapsibleTrigger>
-                      <CollapsibleContent>
-                        <SidebarMenuSub>
-                          {region.nodes.map(node => {
-                            const progress = world.progress[node.id]
-                            const isSelected = activeNodeId === node.id
-                            return (
-                              <SidebarMenuSubItem key={node.id}>
-                                <SidebarMenuSubButton asChild isActive={isSelected}>
-                                  <button
-                                    type="button"
-                                    onClick={() => onSelectNode(node, region)}
-                                    className="w-full text-left"
-                                  >
-                                    {progress?.explored ? (
-                                      <CheckCircle2 className="size-3.5 shrink-0 text-primary" />
-                                    ) : node.quiz ? (
-                                      <CircleHelp className="size-3.5 shrink-0 text-muted-foreground" />
-                                    ) : (
-                                      <Circle className="size-3 shrink-0 text-muted-foreground/70" />
-                                    )}
-                                    <span className="truncate">{node.title}</span>
-                                  </button>
-                                </SidebarMenuSubButton>
-                              </SidebarMenuSubItem>
-                            )
-                          })}
-                        </SidebarMenuSub>
-                      </CollapsibleContent>
+          <TabsContent value="outline" className="mt-0 min-h-0 flex-1 overflow-y-auto">
+            <SidebarGroup>
+              <SidebarGroupContent>
+                <SidebarMenu>
+                  {project.regions.map((region, regionIndex) => {
+                    const tone = regionTone(regionIndex)
+                    const done = region.nodes.filter(node => project.progress[node.id]?.explored).length
+                    const isOpen = activeRegionId ? activeRegionId === region.id : regionIndex === 0
+
+                    return (
+                      <Collapsible
+                        key={region.id}
+                        defaultOpen={isOpen}
+                        open={activeRegionId === region.id ? true : undefined}
+                        className="group/collapsible"
+                      >
+                        <SidebarMenuItem>
+                          <CollapsibleTrigger asChild>
+                            <SidebarMenuButton tooltip={region.title}>
+                              <Badge className={cn('size-2 shrink-0 rounded-full p-0', tone.dot)} />
+                              <span className="truncate font-medium">{region.title}</span>
+                              <span className="ml-auto flex items-center gap-1 text-xs tabular-nums text-muted-foreground">
+                                {done}/{region.nodes.length}
+                                <ChevronRight className="size-3.5 transition-transform duration-200 group-data-[state=open]/collapsible:rotate-90" />
+                              </span>
+                            </SidebarMenuButton>
+                          </CollapsibleTrigger>
+                          <CollapsibleContent>
+                            <SidebarMenuSub>
+                              {region.nodes.map(node => {
+                                const progress = project.progress[node.id]
+                                const isSelected = activeNodeId === node.id
+                                return (
+                                  <SidebarMenuSubItem key={node.id}>
+                                    <SidebarMenuSubButton asChild isActive={isSelected}>
+                                      <button
+                                        type="button"
+                                        onClick={() => onSelectNode(node, region)}
+                                        className="w-full text-left"
+                                      >
+                                        {progress?.explored ? (
+                                          <CheckCircle2 className="size-3.5 shrink-0 text-primary" />
+                                        ) : node.quiz ? (
+                                          <CircleHelp className="size-3.5 shrink-0 text-muted-foreground" />
+                                        ) : (
+                                          <Circle className="size-3 shrink-0 text-muted-foreground/70" />
+                                        )}
+                                        <span className="truncate">{node.title}</span>
+                                      </button>
+                                    </SidebarMenuSubButton>
+                                  </SidebarMenuSubItem>
+                                )
+                              })}
+                            </SidebarMenuSub>
+                          </CollapsibleContent>
+                        </SidebarMenuItem>
+                      </Collapsible>
+                    )
+                  })}
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+          </TabsContent>
+
+          <TabsContent value="materials" className="mt-0 min-h-0 flex-1 overflow-y-auto">
+            <SidebarGroup>
+              <SidebarGroupContent>
+                <SidebarMenu>
+                  {project.materials.map(material => (
+                    <SidebarMenuItem key={material.id}>
+                      <SidebarMenuButton
+                        onClick={() => onSelectMaterial(material)}
+                        tooltip={material.filename}
+                        className="h-auto py-2"
+                      >
+                        <FileText className="size-4 shrink-0 text-muted-foreground" />
+                        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <span className="truncate text-xs font-medium">{material.filename}</span>
+                          <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
+                            <span>{material.format === 'example' ? '示例' : material.format.toUpperCase()}</span>
+                            <span>·</span>
+                            <span>{material.page_count} 页</span>
+                          </div>
+                        </div>
+                      </SidebarMenuButton>
                     </SidebarMenuItem>
-                  </Collapsible>
-                )
-              })}
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
+                  ))}
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+          </TabsContent>
+        </Tabs>
       </SidebarContent>
 
-      <SidebarFooter className="border-t p-3 group-data-[collapsible=icon]:hidden">
-        <div className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
-          <FileText className="size-3.5 shrink-0" />
-          <span className="truncate" title={world.filename}>{world.filename}</span>
-        </div>
-        <Card className="gap-2 py-3 shadow-none">
-          <CardContent className="space-y-2 px-3">
-            <div className="flex items-baseline justify-between text-xs">
-              <span className="font-medium text-muted-foreground">进度</span>
-              <span className="font-semibold tabular-nums">
-                {exploredCount} / {allNodes.length}
-              </span>
-            </div>
-            <Progress value={progressPercent} aria-label="进度" className="h-1.5" />
-            <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-              <span>测验</span>
-              <span className="tabular-nums">{masteredCount} / {quizCount}</span>
-            </div>
-          </CardContent>
-        </Card>
-      </SidebarFooter>
       <SidebarRail />
     </Sidebar>
   )
