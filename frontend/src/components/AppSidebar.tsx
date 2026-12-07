@@ -1,6 +1,6 @@
 import {
   CheckCircle2, ChevronRight, ChevronsUpDown, Circle,
-  CircleHelp, FileText, FolderKanban, FolderPlus, Network, Trash2,
+  CircleHelp, FileText, FolderKanban, FolderPlus, Trash2,
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -13,7 +13,6 @@ import {
   Sidebar, SidebarContent, SidebarGroup, SidebarGroupContent,
   SidebarHeader, SidebarMenu, SidebarMenuButton,
   SidebarMenuItem, SidebarMenuSub, SidebarMenuSubButton, SidebarMenuSubItem,
-  SidebarRail,
 } from '@/components/ui/sidebar'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import type { KnowledgeNode, MaterialSummary, Project, ProjectSummary, Region } from '@/lib/api'
@@ -44,18 +43,9 @@ export function AppSidebar({
   onOpenCreateProject,
 }: AppSidebarProps) {
   return (
-    <Sidebar collapsible="icon" aria-label="工程导航">
+    <Sidebar collapsible="none" className="w-full min-w-0 bg-transparent" aria-label="工程导航">
       <SidebarHeader className="gap-2 border-b px-3 py-3">
         <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton size="lg" className="pointer-events-none hover:bg-transparent">
-              <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-                <Network className="size-4" />
-              </div>
-              <span className="truncate text-sm font-semibold tracking-tight">KnowTerra</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-
           <SidebarMenuItem>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -122,7 +112,7 @@ export function AppSidebar({
         <Button
           variant="outline"
           size="sm"
-          className="w-full justify-start group-data-[collapsible=icon]:hidden"
+          className="w-full justify-start"
           onClick={onOpenCreateProject}
         >
           <FolderPlus className="size-3.5" />
@@ -130,7 +120,7 @@ export function AppSidebar({
         </Button>
       </SidebarHeader>
 
-      <SidebarContent className="group-data-[collapsible=icon]:hidden">
+      <SidebarContent>
         <Tabs defaultValue="outline" className="flex min-h-0 flex-1 flex-col gap-0">
           <div className="border-b px-3 py-2">
             <TabsList className="grid h-8 w-full grid-cols-2">
@@ -240,7 +230,6 @@ export function AppSidebar({
         </Tabs>
       </SidebarContent>
 
-      <SidebarRail />
     </Sidebar>
   )
 }

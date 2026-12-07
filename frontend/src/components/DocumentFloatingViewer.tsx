@@ -1,5 +1,5 @@
 import { MessageSquare, X } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -13,6 +13,8 @@ interface DocumentFloatingViewerProps {
   regionIndex: number
   node: KnowledgeNode
   canCloseOnEscape?: boolean
+  fallbackFocus?: RefObject<HTMLButtonElement | null>
+  tutorVisible?: boolean
   onClose: () => void
   onAskNode: (node: KnowledgeNode, draft?: string) => void
   modelConfigured: boolean
@@ -28,6 +30,8 @@ export function DocumentFloatingViewer({
   regionIndex,
   node,
   canCloseOnEscape = true,
+  fallbackFocus,
+  tutorVisible,
   onClose,
   onAskNode,
   modelConfigured,
@@ -56,14 +60,18 @@ export function DocumentFloatingViewer({
     const opener = document.activeElement
     closeButton.current?.focus({ preventScroll: true })
     return () => {
-      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true })
+      requestAnimationFrame(() => {
+        if (document.activeElement !== document.body) return
+        if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true })
+        else fallbackFocus?.current?.focus({ preventScroll: true })
+      })
     }
-  }, [])
+  }, [fallbackFocus])
 
   useEffect(() => {
     if (!canCloseOnEscape) return
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
+      if (event.key === 'Escape' && !event.defaultPrevented) onClose()
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
@@ -73,6 +81,7 @@ export function DocumentFloatingViewer({
     <div
       className="absolute inset-0 z-20 flex items-center justify-center terra-sanctum-backdrop p-3 sm:p-6"
       role="dialog"
+      data-tutor-open={tutorVisible || undefined}
       aria-label={node.title}
       onPointerDown={event => {
         if (event.target === event.currentTarget && event.button === 0) onClose()

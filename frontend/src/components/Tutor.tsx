@@ -1,6 +1,6 @@
 import {
   AlertCircle, BookOpen, ChevronsUpDown, FileText, LoaderCircle,
-  MessageSquare, Plus, Send, Trash2, X,
+  MessageSquare, Plus, Send, Trash2, Volume2, VolumeX, X,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -36,6 +36,33 @@ interface TutorProps {
   onClose?: () => void
 }
 
+const SOUND_PREFERENCE = 'knowterra-tutor-sound'
+
+function AssistantReply({ text }: { text: string }) {
+  const [visible, setVisible] = useState('')
+  useEffect(() => {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      setVisible(text)
+      return
+    }
+    const characters = Array.from(text)
+    const duration = Math.max(230, Math.min(1100, characters.length * 18))
+    const start = performance.now()
+    let frame: number
+    function reveal(now: number) {
+      const fraction = Math.min(1, Math.max(0, (now - start) / duration))
+      setVisible(characters.slice(0, Math.ceil(fraction * characters.length)).join(''))
+      if (fraction < 1) frame = requestAnimationFrame(reveal)
+    }
+    frame = requestAnimationFrame(reveal)
+    return () => cancelAnimationFrame(frame)
+  }, [text])
+  return <>
+    <span className="sr-only">{text}</span>
+    <span aria-hidden="true">{visible}</span>
+  </>
+}
+
 const NO_CARD_VALUE = '__none__'
 
 export function Tutor({
@@ -56,7 +83,11 @@ export function Tutor({
   const [draft, setDraft] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const bottomRef = useRef<HTMLDivElement>(null)
+  const [animatedReplyId, setAnimatedReplyId] = useState<string | null>(null)
+  const [soundEnabled, setSoundEnabled] = useState(() => localStorage.getItem(SOUND_PREFERENCE) === 'on')
+  const audioContext = useRef<AudioContext | null>(null)
+  const messagesRef = useRef<HTMLDivElement>(null)
+  const followMessages = useRef(true)
   const inFlight = useRef(false)
 
   useEffect(() => {
@@ -76,6 +107,8 @@ export function Tutor({
   const activeSession = sessions.find(item => item.id === activeSessionId) ?? null
 
   const openSession = useCallback(async (sessionId: string) => {
+    followMessages.current = true
+    setAnimatedReplyId(null)
     setActiveSessionId(sessionId)
     setLoadingMessages(true)
     setError('')
@@ -115,10 +148,65 @@ export function Tutor({
   }, [project.id, openSession])
 
   useEffect(() => {
-    if (messages.length || busy) {
-      bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+    const content = messagesRef.current
+    const viewport = content?.closest<HTMLElement>('[data-slot=scroll-area-viewport]')
+    if (!content || !viewport) return
+    const recordPosition = () => {
+      if (viewport.clientHeight) {
+        followMessages.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 36
+      }
     }
-  }, [messages.length, busy, error])
+    const observer = new ResizeObserver(() => {
+      if (followMessages.current && viewport.clientHeight) viewport.scrollTop = viewport.scrollHeight
+    })
+    observer.observe(content)
+    observer.observe(viewport)
+    viewport.addEventListener('scroll', recordPosition, { passive: true })
+    return () => {
+      observer.disconnect()
+      viewport.removeEventListener('scroll', recordPosition)
+    }
+  }, [])
+
+  useEffect(() => () => {
+    void audioContext.current?.close().catch(() => {})
+    audioContext.current = null
+  }, [])
+
+  function prepareSound() {
+    if (typeof AudioContext === 'undefined') return
+    try {
+      const context = audioContext.current ?? new AudioContext()
+      audioContext.current = context
+      if (context.state === 'suspended') void context.resume().catch(() => {})
+    } catch {
+      // Chat continues if the browser cannot open an audio output.
+    }
+  }
+
+  function toggleSound() {
+    const enabled = !soundEnabled
+    setSoundEnabled(enabled)
+    localStorage.setItem(SOUND_PREFERENCE, enabled ? 'on' : 'off')
+    if (enabled) prepareSound()
+  }
+
+  function playReplySound() {
+    const context = audioContext.current
+    if (context?.state !== 'running') return
+    const time = context.currentTime
+    const tone = context.createOscillator()
+    const volume = context.createGain()
+    tone.frequency.setValueAtTime(520, time)
+    tone.frequency.setValueAtTime(660, time + .065)
+    volume.gain.setValueAtTime(.001, time)
+    volume.gain.linearRampToValueAtTime(.055, time + .025)
+    volume.gain.exponentialRampToValueAtTime(.001, time + .15)
+    tone.connect(volume)
+    volume.connect(context.destination)
+    tone.start(time)
+    tone.stop(time + .16)
+  }
 
   function startNewConversation() {
     if (busy) return
@@ -152,6 +240,8 @@ export function Tutor({
     const question = draft.trim()
     if (!question || !canChat || inFlight.current) return
     inFlight.current = true
+    if (soundEnabled) prepareSound()
+    followMessages.current = true
     setDraft('')
     setError('')
     setBusy(true)
@@ -176,7 +266,9 @@ export function Tutor({
         setSessions(current => [created, ...current])
       }
       const result = await api.sendMessage(project.id, sessionId, question, selectedNodeId)
+      setAnimatedReplyId(result.assistant_message.id)
       setMessages([...previousMessages, result.user_message, result.assistant_message])
+      if (soundEnabled) playReplySound()
       setSessions(current => [
         result.session,
         ...current.filter(item => item.id !== result.session.id),
@@ -194,7 +286,7 @@ export function Tutor({
   const singleMaterial = project.materials.length <= 1
 
   return (
-    <aside className="flex h-full min-h-0 flex-col bg-background" aria-label="问答">
+    <aside className="flex h-full min-h-0 flex-col" aria-label="AI 助教">
       <div className="flex items-center justify-between gap-2 border-b px-3 py-2.5">
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <DropdownMenu>
@@ -251,6 +343,12 @@ export function Tutor({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          {typeof AudioContext !== 'undefined' && (
+            <Button type="button" variant="ghost" size="icon-sm" aria-label="回复提示音"
+              aria-pressed={soundEnabled} disabled={busy} onClick={toggleSound}>
+              {soundEnabled ? <Volume2 aria-hidden="true" /> : <VolumeX aria-hidden="true" />}
+            </Button>
+          )}
           <Button
             type="button"
             variant="outline"
@@ -262,7 +360,7 @@ export function Tutor({
             <Plus className="size-4" />
           </Button>
           {onClose && (
-            <Button variant="ghost" size="icon-sm" aria-label="关闭" onClick={onClose}>
+            <Button variant="ghost" size="icon-sm" aria-label="关闭 AI 助教" onClick={onClose}>
               <X className="size-4" />
             </Button>
           )}
@@ -270,7 +368,7 @@ export function Tutor({
       </div>
 
       <ScrollArea className="min-h-0 flex-1 px-4 py-4">
-        <div className="space-y-3" aria-live="polite">
+        <div ref={messagesRef} className="space-y-3" aria-live="polite">
           {!messages.length && !canChat && !loadingMessages && (
             <Button type="button" variant="outline" size="sm" onClick={onConfig}>
               模型配置
@@ -301,7 +399,9 @@ export function Tutor({
                       <span className="truncate">{cardTitle}</span>
                     </Badge>
                   )}
-                  <p className="whitespace-pre-line break-words leading-relaxed">{message.text}</p>
+                  <p className="whitespace-pre-line break-words leading-relaxed">
+                    {message.id === animatedReplyId ? <AssistantReply text={message.text} /> : message.text}
+                  </p>
                   {!!message.citations?.length && (
                     <div className="flex flex-wrap gap-1.5">
                       {message.citations.map((cite, idx) => (
@@ -339,7 +439,6 @@ export function Tutor({
               <AlertDescription>{error}</AlertDescription>
             </Alert>
           )}
-          <div ref={bottomRef} />
         </div>
       </ScrollArea>
 

@@ -414,7 +414,8 @@
   background: rgba(5, 9, 17, .68);
   backdrop-filter: blur(3px);
 }
-.terra-sanctum.dark {
+.terra-sanctum.dark,
+.terra-utility-panel.dark {
   --card: #192336;
   --foreground: #e8effb;
   --card-foreground: var(--foreground);
@@ -434,8 +435,8 @@
   border: 1px solid rgba(255, 255, 255, .08);
   backdrop-filter: blur(24px) saturate(150%);
   box-shadow: 0 20px 40px -10px rgba(0, 0, 0, .8), 0 0 32px #5488c130;
-  animation: terra-sanctum-enter .37s cubic-bezier(.18, .85, .28, 1.1) both;
 }
+.terra-sanctum.dark { animation: terra-sanctum-enter .37s cubic-bezier(.18, .85, .28, 1.1) both; }
 .terra-sanctum-header { background: rgba(24, 39, 57, .78); }
 .terra-sanctum [data-slot=tabs-content][hidden] { display: none; }
 .terra-lesson-tabs { background: #0f1828; border: 1px solid #50668463; }
@@ -446,4 +447,59 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .terra-sanctum.dark { animation: none; }
+}
+
+
+.terra-world-header {
+  color-scheme: dark;
+  background: #0f1520;
+}
+.terra-bag-trigger {
+  color: #acdfff;
+  background: #182c43;
+  border: 1px solid #507ea7;
+  box-shadow: 0 0 9px #4d96d359;
+}
+.terra-bag-trigger:hover { color: #f0f8ff; background: #24445f; }
+.terra-tutor-anchor {
+  position: absolute;
+  z-index: 22;
+  right: 1rem;
+  bottom: calc(6rem + env(safe-area-inset-bottom, 0px));
+}
+.terra-tutor-anchor[data-lesson-open] { display: none; }
+.terra-tutor-trigger {
+  width: 3rem;
+  height: 3rem;
+  border: 1px solid #74baff;
+  border-radius: 50%;
+  color: #eaf6ff;
+  background: radial-gradient(circle at 35% 26%, #365e90, #152842 73%);
+  box-shadow: inset 0 0 10px #b7dfff50, 0 0 18px #62b0ff70;
+}
+.terra-tutor-trigger:hover {
+  border-color: #c9ebff;
+  box-shadow: inset 0 0 14px #b7dfff70, 0 0 22px #62b0ffad;
+}
+.terra-tutor-panel {
+  position: absolute;
+  z-index: 25;
+  bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
+  right: 1rem;
+  width: min(25rem, calc(100% - 2rem));
+  height: min(36rem, calc(100% - 2rem - env(safe-area-inset-bottom, 0px)));
+  overflow: hidden;
+  border-radius: 1rem;
+  outline: none;
+}
+.terra-tutor-panel[data-state=open] {
+  animation: terra-sanctum-enter .3s cubic-bezier(.18, .85, .28, 1.1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .terra-utility-panel[data-state], .terra-tutor-panel[data-state=open] { animation: none; }
+}
+
+
+@media (min-width: 64rem) {
+  .terra-sanctum-backdrop[data-tutor-open] { padding-inline-end: 27rem; }
 }

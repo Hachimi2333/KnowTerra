@@ -1,6 +1,5 @@
 import {
-  AlertCircle, LoaderCircle, MessageSquare, Moon,
-  PanelRightClose, Settings2, Sun,
+  AlertCircle, Backpack, LoaderCircle, MessageSquare, Moon, Settings2, Sun,
 } from 'lucide-react'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -11,13 +10,12 @@ import {
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Dialog } from '@/components/ui/dialog'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Progress } from '@/components/ui/progress'
-import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { Separator } from '@/components/ui/separator'
-import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
-import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar'
+import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
+import { SidebarProvider } from '@/components/ui/sidebar'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { useIsMobile } from '@/hooks/use-mobile'
 import {
   api, errorText, type Citation, type KnowledgeNode, type MaterialDetail,
   type MaterialSummary, type NodeProgress, type Project, type ProjectSummary,
@@ -70,7 +68,6 @@ function ThemeToggleButton() {
 }
 
 function KnowTerraShell() {
-  const isMobile = useIsMobile()
   const [list, setList] = useState<ProjectSummary[]>([])
   const [project, setProject] = useState<Project | null>(null)
   const [service, setService] = useState<ServiceStatus | null>(null)
@@ -78,7 +75,13 @@ function KnowTerraShell() {
   const [tutorDraft, setTutorDraft] = useState<{ text: string } | null>(null)
   const [tutorNodeId, setTutorNodeId] = useState<string | null>(null)
   const [tutorOpen, setTutorOpen] = useState(false)
-  const [mobileTutorOpen, setMobileTutorOpen] = useState(false)
+  const [tutorMounted, setTutorMounted] = useState(false)
+  const [bagOpen, setBagOpen] = useState(false)
+  const bagTrigger = useRef<HTMLButtonElement>(null)
+  const tutorTrigger = useRef<HTMLButtonElement>(null)
+  const tutorPanel = useRef<HTMLDivElement>(null)
+  const tutorOpener = useRef<HTMLElement | null>(null)
+  const bagOpeningDestination = useRef(false)
   const [overlay, setOverlay] = useState<Overlay>(null)
   const [page, setPage] = useState<Citation | null>(null)
   const [sourceError, setSourceError] = useState('')
@@ -206,12 +209,56 @@ function KnowTerraShell() {
     }
   }, [project])
 
+  const changeTutorOpen = useCallback((open: boolean) => {
+    if (open) {
+      if (!tutorPanel.current?.contains(document.activeElement)) {
+        tutorOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      }
+      setTutorMounted(true)
+    }
+    setTutorOpen(open)
+    if (!open) {
+      requestAnimationFrame(() => {
+        const opener = tutorOpener.current
+        if (opener?.isConnected) opener.focus({ preventScroll: true })
+        else tutorTrigger.current?.focus({ preventScroll: true })
+      })
+    }
+  }, [])
+
   const handleAskNode = useCallback((target: KnowledgeNode, draft?: string) => {
     setTutorNodeId(target.id)
     if (draft) setTutorDraft({ text: draft })
-    if (isMobile) setMobileTutorOpen(true)
-    else setTutorOpen(true)
-  }, [isMobile])
+    changeTutorOpen(true)
+    requestAnimationFrame(() => tutorPanel.current?.focus({ preventScroll: true }))
+  }, [changeTutorOpen])
+
+  useEffect(() => {
+    function handleShortcut(event: KeyboardEvent) {
+      if (event.defaultPrevented || overlay) return
+      if (event.key === 'Escape' && tutorOpen && !bagOpen) {
+        event.preventDefault()
+        changeTutorOpen(false)
+      }
+      if (event.key.toLowerCase() === 'b' && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault()
+        bagOpeningDestination.current = false
+        setBagOpen(open => !open)
+      }
+    }
+    window.addEventListener('keydown', handleShortcut)
+    return () => window.removeEventListener('keydown', handleShortcut)
+  }, [bagOpen, changeTutorOpen, overlay, tutorOpen])
+
+  useEffect(() => {
+    if (tutorOpen) tutorPanel.current?.focus({ preventScroll: true })
+  }, [tutorOpen])
+
+  function leaveBag(action: () => void, openingDestination = false) {
+    bagOpeningDestination.current = openingDestination
+    setBagOpen(false)
+    action()
+  }
 
   const openEntry = useMemo(() => {
     if (!project || !openNodeId) return null
@@ -257,7 +304,7 @@ function KnowTerraShell() {
         <ExplorationAtlas
           key={project.id}
           root={project.exploration_map}
-          feedbackPaused={Boolean(openEntry || overlay || (isMobile && mobileTutorOpen))}
+          feedbackPaused={Boolean(openEntry || overlay || bagOpen || tutorOpen)}
           project={project}
           onOpenNode={openNodeCard}
         />
@@ -271,7 +318,9 @@ function KnowTerraShell() {
           region={openEntry.region}
           regionIndex={openEntry.regionIndex}
           node={openEntry.node}
-          canCloseOnEscape={overlay === null}
+          canCloseOnEscape={overlay === null && !bagOpen && !tutorOpen}
+          fallbackFocus={bagTrigger}
+          tutorVisible={tutorOpen}
           onClose={() => setOpenNodeId(null)}
           onAskNode={handleAskNode}
           modelConfigured={Boolean(service?.model_configured)}
@@ -298,23 +347,45 @@ function KnowTerraShell() {
   )
 
   return (
-    <SidebarProvider className="h-dvh overflow-hidden">
-      <AppSidebar
-        project={project}
-        projects={list}
-        activeRegionId={openEntry?.region.id ?? null}
-        activeNodeId={openNodeId}
-        onSelectProject={id => void loadProject(id)}
-        onDeleteProject={id => void handleDeleteProject(id)}
-        onSelectNode={openNodeCard}
-        onSelectMaterial={material => void openMaterial(material)}
-        onOpenCreateProject={() => setOverlay('create')}
-      />
+    <Sheet open={bagOpen} onOpenChange={open => {
+      if (open) bagOpeningDestination.current = false
+      setBagOpen(open)
+    }}>
+      <SheetContent side="left" className="terra-utility-panel dark w-[min(90vw,22rem)] max-w-none gap-0 p-0 sm:max-w-none"
+        showCloseButton={false} aria-describedby={undefined}
+        onCloseAutoFocus={event => {
+          if (bagOpeningDestination.current) event.preventDefault()
+        }}>
+        <div className="flex shrink-0 items-center justify-between border-b px-4 py-2">
+          <SheetTitle>行囊</SheetTitle>
+          <SheetClose asChild>
+            <Button variant="ghost" size="sm">收起行囊</Button>
+          </SheetClose>
+        </div>
+        <SidebarProvider keyboardShortcut={false} className="min-h-0 flex-1">
+          <AppSidebar
+            project={project}
+            projects={list}
+            activeRegionId={openEntry?.region.id ?? null}
+            activeNodeId={openNodeId}
+            onSelectProject={id => leaveBag(() => void loadProject(id))}
+            onDeleteProject={id => void handleDeleteProject(id)}
+            onSelectNode={(node, region) => leaveBag(() => openNodeCard(node, region), node.id !== openNodeId)}
+            onSelectMaterial={material => leaveBag(() => void openMaterial(material), true)}
+            onOpenCreateProject={() => leaveBag(() => setOverlay('create'), true)}
+          />
+        </SidebarProvider>
+      </SheetContent>
 
-      <SidebarInset className="min-w-0 overflow-hidden">
-        <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b bg-background px-3 sm:px-4">
+      <main className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background">
+        <header className="terra-world-header dark flex h-14 shrink-0 items-center justify-between gap-3 border-b px-3 text-foreground sm:px-4">
           <div className="flex min-w-0 items-center gap-2">
-            <SidebarTrigger className="-ml-1" />
+            <SheetTrigger asChild>
+              <Button ref={bagTrigger} variant="ghost" size="icon-sm" className="terra-bag-trigger -ml-1"
+                aria-label="打开行囊" title="行囊">
+                <Backpack aria-hidden="true" />
+              </Button>
+            </SheetTrigger>
             <Separator orientation="vertical" className="mr-1 h-4" />
             <Breadcrumb className="min-w-0">
               <BreadcrumbList className="flex-nowrap whitespace-nowrap">
@@ -382,30 +453,6 @@ function KnowTerraShell() {
 
               <ThemeToggleButton />
 
-              <Separator orientation="vertical" className="mx-0.5 h-4" />
-
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    type="button"
-                    variant={(!isMobile && tutorOpen) || (isMobile && mobileTutorOpen) ? 'secondary' : 'outline'}
-                    size="sm"
-                    className="gap-1.5"
-                    onClick={() => {
-                      if (isMobile) setMobileTutorOpen(v => !v)
-                      else setTutorOpen(v => !v)
-                    }}
-                  >
-                    {!isMobile && tutorOpen ? (
-                      <PanelRightClose className="size-3.5" />
-                    ) : (
-                      <MessageSquare className="size-3.5" />
-                    )}
-                    <span className="hidden sm:inline">问答</span>
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>问答</TooltipContent>
-              </Tooltip>
             </div>
           </div>
         </header>
@@ -429,70 +476,36 @@ function KnowTerraShell() {
             </div>
           )}
 
-          {isMobile ? (
-            <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
-              {mainWorkspace}
-            </main>
-          ) : (
-            <ResizablePanelGroup
-              key={tutorOpen ? 'split' : 'single'}
-              orientation="horizontal"
-              className="min-h-0 flex-1"
-            >
-              <ResizablePanel
-                defaultSize={tutorOpen ? '70%' : '100%'}
-                minSize="45%"
-                className="flex min-w-0 flex-col overflow-hidden"
-              >
-                {mainWorkspace}
-              </ResizablePanel>
+          {mainWorkspace}
 
-              {tutorOpen && (
-                <>
-                  <ResizableHandle withHandle />
-                  <ResizablePanel
-                    defaultSize="30%"
-                    minSize="20%"
-                    maxSize="45%"
-                    className="min-w-0 overflow-hidden"
-                  >
-                    <Tutor
-                      key={project.id}
-                      project={project}
-                      selectedNodeId={tutorNodeId}
-                      draftRequest={tutorDraft}
-                      onSelectNodeId={setTutorNodeId}
-                      canChat={Boolean(service?.model_configured)}
-                      onConfig={() => setOverlay('settings')}
-                      onSource={(materialId, number) => void openSource(materialId, number)}
-                      onClose={() => setTutorOpen(false)}
-                    />
-                  </ResizablePanel>
-                </>
+          <Collapsible className="contents" open={tutorOpen} onOpenChange={changeTutorOpen}>
+            <div className="terra-tutor-anchor" data-lesson-open={openEntry ? true : undefined}>
+              <CollapsibleTrigger asChild>
+                <Button ref={tutorTrigger} size="icon" className="terra-tutor-trigger" title="AI 助教"
+                  aria-label={tutorOpen ? '收起 AI 助教' : '打开 AI 助教'}>
+                  <MessageSquare aria-hidden="true" />
+                </Button>
+              </CollapsibleTrigger>
+            </div>
+            <CollapsibleContent forceMount ref={tutorPanel} tabIndex={-1}
+              className="terra-utility-panel terra-tutor-panel dark data-[state=closed]:hidden">
+              {tutorMounted && (
+                <Tutor
+                  key={project.id}
+                  project={project}
+                  selectedNodeId={tutorNodeId}
+                  draftRequest={tutorDraft}
+                  onSelectNodeId={setTutorNodeId}
+                  canChat={Boolean(service?.model_configured)}
+                  onConfig={() => setOverlay('settings')}
+                  onSource={(materialId, number) => void openSource(materialId, number)}
+                  onClose={() => changeTutorOpen(false)}
+                />
               )}
-            </ResizablePanelGroup>
-          )}
+            </CollapsibleContent>
+          </Collapsible>
         </div>
-      </SidebarInset>
-
-      {isMobile && (
-        <Sheet open={mobileTutorOpen} onOpenChange={setMobileTutorOpen}>
-          <SheetContent side="right" className="w-[88vw] max-w-md p-0" showCloseButton={false}>
-            <SheetTitle className="sr-only">问答</SheetTitle>
-            <Tutor
-              key={project.id}
-              project={project}
-              selectedNodeId={tutorNodeId}
-              draftRequest={tutorDraft}
-              onSelectNodeId={setTutorNodeId}
-              canChat={Boolean(service?.model_configured)}
-              onConfig={() => setOverlay('settings')}
-              onSource={(materialId, number) => void openSource(materialId, number)}
-              onClose={() => setMobileTutorOpen(false)}
-            />
-          </SheetContent>
-        </Sheet>
-      )}
+      </main>
 
       <Dialog open={overlay !== null} onOpenChange={open => { if (!open) setOverlay(null) }}>
         {overlay === 'create' && (
@@ -506,7 +519,7 @@ function KnowTerraShell() {
         {overlay === 'source' && <SourceDialog page={page} error={sourceError} />}
         {overlay === 'material' && <MaterialDialog material={materialDetail} error={materialError} />}
       </Dialog>
-    </SidebarProvider>
+    </Sheet>
   )
 }
 
