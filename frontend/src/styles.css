@@ -146,3 +146,126 @@
   overflow-y: hidden;
   padding-block: 0.25rem;
 }
+
+.terra-world {
+  --bg-deep-space: #0b0e14;
+  --bg-terrain: #151b26;
+  --glow-active: 0 0 20px rgba(99, 179, 237, .6);
+  --glow-mastered: 0 0 25px rgba(72, 187, 120, .8);
+  --shadow-floating: 0 20px 40px -10px rgba(0, 0, 0, .8);
+  color: #e5eefb;
+  background-color: var(--bg-deep-space);
+  background-image:
+    radial-gradient(ellipse at 52% 55%, #162b43 0%, transparent 68%),
+    radial-gradient(circle, #7189ad 1px, transparent 1.45px),
+    radial-gradient(circle, #344969 1px, transparent 1.7px);
+  background-size: 100% 100%, 109px 103px, 67px 71px;
+  background-position: center, 25px 30px, 3px 8px;
+}
+
+.terra-glass {
+  background: rgba(20, 26, 38, .7);
+  border: 1px solid rgba(255, 255, 255, .08);
+  backdrop-filter: blur(24px) saturate(150%);
+  box-shadow: var(--shadow-floating);
+}
+
+.terra-hud [data-slot=button]:hover,
+.terra-site[data-slot=button]:hover {
+  color: #f4f8ff;
+  background: transparent;
+}
+
+.terra-hud [aria-current=page] {
+  color: #a7d8fd;
+  background: rgba(99, 179, 237, .12);
+}
+
+.terra-site[data-slot=button] {
+  --terra-fill: #1a1f2b;
+  --terra-edge: #53637b;
+  --terra-light: #b8c8dc;
+  position: relative;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  height: auto;
+  border-radius: 22px;
+  color: var(--terra-light);
+  white-space: normal;
+  transition: transform .24s ease, filter .24s ease;
+}
+
+.terra-site[data-slot=button]:hover { transform: translateY(-4px); }
+.terra-site[data-slot=button]:focus-visible { outline: 2px solid #8cceff; outline-offset: 4px; }
+
+.terra-site[data-status=active] {
+  --terra-fill: #2d3748;
+  --terra-edge: #63b3ed;
+  --terra-light: #cae8ff;
+}
+
+.terra-site[data-status=complete] {
+  --terra-fill: #163a39;
+  --terra-edge: #48bb78;
+  --terra-light: #caf5e6;
+}
+
+.terra-island { width: 290px; min-height: 184px; }
+.terra-crystal { width: 162px; min-height: 103px; }
+
+.terra-land, .terra-site-content { grid-area: 1 / 1; }
+.terra-island.terra-site[data-slot=button] > .terra-land {
+  width: 100%;
+  height: 184px;
+  overflow: visible;
+  filter: drop-shadow(0 13px 11px #000b);
+}
+.terra-land-mass {
+  fill: var(--terra-fill, var(--bg-terrain));
+  stroke: var(--terra-edge);
+  stroke-width: 1.5px;
+}
+.terra-site[data-status=unseen] .terra-land-mass { fill-opacity: .55; }
+.terra-site[data-status=active] .terra-land { filter: drop-shadow(0 0 10px #63b3ed65) drop-shadow(0 13px 11px #000b); }
+.terra-site[data-status=complete] .terra-land { filter: drop-shadow(0 0 12px #48bb7880) drop-shadow(0 13px 11px #000b); }
+.terra-contour { fill: none; stroke: var(--terra-edge); stroke-opacity: .32; stroke-dasharray: 4 5; }
+
+.terra-site-content {
+  z-index: 1;
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding-inline: 12px;
+  text-align: center;
+}
+.terra-site .terra-site-content > .terra-totem { width: 28px; height: 28px; opacity: var(--terra-detail, 1); }
+.terra-site-name { font-size: 15px; line-height: 1.25; font-weight: 650; }
+.terra-site-status { font-size: 11px; color: #a6b9d2; }
+.terra-stone {
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--terra-edge);
+  border-radius: 40% 58% 44% 50%;
+  transform: rotate(22deg);
+  background: radial-gradient(circle at 28% 24%, var(--terra-light), var(--terra-fill) 64%);
+  box-shadow: inset 0 0 7px #b9d6ff50;
+}
+[data-status=active] .terra-stone { box-shadow: var(--glow-active); }
+[data-status=complete] .terra-stone { box-shadow: var(--glow-mastered); }
+
+.terra-world .terra-leyline { stroke: #5a80ab; stroke-width: 1.6px; stroke-dasharray: 5 7; }
+.terra-world .terra-controls,
+.terra-world .terra-minimap { border: 1px solid #51678490; border-radius: 9px; overflow: hidden; }
+.terra-world .terra-controls {
+  --xy-controls-button-background-color-default: #141a26;
+  --xy-controls-button-background-color-hover-default: #26344d;
+  --xy-controls-button-border-color-default: #28364c;
+  --xy-controls-button-color-default: #cae8ff;
+}
+.terra-world .terra-minimap { background: #141a26; }
+
+@media (prefers-reduced-motion: reduce) {
+  .terra-site[data-slot=button] { transition: none; }
+  .terra-site[data-slot=button]:hover { transform: none; }
+}
