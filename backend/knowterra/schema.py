@@ -129,6 +129,7 @@ class LessonPage(BaseModel):
     id: Identifier
     title: ShortText
     introduction: BodyText
+    takeaway: BodyText | None = None
     images: list[LessonImage] = Field(default_factory=list)
     code: LessonCode | None = None
     blocks: list[Block] = Field(default_factory=list)
@@ -137,6 +138,13 @@ class LessonPage(BaseModel):
 
 class LessonQuestion(Quiz):
     review_page: Identifier
+    option_feedback: list[BodyText | None] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def feedback_matches_options(self):
+        if self.option_feedback and len(self.option_feedback) != len(self.options):
+            raise ValueError("Option feedback must align with the available options")
+        return self
 
 
 class Lesson(BaseModel):

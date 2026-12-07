@@ -16,12 +16,18 @@ function ReadingPage({ projectId, page }: { projectId: string; page: LessonPage 
     <article className="space-y-5">
       <h3 className="text-xl font-semibold">{page.title}</h3>
       <p className="text-base leading-8">{page.introduction}</p>
+      {page.trace && <SearchTrace trace={page.trace} onLine={setActiveLine} />}
       {page.images.map((slide, index) =>
         <AnnotatedSlide key={index} projectId={projectId} slide={slide} />
       )}
-      {page.trace && <SearchTrace trace={page.trace} onLine={setActiveLine} />}
       {page.code && <AnnotatedCode projectId={projectId} sourceCode={page.code} activeLine={activeLine} onLine={setActiveLine} />}
       {page.blocks.map((block, index) => <DocumentSection key={index} block={block} />)}
+      {page.takeaway && <Card className="border-primary/25 bg-primary/5 py-4">
+        <CardContent className="space-y-2">
+          <h4 className="font-semibold">试过以后记住这条规则</h4>
+          <p className="text-sm leading-relaxed">{page.takeaway}</p>
+        </CardContent>
+      </Card>}
     </article>
   )
 }
@@ -93,6 +99,7 @@ function PracticeReader({ projectId, nodeId, count, onReview, onProgress }: {
                 </RadioGroup>
                 {result && <div className="space-y-2 rounded-md bg-muted/60 p-3 text-sm">
                   <p><strong>{result.correct ? '答对了' : '答错了'}</strong> · 正确答案为「{item.options[result.answer_index]}」</p>
+                  {result.diagnosis && <p className="font-medium">{result.diagnosis}</p>}
                   <p>{result.explanation}</p>
                   {!result.correct && <Button variant="outline" size="sm" onClick={() => onReview(result.review_page)}>回到对应讲解</Button>}
                 </div>}
