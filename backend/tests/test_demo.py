@@ -295,6 +295,27 @@ class DemoTests(unittest.TestCase):
                 provider.shutdown()
                 thread.join()
 
+    def test_traversal_course_has_full_coverage_and_targeted_review(self):
+        base = "/api/projects/binary-tree-traversal"
+        with TestClient(create_app(Settings(database=self.database))) as client:
+            project = client.get(base).json()
+            nodes = [node for region in project["regions"] for node in region["nodes"]]
+            self.assertEqual(len(nodes), 12)
+            self.assertEqual({ref["page"] for node in nodes for ref in node["source_refs"]}, set(range(1, 18)))
+            self.assertEqual(project["materials"][0]["page_count"], 17)
+            self.assertEqual([child["id"] for child in project["exploration_map"]["children"][-1]["children"]],
+                             ["compute-map", "expression-map", "rebuild-map"])
+            block = next(block for node in nodes if node["id"] == "rebuild-tree"
+                         for page in node["lesson"]["pages"] for block in page["blocks"])
+            self.assertEqual(block["children"]["i"], [None, "j"])
+            practice = f"{base}/nodes/rebuild-tree"
+            self.assertEqual(len(client.get(f"{practice}/practice/1").json()["questions"]), 3)
+            submission = client.post(f"{practice}/practice/0", json={"options": [0, 2, 0]}).json()
+            self.assertFalse(submission["progress"]["explored"])
+            self.assertIn("中序左段", submission["result"][0]["hint"])
+            self.assertEqual(client.get(f"{practice}/lesson-review").json()["page"], "lab")
+            self.assertTrue(client.post(f"{practice}/practice/0", json={"options": [1, 2, 0]}).json()["progress"]["explored"])
+
     def test_offline_example_errors_and_legacy_migration(self):
         with TestClient(create_app(Settings(database=self.database))) as client:
             status = client.get("/api/status").json()
@@ -325,7 +346,7 @@ class DemoTests(unittest.TestCase):
             self.assertEqual(no_model.status_code, 503)
             self.assertEqual(
                 {item["id"] for item in client.get("/api/projects").json()},
-                {status["example_id"], "tree-representation"},
+                {status["example_id"], "tree-representation", "binary-tree-traversal"},
             )
 
         legacy_db = self.database.parent / "legacy.sqlite3"

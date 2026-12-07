@@ -240,6 +240,10 @@ def _node_context_text(node: Node) -> str:
         elif block.type == "diagram":
             item_text = "；".join(f"{item.title}：{item.text[:100]}" for item in block.items[:4])
             lines.append(f"- {block.title}：{item_text}")
+    if node.lesson:
+        if node.lesson.goal:
+            lines.append(f"学习目标：{node.lesson.goal}")
+        lines.extend(f"- {page.title}：{page.introduction[:160]}" for page in node.lesson.pages[:6])
     return "\n".join(lines)
 
 

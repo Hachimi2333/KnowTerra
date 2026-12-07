@@ -22,6 +22,9 @@ introduction 简短，能在组件里呈现的过程就放在合适组件里。�
 - blocks 顺序渲染。text: {type,title,text}。formula: {type,title,latex,text}。
   steps: {type,title,steps:[{title,text},...]}。diagram: {type,title,layout:"flow" 或 "compare",items:[{title,text},...]}。
   tree-representation: {type,title,root,children:{"根":["孩子"],"孩子":[]},challenge_node}，用于一般树与孩子兄弟编码。
+- binary-traversal: {type,title,mode,root,children,labels,default_order}。
+  用于二叉树遍历。children 中每个结点包含 [左孩子或 null, 右孩子或 null]。mode 可为 orders、stack、queue、leaves、height、expression、reconstruct。
+  labels 可选，用于运算符等可重复的显示标签；结点 ID 必须唯一。default_order 可为 pre、in、post。
 - trace: {values:[升序整数,...],target:整数}，仅用于二分查找。
 - images: [{source,caption,notes:[{label,detail,x,y}]}]，仅当提供了页面图像时引用该图，x/y 为百分比坐标；
   能确定图中位置才给批注。code: {source,text,notes:[{line,detail}]}，只引用原文里真实、可逐行核对的代码。

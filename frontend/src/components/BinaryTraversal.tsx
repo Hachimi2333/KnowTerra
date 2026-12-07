@@ -1,0 +1,174 @@
+import dagre from '@dagrejs/dagre'
+import { MarkerType, Position, ReactFlow, ReactFlowProvider, useReactFlow, type Edge, type Node } from '@xyflow/react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import type { Block } from '@/lib/api'
+import { ordered, reconstruct, recursiveFrames, waitingFrames, type Order, type Tree } from '@/lib/binary-traversal'
+import { StepControls } from './labs/StepControls'
+
+type TraversalBlock = Extract<Block, { type: 'binary-traversal' }>
+
+function TreeDiagram({ tree, active, visible, labels, heights }: {
+  tree: Tree; active: string; visible?: Set<string>; labels: Record<string, string>; heights?: Record<string, number>
+}) {
+  const container = useRef<HTMLDivElement>(null)
+  const { fitView } = useReactFlow()
+  const layout = useMemo(() => {
+    const graph = new dagre.graphlib.Graph()
+    graph.setGraph({ rankdir: 'TB', nodesep: 24, ranksep: 42 })
+    graph.setDefaultEdgeLabel(() => ({}))
+    const links: Edge[] = []
+    for (const id of Object.keys(tree.children)) graph.setNode(id, { width: 74, height: 32 })
+    for (const [id, children] of Object.entries(tree.children)) {
+      children.forEach((child, index) => {
+        if (child === null) return
+        graph.setEdge(id, child)
+        links.push({ id: child, source: id, target: child, label: index === 0 ? '左' : '右',
+          markerEnd: { type: MarkerType.ArrowClosed }, labelStyle: { fill: 'var(--foreground)' } })
+      })
+    }
+    dagre.layout(graph)
+    return { graph, links }
+  }, [tree])
+
+  useEffect(() => {
+    const element = container.current
+    if (!element) return
+    const fit = () => { requestAnimationFrame(() => void fitView({ padding: 0.17 })) }
+    fit()
+    const resize = new ResizeObserver(fit)
+    resize.observe(element)
+    return () => resize.disconnect()
+  }, [layout, fitView])
+
+  const nodes: Node[] = Object.keys(tree.children).map(id => {
+    const position = layout.graph.node(id)
+    const show = !visible || visible.has(id)
+    const label = Object.hasOwn(labels, id) ? labels[id] : id
+    const height = heights && Object.hasOwn(heights, id) ? heights[id] : undefined
+    return {
+      id, position: { x: position.x - 37, y: position.y - 16 },
+      sourcePosition: Position.Bottom, targetPosition: Position.Top,
+      data: { label: show ? (height === undefined ? label : `${label} · 高 ${height}`) : '？' },
+      style: { width: 74, padding: 6, borderColor: id === active ? 'var(--primary)' : 'var(--border)',
+        background: id === active ? 'var(--primary)' : 'var(--card)',
+        color: id === active ? 'var(--primary-foreground)' : 'var(--foreground)',
+        opacity: show ? 1 : 0.45 },
+    }
+  })
+  return (
+    <div ref={container} className="nodrag nowheel h-64 rounded-lg border bg-muted/20" aria-label="程序生成的树图">
+      <ReactFlow nodes={nodes} edges={layout.links.map(edge => ({
+        ...edge, hidden: Boolean(visible && !visible.has(edge.target)),
+      }))} fitView minZoom={0.25} maxZoom={1.4} panOnDrag={false} zoomOnScroll={false}
+        zoomOnPinch={false} zoomOnDoubleClick={false} nodesDraggable={false} nodesConnectable={false} elementsSelectable={false} />
+    </div>
+  )
+}
+
+const split = (text: string) => text.trim().split(/[\s,，]+/).filter(Boolean)
+
+export function BinaryTraversal({ block }: { block: TraversalBlock }) {
+  const base = useMemo(() => ({ root: block.root, children: block.children }), [block.root, block.children])
+  const startOrder = block.mode === 'reconstruct' && block.default_order !== 'post' ? 'pre' : block.default_order ?? 'pre'
+  const [order, setOrder] = useState<Order>(startOrder)
+  const [swapped, setSwapped] = useState(false)
+  const [index, setIndex] = useState(0)
+  const [input, setInput] = useState(() => ordered(base, startOrder).join(' '))
+  const [middle, setMiddle] = useState(() => ordered(base, 'in').join(' '))
+  const [submitted, setSubmitted] = useState(() => ({ input: ordered(base, startOrder), middle: ordered(base, 'in') }))
+  const [error, setError] = useState('')
+  const tree = useMemo(() => {
+    if (!swapped) return base
+    const [left, right] = base.children[base.root]
+    return { root: base.root, children: { ...base.children, [base.root]: [right, left] } } satisfies Tree
+  }, [base, swapped])
+  const rebuilt = useMemo(() => block.mode === 'reconstruct' ?
+    reconstruct(submitted.input, submitted.middle, order === 'post' ? 'post' : 'pre') : null,
+  [block.mode, submitted, order])
+  const frames = useMemo(() => {
+    if (rebuilt) return rebuilt.frames
+    if (block.mode === 'stack' || block.mode === 'queue') return waitingFrames(tree, order, block.mode === 'queue')
+    if (block.mode === 'reconstruct') return []
+    return recursiveFrames(tree, order, block.mode, block.labels ?? {})
+  }, [rebuilt, block.mode, block.labels, tree, order])
+  const activeIndex = Math.min(index, frames.length - 1)
+  const frame = frames[activeIndex]
+  if (!frame) return null
+
+  function changeOrder(value: string) {
+    if (value !== 'pre' && value !== 'in' && value !== 'post') return
+    setOrder(value)
+    setIndex(0)
+    if (block.mode === 'reconstruct') {
+      const next = ordered(base, value)
+      const nextMiddle = ordered(base, 'in')
+      setInput(next.join(' '))
+      setMiddle(nextMiddle.join(' '))
+      setSubmitted({ input: next, middle: nextMiddle })
+      setError('')
+    }
+  }
+
+  function rebuildInput() {
+    const next = { input: split(input), middle: split(middle) }
+    try {
+      reconstruct(next.input, next.middle, order === 'post' ? 'post' : 'pre')
+      setSubmitted(next)
+      setIndex(0)
+      setError('')
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '序列无法配套。')
+    }
+  }
+
+  const canSwitch = ['orders', 'stack', 'expression', 'reconstruct'].includes(block.mode)
+  const height = block.mode === 'height'
+  return (
+    <div className="space-y-3" aria-label={block.title}>
+      <div className="flex flex-wrap items-center gap-2">
+        {canSwitch && (
+          <ToggleGroup type="single" value={order} onValueChange={changeOrder} variant="outline">
+            <ToggleGroupItem value="pre">先序</ToggleGroupItem>
+            {block.mode !== 'reconstruct' && <ToggleGroupItem value="in">中序</ToggleGroupItem>}
+            <ToggleGroupItem value="post">后序</ToggleGroupItem>
+          </ToggleGroup>
+        )}
+        {block.mode !== 'reconstruct' && block.mode !== 'expression' && (
+          <Button size="sm" variant="outline" aria-pressed={swapped}
+            onClick={() => { setSwapped(!swapped); setIndex(0) }}>交换根的左右子树</Button>
+        )}
+      </div>
+      {rebuilt && (
+        <form className="grid gap-2 sm:grid-cols-2" onSubmit={event => { event.preventDefault(); rebuildInput() }}>
+          <label className="space-y-1 text-sm"><span>{order === 'post' ? '后序' : '先序'}（用空格分隔）</span>
+            <Input value={input} onChange={event => setInput(event.target.value)} /></label>
+          <label className="space-y-1 text-sm"><span>中序（用空格分隔）</span>
+            <Input value={middle} onChange={event => setMiddle(event.target.value)} /></label>
+          <div><Button type="submit" size="sm">用这两条序列重建</Button></div>
+        </form>
+      )}
+      {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
+      <ReactFlowProvider>
+        <TreeDiagram tree={rebuilt?.tree ?? tree} active={frame.node} labels={block.labels ?? {}} heights={height ? frame.heights : undefined}
+          visible={rebuilt ? new Set(frames.slice(0, activeIndex + 1).map(item => item.node)) : undefined} />
+      </ReactFlowProvider>
+      <StepControls step={activeIndex} length={frames.length} onChange={setIndex} />
+      <div className="space-y-2 rounded-md border p-3 text-sm" aria-live="polite">
+        <p>{frame.action}</p>
+        {frame.pending && (
+          <p>{block.mode === 'queue' ? '队首 → 队尾' : '栈底 → 栈顶'} · {frame.pending.join(' → ') || '空'}</p>
+        )}
+        {frame.lists?.map(list => <p key={list.name}>{list.name} · {list.values.join(' ') || '空'}</p>)}
+        {!height && !rebuilt && <div className="flex flex-wrap items-center gap-1">
+          <span className="mr-1">输出</span>
+          {frame.output.length ? frame.output.map((value, i) => <Badge key={i} variant="secondary">{value}</Badge>) : <span>空</span>}
+        </div>}
+      </div>
+    </div>
+  )
+}

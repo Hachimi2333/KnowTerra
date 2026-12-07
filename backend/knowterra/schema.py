@@ -63,8 +63,32 @@ class TreeRepresentationBlock(BaseModel):
         return self
 
 
+class BinaryTraversalBlock(BaseModel):
+    type: Literal["binary-traversal"]
+    title: ShortText
+    mode: Literal["orders", "stack", "queue", "leaves", "height", "expression", "reconstruct"]
+    root: ShortText
+    children: dict[ShortText, tuple[ShortText | None, ShortText | None]] = Field(min_length=1, max_length=40)
+    labels: dict[ShortText, ShortText] = Field(default_factory=dict)
+    default_order: Literal["pre", "in", "post"] = "pre"
+
+    @model_validator(mode="after")
+    def valid_binary_tree(self):
+        seen = set()
+        pending = [self.root]
+        while pending:
+            node = pending.pop()
+            if node in seen or node not in self.children:
+                raise ValueError("Binary tree nodes must exist and have a unique parent")
+            seen.add(node)
+            pending.extend(child for child in self.children[node] if child is not None)
+        if seen != self.children.keys() or not self.labels.keys() <= seen:
+            raise ValueError("Unknown or unreachable binary tree nodes")
+        return self
+
+
 Block = Annotated[
-    TextBlock | FormulaBlock | StepsBlock | DiagramBlock | TreeRepresentationBlock,
+    TextBlock | FormulaBlock | StepsBlock | DiagramBlock | TreeRepresentationBlock | BinaryTraversalBlock,
     Field(discriminator="type"),
 ]
 

@@ -37,6 +37,9 @@ export interface NodeProgress {
 }
 
 export type Block =
+  | { type: 'binary-traversal'; title: string; root: string; children: Record<string, [string | null, string | null]>;
+      mode: 'orders' | 'stack' | 'queue' | 'leaves' | 'height' | 'expression' | 'reconstruct';
+      labels?: Record<string, string>; default_order?: 'pre' | 'in' | 'post' }
   | { type: 'tree-representation'; title: string; root: string; children: Record<string, string[]>; challenge_node?: string | null }
   | { type: 'text'; title: string; text: string }
   | { type: 'formula'; title: string; latex: string; text: string }
@@ -138,6 +141,7 @@ export interface ProgressResult {
 }
 
 export interface Citation {
+  image_url?: string | null
   material_id: string
   number: number
   text: string

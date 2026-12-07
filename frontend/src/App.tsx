@@ -246,8 +246,9 @@ function KnowTerraShell() {
 
   const allNodes = project.regions.flatMap(item => item.nodes)
   const exploredCount = allNodes.filter(item => project.progress[item.id]?.explored).length
-  const masteredCount = allNodes.filter(item => project.progress[item.id]?.mastered).length
-  const quizCount = allNodes.filter(item => item.quiz).length
+  const quizNodes = allNodes.filter(item => item.lesson ? item.lesson.practice_count > 0 : item.quiz !== null)
+  const masteredCount = quizNodes.filter(item => project.progress[item.id]?.mastered).length
+  const quizCount = quizNodes.length
   const progressPercent = allNodes.length ? (exploredCount / allNodes.length) * 100 : 0
 
   const mainWorkspace = (

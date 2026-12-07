@@ -217,6 +217,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "pages": [page.model_dump() for page in pages],
         }
 
+    def available_page_image(project_id: str, material_id: str, number: int) -> Path | None:
+        assets = (settings.database.parent / "course-assets").resolve()
+        path = (assets / project_id / material_id / f"{number}.png").resolve()
+        return path if path.is_relative_to(assets) and path.is_file() else None
+
     @app.get("/api/projects/{project_id}/materials/{material_id}/pages/{number}")
     def material_page(project_id: str, material_id: str, number: int):
         get_project_row(project_id)
@@ -227,6 +232,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if page.number == number:
                 return {
                     **page.model_dump(),
+                    "image_url": f"/api/projects/{project_id}/materials/{material_id}/pages/{number}/image"
+                    if available_page_image(project_id, material_id, number) else None,
                     "material_id": row["id"],
                     "filename": row["filename"],
                     "format": row["format"],
@@ -239,9 +246,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         row = store.get_material(project_id, material_id)
         if not row or number not in {page.number for page in store.pages(row)}:
             raise HTTPException(404, "找不到这个课件页。")
-        assets = (settings.database.parent / "course-assets").resolve()
-        path = (assets / project_id / material_id / f"{number}.png").resolve()
-        if not path.is_relative_to(assets) or not path.is_file():
+        path = available_page_image(project_id, material_id, number)
+        if path is None:
             raise HTTPException(404, "这个课件页的原图未导入。")
         return FileResponse(path, media_type="image/png")
 

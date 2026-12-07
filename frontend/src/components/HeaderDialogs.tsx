@@ -352,6 +352,11 @@ export function SourceDialog({ page, error }: SourceDialogProps) {
       </DialogHeader>
       {page ? (
         <ScrollArea className="max-h-[55dvh] rounded-md border bg-muted/30 p-4">
+          {page.image_url && (
+            <a href={page.image_url} target="_blank" rel="noreferrer" aria-label={`放大课件第 ${page.number} 页`}>
+              <img src={page.image_url} alt={`课件第 ${page.number} 页原图`} className="mb-3 w-full rounded border" />
+            </a>
+          )}
           <p className="whitespace-pre-wrap text-sm leading-7 text-foreground">{page.text}</p>
         </ScrollArea>
       ) : error ? (

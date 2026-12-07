@@ -1,3 +1,4 @@
+import { BinaryTraversal } from './BinaryTraversal'
 import { TreeRepresentation } from './TreeRepresentation'
 import {
   AlertCircle, CheckCircle2, CircleHelp, FileText, FlaskConical, Layers3,
@@ -36,7 +37,9 @@ export function DocumentSection({ block }: { block: Block }) {
     <section className="space-y-3">
       <h2 className="text-lg font-semibold tracking-tight text-foreground">{block.title}</h2>
 
-      {block.type === 'tree-representation' ? (
+      {block.type === 'binary-traversal' ? (
+        <BinaryTraversal block={block} />
+      ) : block.type === 'tree-representation' ? (
         <TreeRepresentation key={block.root} root={block.root} children={block.children} challengeNode={block.challenge_node} />
       ) : block.type === 'steps' || block.type === 'diagram' ? (
         <InteractiveBlock block={block} />

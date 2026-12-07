@@ -188,7 +188,7 @@ export function AppSidebar({
                                       >
                                         {progress?.explored ? (
                                           <CheckCircle2 className="size-3.5 shrink-0 text-primary" />
-                                        ) : node.quiz ? (
+                                        ) : (node.lesson ? node.lesson.practice_count > 0 : node.quiz !== null) ? (
                                           <CircleHelp className="size-3.5 shrink-0 text-muted-foreground" />
                                         ) : (
                                           <Circle className="size-3 shrink-0 text-muted-foreground/70" />

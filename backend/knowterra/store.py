@@ -6,6 +6,10 @@ from pathlib import Path
 from uuid import uuid4
 
 from .example import EXAMPLE_FILENAME, EXAMPLE_ID, EXAMPLE_MATERIAL_ID, EXAMPLE_PAGES, example_project
+from .traversal_course import (
+    FILENAME as TRAVERSAL_FILENAME, PAGES as TRAVERSAL_PAGES,
+    TRAVERSAL_ID, TRAVERSAL_MATERIAL_ID, traversal_project,
+)
 from .tree_course import TREE_ID, TREE_MATERIAL_ID, TREE_PAGES, tree_project
 from .schema import CitationRef, ProjectDefinition, SourcePage
 
@@ -119,22 +123,24 @@ class Store:
                     (EXAMPLE_ID, "binary-tree", 0, 0, None),
                 ])
 
-            tree = tree_project()
-            seeded_tree = self._insert_project(
-                db, TREE_ID, tree, "example",
-                [MaterialRecord(TREE_MATERIAL_ID, "3.1 树与树的表示（逐页导读）", "pdf", TREE_PAGES)],
-                seed=True,
-            )
-            if not seeded_tree:
-                db.execute(
-                    "UPDATE projects SET title = ?, definition = ? WHERE id = ? AND format = 'example'",
-                    (tree.title, tree.model_dump_json(), TREE_ID),
-                )
-                db.execute(
-                    "UPDATE materials SET source_pages = ?, page_count = ? WHERE id = ?",
-                    (json.dumps([page.model_dump() for page in TREE_PAGES], ensure_ascii=False),
-                     len(TREE_PAGES), TREE_MATERIAL_ID),
-                )
+            for project_id, definition, material in (
+                (TREE_ID, tree_project(), MaterialRecord(
+                    TREE_MATERIAL_ID, "3.1 树与树的表示（逐页导读）", "pdf", TREE_PAGES)),
+                (TRAVERSAL_ID, traversal_project(), MaterialRecord(
+                    TRAVERSAL_MATERIAL_ID, TRAVERSAL_FILENAME, "pdf", TRAVERSAL_PAGES)),
+            ):
+                seeded_lesson = self._insert_project(db, project_id, definition, "example", [material], seed=True)
+                if not seeded_lesson:
+                    serialized = definition.model_dump_json()
+                    db.execute(
+                        "UPDATE projects SET title = ?, definition = ? WHERE id = ? AND format = 'example' AND definition != ?",
+                        (definition.title, serialized, project_id, serialized),
+                    )
+                    db.execute(
+                        "UPDATE materials SET source_pages = ?, page_count = ? WHERE id = ?",
+                        (json.dumps([page.model_dump() for page in material.pages], ensure_ascii=False),
+                         len(material.pages), material.id),
+                    )
 
     @staticmethod
     def _table_exists(db: sqlite3.Connection, name: str) -> bool:

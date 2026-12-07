@@ -9,6 +9,7 @@ from _common import ROOT
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pdf", type=Path)
+    parser.add_argument("--chapter", choices=("representation", "traversal"), default="representation")
     parser.add_argument("--asset-dir", type=Path, default=ROOT / ".data" / "course-assets")
     args = parser.parse_args()
     try:
@@ -16,10 +17,11 @@ def main():
     except ImportError:
         parser.error("渲染原图需要 PyMuPDF，可运行 python -m pip install pymupdf。")
 
-    output = args.asset_dir / "tree-representation" / "tree-representation-slides"
+    project = "tree-representation" if args.chapter == "representation" else "binary-tree-traversal"
+    output = args.asset_dir / project / f"{project}-slides"
     with pymupdf.open(args.pdf) as document:
         if not document.is_pdf or len(document) != 17:
-            parser.error("请选择本示例对应的 17 页 PDF《3.1 树与树的表示》。")
+            parser.error("请选择章节对应的 17 页课件 PDF。")
         output.mkdir(parents=True, exist_ok=True)
         for number, page in enumerate(document, start=1):
             page.get_pixmap(matrix=pymupdf.Matrix(2, 2), alpha=False).save(output / f"{number}.png")
