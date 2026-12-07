@@ -147,6 +147,10 @@ class DemoTests(unittest.TestCase):
                         mat_id = project["materials"][0]["id"]
                         node = project["regions"][0]["nodes"][0]
                         self.assertEqual(node["source_refs"], [{"material_id": mat_id, "page": 2}])
+                        course_map = project["exploration_map"]
+                        self.assertEqual(course_map["title"], project["title"])
+                        self.assertEqual(course_map["children"][0]["title"], project["regions"][0]["title"])
+                        self.assertEqual(course_map["children"][0]["node_ids"], [node["id"]])
                         self.assertEqual(node["blocks"][1]["items"][1]["title"], "右孩子")
                         self.assertNotIn("answer_index", node["quiz"])
                         self.assertIn("two children", client.get(f"{base}/materials/{mat_id}/pages/2").json()["text"])

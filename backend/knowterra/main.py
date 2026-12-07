@@ -16,6 +16,7 @@ from .model import ROOT, ModelError, Settings, generate_project, tutor_answer
 from .schema import (
     ChatTurn,
     CreateSessionRequest,
+    ExplorationMap,
     LessonAnswers,
     ProgressRequest,
     ProjectDefinition,
@@ -60,6 +61,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         materials = store.list_materials(row["id"])
         primary_material_id = materials[0]["id"] if materials else ""
         data = definition.model_dump(mode="json")
+        if definition.exploration_map is None and row["format"] != "example":
+            data["exploration_map"] = ExplorationMap(
+                id="course-map", title=definition.title, route=definition.description,
+                children=[
+                    ExplorationMap(
+                        id=f"section-{index}", title=region.title, route=region.summary,
+                        node_ids=[node.id for node in region.nodes],
+                    )
+                    for index, region in enumerate(definition.regions, 1)
+                ],
+            ).model_dump(mode="json")
         for region in data["regions"]:
             for node in region["nodes"]:
                 if not node.get("source_refs") and primary_material_id:
