@@ -101,8 +101,8 @@ introduction 简短，能在组件里呈现的过程就放在合适组件里。
 不要输出 HTML、脚本或未定义的组件。"""
 
 
-def _normalize_images(composed: dict) -> None:
-    # Some providers wrap the page's own images in a block. The same image validation applies afterward.
+def _normalize_page_blocks(composed: dict) -> None:
+    # Recognize equivalent provider output shapes before validating the resulting lesson.
     pages = composed.get("pages")
     if not isinstance(pages, list):
         return
@@ -116,6 +116,8 @@ def _normalize_images(composed: dict) -> None:
         for block in page["blocks"]:
             if isinstance(block, dict) and block.get("type") == "images" and isinstance(block.get("images"), list):
                 images.extend(image for image in block["images"] if image not in images)
+            elif isinstance(block, dict) and block.get("type") == "compare" and block.get("layout") == "compare":
+                blocks.append({**block, "type": "diagram"})
             else:
                 blocks.append(block)
         for image in images:
@@ -298,7 +300,7 @@ def generate_lesson(
             continue
         try:
             composed = decode_object(response)
-            _normalize_images(composed)
+            _normalize_page_blocks(composed)
             _resolve_code_lines(composed, snippets)
             lesson = Lesson.model_validate(composed)
             stages = [page.stage for page in lesson.pages]
