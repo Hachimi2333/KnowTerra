@@ -1,3 +1,4 @@
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -12,6 +13,7 @@ from .course_images import prepare_course_images, remove_course_images
 from .documents import MAX_UPLOAD_BYTES, DocumentError, extract_document
 from .example import EXAMPLE_ID
 from .lesson_generation import generate_lesson
+from .lesson_queue import LessonQueue
 from .model import ROOT, ModelError, Settings, generate_project, tutor_answer
 from .schema import (
     ChatTurn,
@@ -32,11 +34,17 @@ MAX_FILES_PER_PROJECT = 8
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_environment()
     store = Store(settings.database)
+    asset_tasks: dict[str, asyncio.Task] = {}
 
     @asynccontextmanager
     async def lifespan(_app):
         await run_in_threadpool(store.initialize)
-        yield
+        try:
+            yield
+        finally:
+            await lesson_queue.close()
+            if asset_tasks:
+                await asyncio.gather(*asset_tasks.values(), return_exceptions=True)
 
     app = FastAPI(title="KnowTerra API", lifespan=lifespan)
 
@@ -84,6 +92,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if node["quiz"]:
                     node["quiz"].pop("answer_index")
                     node["quiz"].pop("explanation")
+        if row["format"] == "custom":
+            attached = {(ref["material_id"], ref["page"]) for region in data["regions"]
+                        for node in region["nodes"] for ref in node["source_refs"]}
+            indexed = [(item.id, page.number) for item in store.list_material_records(row["id"]) for page in item.pages]
+            data["source_coverage"] = {
+                "total": len(indexed),
+                "unmapped": [{"material_id": material_id, "page": page}
+                             for material_id, page in indexed if (material_id, page) not in attached],
+            }
         return {
             **data,
             "id": row["id"],
@@ -132,12 +149,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return project_payload(get_project_row(project_id))
 
     @app.delete("/api/projects/{project_id}")
-    def delete_project(project_id: str):
+    async def delete_project(project_id: str):
         row = get_project_row(project_id)
         if row["format"] == "example":
             raise HTTPException(422, "演示工程不支持删除。")
+        lesson_queue.discard(project_id)
         store.delete_project(project_id)
-        remove_course_images(settings.database, project_id)
+        task = asset_tasks.get(project_id)
+        if task:
+            await asyncio.shield(task)
+        await run_in_threadpool(remove_course_images, settings.database, project_id)
         return {"deleted": True}
 
     @app.post("/api/projects", status_code=201)
@@ -196,10 +217,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 yield event({"stage": "saving", "percent": 90})
                 project_id = await run_in_threadpool(store.create_project, definition, material_records)
                 if settings.vision:
-                    await run_in_threadpool(
-                        prepare_course_images, settings.database, project_id, definition, material_records, raw_files
-                    )
+                    async def prepare_assets():
+                        try:
+                            await run_in_threadpool(
+                                prepare_course_images, settings.database, project_id, definition, material_records, raw_files
+                            )
+                        finally:
+                            asset_tasks.pop(project_id, None)
+                    asset_tasks[project_id] = asyncio.create_task(prepare_assets())
                 created = await run_in_threadpool(lambda: project_payload(get_project_row(project_id)))
+                queue_project(project_id, definition)
                 yield event({"stage": "done", "percent": 100, "project": created})
             except (DocumentError, ModelError) as error:
                 yield event({"stage": "error", "detail": str(error)})
@@ -263,13 +290,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(404, "这个课件页的原图未导入。")
         return FileResponse(path, media_type="image/png")
 
-    @app.post("/api/projects/{project_id}/nodes/{node_id}/lesson")
-    def build_lesson(project_id: str, node_id: str):
+    def prepare_lesson(project_id: str, node_id: str):
         row = get_project_row(project_id)
         definition = definition_of(row)
         node, _ = get_node(definition, node_id)
         if node.lesson:
-            return project_payload(row)
+            return
         materials = store.list_material_records(project_id)
         if not node.source_refs and materials:
             node.source_refs = [SourceRef(material_id=materials[0].id, page=page) for page in node.source_pages]
@@ -285,7 +311,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             updated = definition_of(latest)
             target, _ = get_node(updated, node_id)
             if target.lesson:
-                return project_payload(latest)
+                return
             target.source_refs = node.source_refs
             target.lesson = lesson
             try:
@@ -293,8 +319,59 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except ValueError as error:
                 raise HTTPException(502, "微课未通过工程校验，请重试。") from error
             if store.update_definition(project_id, latest["definition"], updated):
-                return project_payload(get_project_row(project_id))
+                return
         raise HTTPException(409, "工程正在被修改，请重试。")
+
+    async def prepare_queued_lesson(project_id: str, node_id: str):
+        pending_assets = asset_tasks.get(project_id)
+        if pending_assets:
+            await asyncio.shield(pending_assets)
+        await run_in_threadpool(prepare_lesson, project_id, node_id)
+
+    lesson_queue = LessonQueue(prepare_queued_lesson)
+
+    def queue_project(project_id: str, definition: ProjectDefinition):
+        if settings.configured:
+            lesson_queue.enqueue([
+                (project_id, node.id)
+                for region in definition.regions for node in region.nodes if not node.lesson and not node.blocks
+            ])
+
+    @app.post("/api/projects/{project_id}/lesson-prefetch", status_code=202)
+    async def prefetch_lessons(project_id: str):
+        row = get_project_row(project_id)
+        if row["format"] == "custom":
+            queue_project(project_id, definition_of(row))
+        return {"accepted": True}
+
+    @app.post("/api/projects/{project_id}/nodes/{node_id}/lesson-job", status_code=202)
+    async def request_lesson(project_id: str, node_id: str, retry: bool = False):
+        row = get_project_row(project_id)
+        node, _ = get_node(definition_of(row), node_id)
+        if node.lesson:
+            return {"state": "ready", "error": None}
+        if not settings.configured:
+            raise HTTPException(503, "请先配置模型，再生成微课。")
+        return lesson_queue.request((project_id, node_id), retry=retry).payload()
+
+    @app.get("/api/projects/{project_id}/nodes/{node_id}/lesson-job")
+    async def lesson_status(project_id: str, node_id: str):
+        row = get_project_row(project_id)
+        node, _ = get_node(definition_of(row), node_id)
+        if node.lesson:
+            return {"state": "ready", "error": None, "project": project_payload(row)}
+        job = lesson_queue.jobs.get((project_id, node_id))
+        return job.payload() if job else {"state": "idle", "error": None}
+
+    @app.post("/api/projects/{project_id}/nodes/{node_id}/lesson")
+    async def build_lesson(project_id: str, node_id: str):
+        state = await request_lesson(project_id, node_id, retry=True)
+        if state["state"] != "ready":
+            job = lesson_queue.jobs[project_id, node_id]
+            await job.done.wait()
+            if job.state == "failed":
+                raise HTTPException(job.error_status, job.error)
+        return project_payload(get_project_row(project_id))
 
     @app.get("/api/projects/{project_id}/nodes/{node_id}/lesson-review")
     def lesson_review(project_id: str, node_id: str):
@@ -348,6 +425,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         has_practice = bool(node.lesson.practice) if node.lesson else node.quiz is not None
         if request.action == "mark" and has_practice:
             raise HTTPException(422, "完成这个卡片的测验后即可点亮。")
+        if request.action == "mark" and not node.lesson and not node.blocks:
+            raise HTTPException(422, "这一节的微课还在准备中。")
         if request.action != "answer":
             return {"progress": store.update_progress(project_id, node_id, request.action)}
         quiz = node.quiz

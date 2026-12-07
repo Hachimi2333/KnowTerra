@@ -27,15 +27,18 @@ def extract_document(filename: str, contents: bytes) -> tuple[str, list[SourcePa
         raw_pages = pdf_pages(contents) if kind == "pdf" else slide_pages(contents)
         pages = []
         total = 0
-        for number, content in enumerate(raw_pages, start=1):
+        for number, (content, visual) in enumerate(raw_pages, start=1):
             lines = [" ".join(line.split()) for line in content.splitlines()]
             text = "\n".join(line for line in lines if line)
-            if not text:
+            if not text and not visual:
                 continue
+            visual_only = not text
+            if visual_only:
+                text = "本页含图形或图像，可提取文字为空。请结合原页图像与相邻标题定位。"
             total += len(text)
             if total > MAX_TEXT_LENGTH:
                 raise DocumentError("课件文字过长，请拆分成较小的课件后再上传。")
-            pages.append(SourcePage(number=number, text=text))
+            pages.append(SourcePage(number=number, text=text, visual_only=visual_only))
     except DocumentError:
         raise
     except Exception as error:
@@ -53,8 +56,14 @@ def pdf_pages(contents: bytes):
         raise DocumentError("请先解除 PDF 的保护，再上传课件。")
     if len(reader.pages) > MAX_PAGES:
         raise DocumentError(f"课件最多支持 {MAX_PAGES} 页，请拆分后再上传。")
+    drawing_operators = {b"Do", b"INLINE IMAGE", b"S", b"s", b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*", b"sh", b"Tj", b"TJ"}
     for page in reader.pages:
-        yield page.extract_text() or ""
+        text = page.extract_text() or ""
+        if text.strip():
+            yield text, False
+        else:
+            contents = page.get_contents()
+            yield "", contents is not None and any(operator in drawing_operators for _, operator in contents.operations)
 
 
 def slide_pages(contents: bytes):
@@ -72,7 +81,8 @@ def slide_pages(contents: bytes):
     if len(presentation.slides) > MAX_PAGES:
         raise DocumentError(f"课件最多支持 {MAX_PAGES} 张幻灯片，请拆分后再上传。")
     for slide in presentation.slides:
-        yield "\n".join(shape_text(slide.shapes))
+        text = "\n".join(shape_text(slide.shapes))
+        yield text, not text.strip() and any(not shape.is_placeholder for shape in slide.shapes)
 
 
 def shape_text(shapes):

@@ -260,6 +260,22 @@ function KnowTerraShell() {
     action()
   }
 
+  const prefetchProjectId = project?.format === 'custom' && service?.model_configured ? project.id : null
+  useEffect(() => {
+    if (prefetchProjectId) void api.prefetchLessons(prefetchProjectId).catch(() => {})
+  }, [prefetchProjectId])
+
+  const mergeLesson = useCallback((next: Project, nodeId: string) => {
+    const generated = next.regions.flatMap(region => region.nodes).find(node => node.id === nodeId)
+    if (!generated?.lesson) return
+    setProject(current => current?.id === next.id ? {
+      ...current,
+      regions: current.regions.map(region => ({
+        ...region, nodes: region.nodes.map(node => node.id === nodeId ? generated : node),
+      })),
+    } : current)
+  }, [])
+
   const openEntry = useMemo(() => {
     if (!project || !openNodeId) return null
     for (let regionIndex = 0; regionIndex < project.regions.length; regionIndex++) {
@@ -324,16 +340,7 @@ function KnowTerraShell() {
           onClose={() => setOpenNodeId(null)}
           onAskNode={handleAskNode}
           modelConfigured={Boolean(service?.model_configured)}
-          onLessonCreated={(next, id) => {
-            const generated = next.regions.flatMap(region => region.nodes).find(node => node.id === id)
-            if (!generated?.lesson) return
-            setProject(current => current?.id === next.id ? {
-              ...current,
-              regions: current.regions.map(region => ({
-                ...region, nodes: region.nodes.map(node => node.id === id ? generated : node),
-              })),
-            } : current)
-          }}
+          onLessonCreated={mergeLesson}
           onRelated={id => {
             const region = project.regions.find(item => item.nodes.some(node => node.id === id))
             const next = region?.nodes.find(node => node.id === id)

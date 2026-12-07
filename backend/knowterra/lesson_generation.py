@@ -140,7 +140,7 @@ def generate_lesson(
             snippets[key] = page.text
             evidence.append({
                 "material_id": material.id, "page": page.number,
-                "filename": material.filename, "text": page.text[:4000],
+                "filename": material.filename, "text": page.text[:4000], "visual_only": page.visual_only,
             })
             if settings.vision and len(images) < 4:
                 asset = settings.database.parent / "course-assets" / project_id / material.id / f"{page.number}.png"
@@ -150,6 +150,12 @@ def generate_lesson(
                     images[key] = base64.b64encode(data).decode("ascii")
     if not evidence:
         raise ModelError("没有可用于这节微课的课件出处。", 422)
+    has_readable_text = any(
+        not page.visual_only and (material.id, page.number) in allowed
+        for material in materials for page in material.pages
+    )
+    if not has_readable_text and not images:
+        raise ModelError("该节只有图像，请开启识图并确保课件原图可用。", 422)
 
     task = {
         "知识点": node.title, "摘要": node.summary, "拓展或回学候选": neighbors,
@@ -168,7 +174,7 @@ def generate_lesson(
 
     def extract_plan():
         lines_by_source = {
-            (source["material_id"], source["page"]): source["text"].splitlines()
+            (source["material_id"], source["page"]): [] if source["visual_only"] else source["text"].splitlines()
             for source in evidence
         }
         numbered_sources = [
@@ -207,12 +213,23 @@ def generate_lesson(
         raise AssertionError("Lesson extraction exhausted its attempts")
 
     plan = extract_plan()
+    lesson_input = {**task, "已核对出处的证据": plan.model_dump(mode="json")}
     messages = [
         {"role": "system", "content": INSTRUCTIONS},
-        {"role": "user", "content": input_content({**task, "已核对出处的证据": plan.model_dump(mode="json")})},
+        {"role": "user", "content": input_content(lesson_input)},
     ]
     for attempt in range(2):
-        response = complete(settings, messages)
+        try:
+            response = complete(settings, messages)
+        except ModelError as error:
+            if attempt or error.status != 504 or not image_content:
+                raise
+            messages[1]["content"] = json.dumps(lesson_input, ensure_ascii=False)
+            messages.append({
+                "role": "user",
+                "content": "使用已核对的证据编排，控制重复。保留原图的页码引用，只填写证据能定位的图片批注。按原要求输出完整 JSON。",
+            })
+            continue
         try:
             composed = decode_object(response)
             _normalize_images(composed)

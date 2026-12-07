@@ -1,9 +1,9 @@
-import { Maximize2, MessageSquare, Minimize2, X } from 'lucide-react'
+import { LoaderCircle, Maximize2, MessageSquare, Minimize2, X } from 'lucide-react'
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
-import { api, errorText, type KnowledgeNode, type NodeProgress, type Project, type Region } from '@/lib/api'
+import { api, errorText, type KnowledgeNode, type LessonJob, type NodeProgress, type Project, type Region } from '@/lib/api'
 import { LessonReader } from './LessonReader'
 import { DocumentCard } from './DocumentCard'
 
@@ -42,20 +42,58 @@ export function DocumentFloatingViewer({
 }: DocumentFloatingViewerProps) {
   const closeButton = useRef<HTMLButtonElement>(null)
   const [fullscreen, setFullscreen] = useState(false)
-  const [building, setBuilding] = useState(false)
-  const [generationError, setGenerationError] = useState('')
+  const [retry, setRetry] = useState(0)
+  const [requested, setRequested] = useState(false)
+  const [job, setJob] = useState<LessonJob>({ state: 'queued', error: null })
+  const shouldPrepare = !node.lesson && modelConfigured &&
+    (requested || (project.format === 'custom' && node.blocks.length === 0))
 
-  async function createLesson() {
-    setBuilding(true)
-    setGenerationError('')
-    try {
-      onLessonCreated(await api.buildLesson(project.id, node.id), node.id)
-    } catch (cause) {
-      setGenerationError(errorText(cause))
-    } finally {
-      setBuilding(false)
+  useEffect(() => {
+    if (!shouldPrepare) return
+    const controller = new AbortController()
+    let timer: number | undefined
+
+    function fail(cause: unknown) {
+      if (!controller.signal.aborted) setJob({ state: 'failed', error: errorText(cause) })
     }
-  }
+
+    async function poll() {
+      try {
+        const next = await api.lessonJob(project.id, node.id, controller.signal)
+        if (controller.signal.aborted) return
+        if (next.state === 'ready' && next.project) {
+          onLessonCreated(next.project, node.id)
+          return
+        }
+        if (next.state === 'idle') {
+          // A restarted service may have lost an in-flight job while keeping the project.
+          await submit(false)
+          return
+        }
+        setJob(next)
+        if (next.state !== 'failed') timer = window.setTimeout(() => void poll(), 1500)
+      } catch (cause) {
+        fail(cause)
+      }
+    }
+
+    async function submit(retryFailed: boolean) {
+      try {
+        const next = await api.requestLesson(project.id, node.id, retryFailed)
+        if (controller.signal.aborted) return
+        setJob(next)
+        if (next.state !== 'failed') await poll()
+      } catch (cause) {
+        fail(cause)
+      }
+    }
+
+    void submit(retry > 0)
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+    }
+  }, [shouldPrepare, retry, project.id, node.id, onLessonCreated])
 
   useEffect(() => {
     const opener = document.activeElement
@@ -102,10 +140,8 @@ export function DocumentFloatingViewer({
             <span className="truncate font-medium text-foreground">{node.title}</span>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            {!node.lesson && modelConfigured && (
-              <Button type="button" size="sm" disabled={building} onClick={() => void createLesson()}>
-                {building ? '正在编排微课…' : '生成微课'}
-              </Button>
+            {!node.lesson && modelConfigured && !shouldPrepare && (
+              <Button type="button" size="sm" onClick={() => setRequested(true)}>生成微课</Button>
             )}
             <Button
               type="button"
@@ -139,11 +175,39 @@ export function DocumentFloatingViewer({
 
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain" role="region" aria-label="课程阅读区" data-lesson-scroll tabIndex={0}>
           <div className="p-4 sm:p-5">
-            {generationError && <Alert variant="destructive"><AlertDescription>{generationError}</AlertDescription></Alert>}
             {node.lesson ? (
               <LessonReader key={node.id} project={project} node={node} lesson={node.lesson}
                 onProgress={onProgress} onSource={onSource} onRelated={onRelated}
                 onAsk={modelConfigured ? question => onAskNode(node, question) : undefined} />
+            ) : node.blocks.length === 0 || shouldPrepare ? (
+              <section className="space-y-4" aria-label="微课准备状态">
+                <h2 className="text-2xl font-bold">{node.title}</h2>
+                <p className="text-sm leading-relaxed text-muted-foreground">{node.summary}</p>
+                {shouldPrepare ? job.state === 'failed' ? (
+                  <Alert variant="destructive">
+                    <AlertDescription className="flex flex-wrap items-center gap-3">
+                      {job.error || '微课暂时无法生成。'}
+                      <Button type="button" size="sm" variant="outline" onClick={() => {
+                        setJob({ state: 'queued', error: null })
+                        setRetry(current => current + 1)
+                      }}>重试生成</Button>
+                    </AlertDescription>
+                  </Alert>
+                ) : (
+                  <p role="status" className="flex items-center gap-2 text-sm">
+                    <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                    {job.state === 'queued' ? '本节已优先排队，你可以继续探索地图。' : '正在为你准备这一节的讲解、实验和测验。'}
+                  </p>
+                ) : <p className="text-sm text-muted-foreground">配置模型后即可生成这一节的微课。</p>}
+                <div className="flex flex-wrap gap-2" aria-label="课件依据">
+                  {node.source_refs.map(source => (
+                    <Button key={`${source.material_id}:${source.page}`} type="button" size="sm" variant="outline"
+                      onClick={() => onSource(source.material_id, source.page)}>
+                      {project.materials.find(material => material.id === source.material_id)?.filename ?? '课件'} · 第 {source.page} 页
+                    </Button>
+                  ))}
+                </div>
+              </section>
             ) : (
               <DocumentCard
                 project={project}

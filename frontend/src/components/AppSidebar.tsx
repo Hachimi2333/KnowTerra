@@ -201,6 +201,27 @@ export function AppSidebar({
           </TabsContent>
 
           <TabsContent value="materials" className="mt-0 min-h-0 flex-1 overflow-y-auto">
+            {project.source_coverage && (
+              <div className="space-y-1 border-b px-4 py-2 text-xs text-muted-foreground">
+                <p>地图出处 {project.source_coverage.total - project.source_coverage.unmapped.length}/{project.source_coverage.total} 页</p>
+                {project.source_coverage.unmapped.length > 0 && (
+                  <Collapsible>
+                    <CollapsibleTrigger asChild>
+                      <Button variant="ghost" size="sm">查看未关联的原页</Button>
+                    </CollapsibleTrigger>
+                    <CollapsibleContent asChild>
+                      <ul className="mt-1 list-inside list-disc">
+                        {project.source_coverage.unmapped.map(ref => (
+                          <li key={`${ref.material_id}:${ref.page}`}>
+                            {project.materials.find(material => material.id === ref.material_id)?.filename ?? '课件'} · 第 {ref.page} 页
+                          </li>
+                        ))}
+                      </ul>
+                    </CollapsibleContent>
+                  </Collapsible>
+                )}
+              </div>
+            )}
             <SidebarGroup>
               <SidebarGroupContent>
                 <SidebarMenu>

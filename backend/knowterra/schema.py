@@ -258,7 +258,7 @@ class Node(BaseModel):
     summary: BodyText
     source_pages: Annotated[list[PageNumber], Field(max_length=12)] = Field(default_factory=list)
     source_refs: Annotated[list[SourceRef], Field(max_length=12)] = Field(default_factory=list)
-    blocks: Annotated[list[Block], Field(min_length=1, max_length=6)]
+    blocks: Annotated[list[Block], Field(max_length=6)] = Field(default_factory=list)
     quiz: Quiz | None = None
     lesson: Lesson | None = None
 
@@ -353,6 +353,7 @@ WorldDefinition = ProjectDefinition
 class SourcePage(BaseModel):
     number: PageNumber
     text: str
+    visual_only: bool = False
 
 
 class CitationRef(BaseModel):

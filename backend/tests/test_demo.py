@@ -7,15 +7,17 @@ from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from pptx import Presentation
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
+from backend.knowterra import lesson_generation
 from backend.knowterra.main import create_app
-from backend.knowterra.model import Settings
+from backend.knowterra.model import ModelError, Settings
 
 
 def pdf_fixture(with_text=True):
@@ -85,6 +87,7 @@ class ModelStub(BaseHTTPRequestHandler):
             ref = {key: task["课件依据"][0][key] for key in ("material_id", "page")}
             if getattr(self.server, "invent_lesson_source", False):
                 ref["page"] = 99
+            has_images = bool(task["随附图像"])
             content = {
                 "goal": "能判定二叉树的直接子结点。",
                 "pages": [
@@ -98,11 +101,11 @@ class ModelStub(BaseHTTPRequestHandler):
                                 *([{"type": "images", "images": [
                                     {"source": f"{ref['material_id']}#page={ref['page']}", "caption": "原课件图"}
                                 ]}]
-                                  if isinstance(entry, list) else [])]},
+                                  if has_images else [])]},
                     {"id": "review", "stage": "warning", "title": "区分孩子和后代", "introduction": "沿两条边才到的是后代。", "sources": [ref]},
                 ],
                 "coverage": {} if getattr(self.server, "omit_coverage", False) else {
-                    "children": "rule", **({"figure": "experiment"} if isinstance(entry, list) else {})
+                    "children": "rule", **({"figure": "experiment"} if has_images else {})
                 },
                 "practice": [[{"question": "A 的直接孩子是谁？", "options": ["B", "A"], "answer_index": 0,
                                "explanation": "从 A 只沿一条边到 B。", "review_page": "experiment",
@@ -161,8 +164,10 @@ class DemoTests(unittest.TestCase):
                         self.assertEqual(course_map["title"], project["title"])
                         self.assertEqual(course_map["children"][0]["title"], project["regions"][0]["title"])
                         self.assertEqual(course_map["children"][0]["node_ids"], [node["id"]])
-                        self.assertEqual(node["blocks"][1]["items"][1]["title"], "右孩子")
-                        self.assertNotIn("answer_index", node["quiz"])
+                        self.assertEqual(node["blocks"], [])
+                        self.assertIsNone(node["quiz"])
+                        self.assertIsNone(node["lesson"])
+                        self.assertEqual(project["source_coverage"], {"total": 1, "unmapped": []})
                         self.assertIn("two children", client.get(f"{base}/materials/{mat_id}/pages/2").json()["text"])
                         self.assertEqual(client.get(f"{base}/materials/{mat_id}/pages/1").status_code, 404)
                         self.assertEqual(len(client.get(f"{base}/materials/{mat_id}").json()["pages"]), 1)
@@ -185,9 +190,13 @@ class DemoTests(unittest.TestCase):
 
                         progress_path = f"{base}/nodes/{node['id']}/progress"
                         self.assertEqual(client.post(progress_path, json={"action": "mark"}).status_code, 422)
-                        wrong = client.post(progress_path, json={"action": "answer", "option": 0}).json()
+                        target = f"{base}/nodes/{node['id']}"
+                        self.assertEqual(client.post(f"{target}/lesson-job").status_code, 202)
+                        self.assertEqual(client.post(f"{target}/lesson").status_code, 200)
+                        self.assertEqual(client.get(f"{target}/lesson-job").json()["state"], "ready")
+                        wrong = client.post(f"{target}/practice/0", json={"options": [1]}).json()
                         self.assertFalse(wrong["progress"]["explored"])
-                        right = client.post(progress_path, json={"action": "answer", "option": 1}).json()
+                        right = client.post(f"{target}/practice/0", json={"options": [0]}).json()
                         self.assertTrue(right["progress"]["mastered"])
                         self.assertEqual(right["progress"]["attempts"], 2)
 
@@ -222,7 +231,7 @@ class DemoTests(unittest.TestCase):
                         loaded = restarted.get(f"/api/projects/{project_id}").json()
                         progress = loaded["progress"]["binary-tree"]
                         self.assertTrue(progress["explored"])
-                        self.assertEqual(progress["selected_option"], 1)
+                        self.assertIsNone(progress["selected_option"])
                         sessions = restarted.get(f"/api/projects/{project_id}/sessions").json()
                         self.assertEqual(len(sessions), 1)
                         detail = restarted.get(f"/api/projects/{project_id}/sessions/{sessions[0]['id']}").json()
@@ -281,6 +290,39 @@ class DemoTests(unittest.TestCase):
             self.assertEqual(client.get(f"{practice}/0").json()["result"][0]["selected_option"], 0)
             self.assertTrue(client.get(f"{practice}/1").json()["result"][0]["correct"])
 
+    def test_stream_returns_map_while_source_images_are_preparing(self):
+        rendering_started = Event()
+        release_images = Event()
+
+        def prepare_images(*_args):
+            rendering_started.set()
+            release_images.wait(3)
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), ModelStub) as provider:
+            provider.requests = []
+            worker = Thread(target=provider.serve_forever, daemon=True)
+            worker.start()
+            try:
+                settings = Settings(url=f"http://127.0.0.1:{provider.server_port}/v1",
+                                    model="mock", database=self.database, vision=True)
+                with patch("backend.knowterra.main.prepare_course_images", side_effect=prepare_images):
+                    with TestClient(create_app(settings)) as client:
+                        try:
+                            response = client.post("/api/projects/stream", files=[("files", ("course.pdf", pdf_fixture()))])
+                            events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+                            self.assertTrue(rendering_started.wait(1))
+                            self.assertEqual(events[-1]["stage"], "done")
+                            project = events[-1]["project"]
+                            self.assertEqual(project["regions"][0]["nodes"][0]["blocks"], [])
+                            self.assertIsNone(project["regions"][0]["nodes"][0]["lesson"])
+                            self.assertTrue(all("先提取微课证据" not in item[2]["messages"][0]["content"]
+                                                for item in provider.requests))
+                        finally:
+                            release_images.set()
+            finally:
+                provider.shutdown()
+                worker.join()
+
     def test_model_compose_lesson_uses_grounded_components_and_persists_feedback(self):
         with ThreadingHTTPServer(("127.0.0.1", 0), ModelStub) as provider:
             provider.requests = []
@@ -308,7 +350,20 @@ class DemoTests(unittest.TestCase):
                     provider.invent_lesson_source = True
                     self.assertEqual(client.post(f"{base}/lesson").status_code, 502)
                     provider.invent_lesson_source = False
-                    build = client.post(f"{base}/lesson")
+                    normal_complete = lesson_generation.complete
+                    input_modes = []
+
+                    def timeout_multimodal_composition(config, messages):
+                        if messages[0]["content"] == lesson_generation.INSTRUCTIONS:
+                            has_image_payload = isinstance(messages[1]["content"], list)
+                            input_modes.append(has_image_payload)
+                            if has_image_payload:
+                                raise ModelError("模拟编排超时", 504)
+                        return normal_complete(config, messages)
+
+                    with patch.object(lesson_generation, "complete", side_effect=timeout_multimodal_composition):
+                        build = client.post(f"{base}/lesson")
+                    self.assertEqual(input_modes, [True, False])
                     self.assertEqual(build.status_code, 200, build.text)
                     lesson = build.json()["regions"][0]["nodes"][0]["lesson"]
                     self.assertEqual([page["stage"] for page in lesson["pages"]], ["why", "what", "interact", "warning"])
@@ -316,10 +371,11 @@ class DemoTests(unittest.TestCase):
                     self.assertEqual(lesson["pages"][2]["images"][0]["source"]["page"], 2)
                     self.assertNotIn("practice", lesson)
                     request = provider.requests[-1][2]
-                    self.assertEqual(request["messages"][1]["content"][-1]["type"], "image_url")
+                    self.assertIsInstance(request["messages"][1]["content"], str)
                     extraction = provider.requests[-2][2]
                     self.assertIn("先提取微课证据", extraction["messages"][0]["content"])
-                    fact = json.loads(request["messages"][1]["content"][0]["text"])["已核对出处的证据"]["facts"][0]
+                    self.assertEqual(extraction["messages"][1]["content"][-1]["type"], "image_url")
+                    fact = json.loads(request["messages"][1]["content"])["已核对出处的证据"]["facts"][0]
                     self.assertEqual(fact["id"], "children")
                     self.assertGreater(len(fact["excerpt"]), 0)
                     self.assertEqual(fact["text_lines"], [1])

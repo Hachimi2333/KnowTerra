@@ -134,10 +134,17 @@ export interface Project {
   format: ProjectFormat
   created_at: string
   exploration_map?: ExplorationMap | null
+  source_coverage?: { total: number; unmapped: SourceRef[] }
   regions: Region[]
   edges: Array<{ source: string; target: string; label: string }>
   materials: MaterialSummary[]
   progress: Record<string, NodeProgress | undefined>
+}
+
+export interface LessonJob {
+  state: 'idle' | 'queued' | 'running' | 'ready' | 'failed'
+  error: string | null
+  project?: Project
 }
 
 export interface ServiceStatus {
@@ -230,8 +237,11 @@ function post<T>(path: string, data?: object) {
 }
 
 export const api = {
-  buildLesson: (projectId: string, nodeId: string) =>
-    post<Project>(`/projects/${projectId}/nodes/${nodeId}/lesson`),
+  prefetchLessons: (projectId: string) => post<{ accepted: boolean }>(`/projects/${projectId}/lesson-prefetch`),
+  requestLesson: (projectId: string, nodeId: string, retry: boolean) =>
+    post<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job?retry=${retry}`),
+  lessonJob: (projectId: string, nodeId: string, signal: AbortSignal) =>
+    request<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job`, { signal }),
   lessonReview: (projectId: string, nodeId: string) =>
     request<{ state: 'unseen' | 'learning' | 'review' | 'passed'; page: string | null; hint: string | null }>(
       `/projects/${projectId}/nodes/${nodeId}/lesson-review`,
