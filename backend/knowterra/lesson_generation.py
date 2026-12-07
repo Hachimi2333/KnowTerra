@@ -2,6 +2,7 @@
 
 import base64
 import json
+import re
 from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
@@ -56,7 +57,7 @@ INSTRUCTIONS = """你负责把一个课件知识点重构为可以自学的理�
    选择后对照 B 的右递归，再走到 F 的打印行。迁移题改用新的树，答错指向讲过相同动作的明确页面。
 4. Check & Explore 用 warning 页讲具体易错点。给一道使用新输入的迁移题，错项反馈指向一个具体的讲解页；
    只有确实相关时才引向候选节点，说明在那里能解决什么问题。
-只返回 JSON。根对象包含 goal、pages、practice、coverage。goal 是学生学完能独立完成的一件事。
+只返回 JSON。根对象包含 goal、pages、practice、coverage。goal 用一句话写学生学完能独立完成的事，最多 160 字。
 coverage 是事实 ID 到微课页 ID 的对象，如 {"fact-1":"rule"}。每项事实都要讲到。该页的 sources 要包含该事实的来源。
 每页包含 id、title、introduction、stage、sources；stage 选 why、what、how、interact、warning。
 sources 用资料提供的 {"material_id":"...","page":整数} 标识，页页至少一个，不得虚构。
@@ -83,13 +84,40 @@ introduction 简短，能在组件里呈现的过程就放在合适组件里。
   同页在此块之前放 text 或 steps，显示可供作答的输入和预测前状态。prediction 点击后只显示文字解析，
   解析用具体数值或短句描述状态改变。只有确实提供相应组件时，才可提示学生会看到动态更新、图形高亮或代码联动。
 - trace: {values:[升序整数,...],target:整数}，仅用于二分查找。
-- images: [{source,caption,notes:[{label,detail,x,y}]}]，仅当提供了页面图像时引用该图，x/y 为百分比坐标；
+- images 放在页对象中，与 blocks 同级: [{source,caption,notes:[{label,detail,x,y}]}]，仅当提供了页面图像时引用该图，x/y 为百分比坐标；
   能确定图中位置才给批注。code: {source,text,notes:[{line,detail}]}，只引用原文里真实、可逐行核对的代码。
 - next_node_id 用候选关联节点之一；只有这一步确实帮助学生拓展或补课才使用。
 - practice 是题组数组：[[{question,options,answer_index,explanation,review_page,feedback}]]。
   review_page 是现有微课页的 id。feedback 与选项等长，正确项填 null，错项写对应误解。
   首组至少有一道迁移题，可追加变式。
 不要输出 HTML、脚本或未定义的组件。"""
+
+
+def _normalize_images(composed: dict) -> None:
+    # Some providers wrap the page's own images in a block. The same image validation applies afterward.
+    pages = composed.get("pages")
+    if not isinstance(pages, list):
+        return
+    for page in pages:
+        if not isinstance(page, dict) or not isinstance(page.get("blocks"), list):
+            continue
+        images = page.get("images", [])
+        if not isinstance(images, list):
+            continue
+        blocks = []
+        for block in page["blocks"]:
+            if isinstance(block, dict) and block.get("type") == "images" and isinstance(block.get("images"), list):
+                images.extend(image for image in block["images"] if image not in images)
+            else:
+                blocks.append(block)
+        for image in images:
+            source = image.get("source") if isinstance(image, dict) else None
+            if isinstance(source, str):
+                match = re.fullmatch(r"([a-z0-9][a-z0-9_-]{0,47})#page=([1-9][0-9]{0,2})", source)
+                if match:
+                    image["source"] = {"material_id": match[1], "page": int(match[2])}
+        page["images"] = images
+        page["blocks"] = blocks
 
 
 def generate_lesson(
@@ -187,6 +215,7 @@ def generate_lesson(
         response = complete(settings, messages)
         try:
             composed = decode_object(response)
+            _normalize_images(composed)
             lesson = Lesson.model_validate(composed)
             stages = [page.stage for page in lesson.pages]
             stage_order = {"why": 0, "what": 1, "how": 2, "interact": 2, "warning": 3}

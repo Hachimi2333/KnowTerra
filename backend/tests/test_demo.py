@@ -91,11 +91,14 @@ class ModelStub(BaseHTTPRequestHandler):
                     {"id": "why", "stage": "why", "title": "先找直接孩子", "introduction": "先看哪些结点直接相连。", "sources": [ref]},
                     {"id": "rule", "stage": "what", "title": "直接孩子怎么找", "introduction": "只沿一条边找下一层。", "sources": [ref]},
                     {"id": "experiment", "stage": "interact", "title": "还原孩子列表", "introduction": "按直接连线点名。", "sources": [ref],
-                     "images": [{"source": ref, "caption": "原课件图"}] if isinstance(entry, list) else [],
                      "blocks": [{"type": "tree-representation", "title": "点名", "root": "A",
                                  "children": {"A": ["B"], "B": []}, "challenge_node": "A"},
                                 {"type": "prediction", "title": "先猜这一层", "question": "沿一条边从 A 能到谁？",
-                                 "options": ["B", "A"], "answer_index": 0, "explanation": "边 A→B 直接相连。"}]},
+                                 "options": ["B", "A"], "answer_index": 0, "explanation": "边 A→B 直接相连。"},
+                                *([{"type": "images", "images": [
+                                    {"source": f"{ref['material_id']}#page={ref['page']}", "caption": "原课件图"}
+                                ]}]
+                                  if isinstance(entry, list) else [])]},
                     {"id": "review", "stage": "warning", "title": "区分孩子和后代", "introduction": "沿两条边才到的是后代。", "sources": [ref]},
                 ],
                 "coverage": {} if getattr(self.server, "omit_coverage", False) else {
