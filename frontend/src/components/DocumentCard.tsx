@@ -35,10 +35,11 @@ interface DocumentCardProps {
   onProgress: (projectId: string, nodeId: string, progress: NodeProgress) => void
 }
 
-export function DocumentSection({ block, onLine, codeText }: {
+export function DocumentSection({ block, onLine, codeText, onPredictionAnswered }: {
   block: Block
   onLine?: (line: number | null) => void
   codeText?: string
+  onPredictionAnswered?: () => void
 }) {
   return (
     <section className="space-y-3">
@@ -47,7 +48,7 @@ export function DocumentSection({ block, onLine, codeText }: {
       {block.type === 'binary-traversal' ? (
         <BinaryTraversal block={block} onLine={onLine} codeText={codeText} />
       ) : block.type === 'prediction' ? (
-        <PredictionExercise prediction={block} />
+        <PredictionExercise prediction={block} onAnswered={onPredictionAnswered} />
       ) : block.type === 'tree-representation' ? (
         <TreeRepresentation key={block.root} root={block.root} children={block.children} challengeNode={block.challenge_node} />
       ) : block.type === 'steps' || block.type === 'diagram' ? (

@@ -31,13 +31,18 @@ function ReadingPage({ project, page, onRelated, onSource, experiment, onOpenLab
   onSource: (materialId: string, page: number) => void
 }) {
   const [activeLine, setActiveLine] = useState<number | null>(null)
+  const [answeredPredictions, setAnsweredPredictions] = useState<number[]>([])
   const linkedTraversal = experiment && page.code
     ? page.blocks.find(block => block.type === 'binary-traversal' && block.code_lines)
     : undefined
   const showExperimentContext = experiment && page.stage === 'interact'
-  const blocks = showExperimentContext
-    ? page.blocks
-    : page.blocks.filter(block => isExperiment(block) === Boolean(experiment))
+  const nextPrediction = page.stage === 'interact'
+    ? page.blocks.findIndex((block, index) => block.type === 'prediction' && !answeredPredictions.includes(index))
+    : -1
+  const blocks = nextPrediction < 0 ? page.blocks : page.blocks.slice(0, nextPrediction + 1)
+  const visibleBlocks = showExperimentContext
+    ? blocks
+    : blocks.filter(block => isExperiment(block) === Boolean(experiment))
   const related = project.regions.flatMap(region => region.nodes).find(node => node.id === page.next_node_id)
   return (
     <article className="space-y-5">
@@ -48,7 +53,10 @@ function ReadingPage({ project, page, onRelated, onSource, experiment, onOpenLab
         <AnnotatedSlide key={index} projectId={project.id} slide={slide} />
       )}
       {experiment && page.trace && <SearchTrace trace={page.trace} onLine={setActiveLine} />}
-      {blocks.map((block, index) => <DocumentSection key={index} block={block}
+      {visibleBlocks.map((block, index) => <DocumentSection key={index} block={block}
+          onPredictionAnswered={showExperimentContext && block.type === 'prediction'
+            ? () => setAnsweredPredictions(previous => previous.includes(index) ? previous : [...previous, index])
+            : undefined}
           onLine={block === linkedTraversal ? setActiveLine : undefined}
           codeText={block === linkedTraversal ? page.code?.text : undefined} />)}
       {page.code && (!experiment || page.trace || linkedTraversal) && (

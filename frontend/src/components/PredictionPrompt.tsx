@@ -25,7 +25,10 @@ export function PredictionPrompt({ prediction, answer, onAnswer }: {
   )
 }
 
-export function PredictionExercise({ prediction }: { prediction: Prediction }) {
+export function PredictionExercise({ prediction, onAnswered }: { prediction: Prediction; onAnswered?: () => void }) {
   const [answer, setAnswer] = useState<number | null>(null)
-  return <PredictionPrompt prediction={prediction} answer={answer} onAnswer={setAnswer} />
+  return <PredictionPrompt prediction={prediction} answer={answer} onAnswer={option => {
+    setAnswer(option)
+    onAnswered?.()
+  }} />
 }
