@@ -3,6 +3,7 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
@@ -30,6 +31,8 @@ class Settings:
     key: str = ""
     database: Path = ROOT / ".data" / "knowterra.sqlite3"
     vision: bool = False
+    stream: bool = False
+    disable_thinking: bool = False
 
     @property
     def configured(self) -> bool:
@@ -67,32 +70,80 @@ def completion_url(address: str) -> str:
         raise ModelError("模型 URL 无效，请检查本地配置。", 503) from error
 
 
+def supports_maas_lesson_streaming(settings: Settings) -> bool:
+    try:
+        endpoint = urlsplit(settings.url)
+    except ValueError:
+        return False
+    return (
+        endpoint.hostname == "api.modelarts-maas.com"
+        and endpoint.path.rstrip("/") in {"/openai/v1", "/openai/v1/chat/completions"}
+        and settings.model.casefold() == "deepseek-v4.1-flash-1017"
+    )
+
+
+def _text_content(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(part["text"] for part in content if isinstance(part, dict) and isinstance(part.get("text"), str))
+    return ""
+
+
+def _stream_content(response: httpx.Response, started: float) -> str:
+    parts = []
+    for line in response.iter_lines():
+        if monotonic() - started > 240:
+            raise ModelError("模型流式生成超时，请稍后重试。", 504)
+        if not line.startswith("data:"):
+            continue
+        event = line[5:].strip()
+        if event == "[DONE]":
+            return "".join(parts)
+        data = json.loads(event)
+        if data.get("error"):
+            raise ModelError("模型服务在生成中返回错误，请稍后重试。")
+        for choice in data.get("choices", []):
+            reason = choice.get("finish_reason")
+            if reason in {"length", "content_filter"}:
+                raise ModelError("模型提前结束输出，未获得完整内容。")
+            parts.append(_text_content((choice.get("delta") or {}).get("content")))
+    raise ModelError("模型响应中断，未获得完整内容。")
+
+
 def complete(settings: Settings, messages: list[dict[str, str | list[dict]]]) -> str:
     if not settings.configured:
         raise ModelError("请先在本地配置模型 URL 和模型名，再重启后端。", 503)
     url = completion_url(settings.url)
     headers = {"Authorization": f"Bearer {settings.key}"} if settings.key else {}
+    payload = {"model": settings.model, "messages": messages, "stream": settings.stream}
+    if settings.disable_thinking and supports_maas_lesson_streaming(settings):
+        payload["chat_template_kwargs"] = {"thinking": False}
+    started = monotonic()
     try:
         with httpx.Client(timeout=httpx.Timeout(120, connect=12)) as client:
-            response = client.post(url, json={"model": settings.model, "messages": messages, "stream": False}, headers=headers)
+            with client.stream("POST", url, json=payload, headers=headers) as response:
+                if response.status_code in (401, 403):
+                    raise ModelError("模型服务鉴权失败，请检查 API Key 和模型权限。")
+                if response.status_code == 429:
+                    raise ModelError("模型服务请求过多或额度不足，请稍后重试。", 429)
+                if response.status_code in (408, 504):
+                    raise ModelError("模型服务超时，请稍后重试。", 504)
+                if not response.is_success:
+                    raise ModelError(f"模型服务返回 HTTP {response.status_code}，请核对地址和模型名。")
+                if response.headers.get("content-type", "").split(";", 1)[0].strip().lower() == "text/event-stream":
+                    content = _stream_content(response, started)
+                else:
+                    response.read()
+                    content = _text_content(response.json()["choices"][0]["message"]["content"])
+                if not content.strip():
+                    raise ValueError
+                return content.strip()
     except httpx.TimeoutException as error:
         raise ModelError("模型服务超时，请稍后重试。", 504) from error
     except httpx.RequestError as error:
         raise ModelError("无法连接模型服务，请检查本地 URL 和网络连接。") from error
-    if response.status_code in (401, 403):
-        raise ModelError("模型服务鉴权失败，请检查 API Key 和模型权限。")
-    if response.status_code == 429:
-        raise ModelError("模型服务请求过多或额度不足，请稍后重试。", 429)
-    if not response.is_success:
-        raise ModelError(f"模型服务返回 HTTP {response.status_code}，请核对地址和模型名。")
-    try:
-        content = response.json()["choices"][0]["message"]["content"]
-        if isinstance(content, list):
-            content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
-        if not isinstance(content, str) or not content.strip():
-            raise ValueError
-        return content.strip()
-    except (ValueError, KeyError, IndexError, TypeError) as error:
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
         raise ModelError("模型没有返回可读的文本，请确认所选模型支持对话接口。") from error
 
 
