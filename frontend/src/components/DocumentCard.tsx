@@ -3,13 +3,14 @@ import { TreeRepresentation } from './TreeRepresentation'
 import {
   AlertCircle, CheckCircle2, CircleHelp, FileText, FlaskConical, Layers3,
 } from 'lucide-react'
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useRef, useState } from 'react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Separator } from '@/components/ui/separator'
 import {
   api, errorText, sourceLabel,
@@ -75,17 +76,13 @@ export function DocumentCard({
   const blocks = node.blocks.filter(block => block.type !== 'text' || block.text.trim() !== node.summary.trim())
   const labTitle = project.format === 'example' ? builtInLabs[node.id] : undefined
 
+  const [tab, setTab] = useState('reading')
+  const [labOpened, setLabOpened] = useState(false)
   const [selection, setSelection] = useState<number | null>(saved?.selected_option ?? null)
   const [result, setResult] = useState<{ correct: boolean; explanation?: string } | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const inFlight = useRef(false)
-
-  useEffect(() => {
-    setSelection(saved?.selected_option ?? null)
-    setResult(null)
-    setError('')
-  }, [project.id, node.id, saved?.selected_option])
 
   const materialMap = new Map(project.materials.map(item => [item.id, item]))
   const refs = node.source_refs.length
@@ -136,17 +133,77 @@ export function DocumentCard({
         <p className="whitespace-pre-line text-sm leading-7 text-muted-foreground">{node.summary}</p>
       </CardHeader>
 
-      <CardContent className="space-y-7 py-6">
-        {blocks.map((block, index) => (
-          <div key={index} className="space-y-7">
-            <DocumentSection block={block} />
-            {index < blocks.length - 1 && <Separator />}
-          </div>
-        ))}
+      <Tabs value={tab} onValueChange={value => {
+        const scroller = document.activeElement?.closest<HTMLElement>('[data-lesson-scroll]')
+        if (value === 'lab') setLabOpened(true)
+        setTab(value)
+        if (scroller) requestAnimationFrame(() => { scroller.scrollTop = 0 })
+      }}>
+        <TabsList className="terra-lesson-tabs mx-5 max-w-[calc(100%-2.5rem)]" aria-label="微课内容">
+          <TabsTrigger value="reading">基础讲解</TabsTrigger>
+          {labTitle && <TabsTrigger value="lab">交互实验</TabsTrigger>}
+          {node.quiz && <TabsTrigger value="practice">测验</TabsTrigger>}
+        </TabsList>
+        <TabsContent value="reading" forceMount hidden={tab !== 'reading'} className="space-y-7 px-5 py-4">
+          {blocks.map((block, index) => (
+            <div key={index} className="space-y-7">
+              <DocumentSection block={block} />
+              {index < blocks.length - 1 && <Separator />}
+            </div>
+          ))}
+
+          {!node.quiz && (
+            <div className="space-y-4">
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  variant={saved?.explored ? 'secondary' : 'default'}
+                  disabled={busy || saved?.explored}
+                  onClick={() => void finish('mark')}
+                >
+                  <CheckCircle2 className="size-4" />
+                  {saved?.explored ? '已完成' : '标记完成'}
+                </Button>
+              </div>
+              {error && (
+                <Alert variant="destructive">
+                  <AlertCircle className="size-4" />
+                  <AlertDescription>{error}</AlertDescription>
+                </Alert>
+              )}
+            </div>
+          )}
+          <CardFooter className="flex-wrap items-center justify-between gap-2 border-t bg-muted/20 py-3.5">
+            <div className="flex flex-wrap items-center gap-2">
+              {refs.map((ref, idx) => {
+                const material = materialMap.get(ref.material_id)
+                if (!material) return null
+                const showFilename = project.materials.length > 1
+                return (
+                  <Button
+                    key={`${ref.material_id}-${ref.page}-${idx}`}
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 gap-1.5 text-xs"
+                    onClick={() => onSource(material.id, ref.page)}
+                  >
+                    <FileText className="size-3.5" />
+                    <span className="max-w-[180px] truncate">
+                      {showFilename ? `${material.filename} · ${sourceLabel(material.format, ref.page)}` : sourceLabel(material.format, ref.page)}
+                    </span>
+                  </Button>
+                )
+              })}
+            </div>
+            {project.materials.length === 1 && (
+              <span className="text-xs text-muted-foreground">{project.materials[0].filename}</span>
+            )}
+          </CardFooter>
+        </TabsContent>
 
         {labTitle && (
-          <>
-            {blocks.length > 0 && <Separator />}
+          <TabsContent value="lab" forceMount hidden={tab !== 'lab'} className="px-5 py-4">
             <section className="space-y-3">
               <div className="flex items-center gap-2">
                 <FlaskConical className="size-4 text-primary" />
@@ -154,22 +211,21 @@ export function DocumentCard({
               </div>
               <Card className="bg-muted/20 py-4 shadow-none">
                 <CardContent className="px-4 sm:px-5">
-                  <BuiltInLab id={node.id} />
+                  {labOpened && <BuiltInLab id={node.id} />}
                 </CardContent>
               </Card>
             </section>
-          </>
+          </TabsContent>
         )}
 
-        <Separator />
+        {node.quiz && (
+          <TabsContent value="practice" forceMount hidden={tab !== 'practice'}
+            className="space-y-4 px-5 py-4">
+            <div className="flex items-center gap-2">
+              <CircleHelp className="size-4 text-primary" />
+              <h2 className="text-lg font-semibold tracking-tight">测验</h2>
+            </div>
 
-        <section className="space-y-4">
-          <div className="flex items-center gap-2">
-            <CircleHelp className="size-4 text-primary" />
-            <h2 className="text-lg font-semibold tracking-tight">{node.quiz ? '测验' : '状态'}</h2>
-          </div>
-
-          {node.quiz ? (
             <Card className="bg-muted/20 py-4 shadow-none">
               <CardHeader className="pb-3">
                 <CardDescription className="text-sm font-medium leading-relaxed text-foreground">
@@ -245,56 +301,16 @@ export function DocumentCard({
                 )}
               </CardContent>
             </Card>
-          ) : (
-            <div className="flex justify-end">
-              <Button
-                type="button"
-                variant={saved?.explored ? 'secondary' : 'default'}
-                disabled={busy || saved?.explored}
-                onClick={() => void finish('mark')}
-              >
-                <CheckCircle2 className="size-4" />
-                {saved?.explored ? '已完成' : '标记完成'}
-              </Button>
-            </div>
-          )}
 
-          {error && (
-            <Alert variant="destructive">
-              <AlertCircle className="size-4" />
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          )}
-        </section>
-      </CardContent>
-
-      <CardFooter className="flex-wrap items-center justify-between gap-2 border-t bg-muted/20 py-3.5">
-        <div className="flex flex-wrap items-center gap-2">
-          {refs.map((ref, idx) => {
-            const material = materialMap.get(ref.material_id)
-            if (!material) return null
-            const showFilename = project.materials.length > 1
-            return (
-              <Button
-                key={`${ref.material_id}-${ref.page}-${idx}`}
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-7 gap-1.5 text-xs"
-                onClick={() => onSource(material.id, ref.page)}
-              >
-                <FileText className="size-3.5" />
-                <span className="max-w-[180px] truncate">
-                  {showFilename ? `${material.filename} · ${sourceLabel(material.format, ref.page)}` : sourceLabel(material.format, ref.page)}
-                </span>
-              </Button>
-            )
-          })}
-        </div>
-        {project.materials.length === 1 && (
-          <span className="text-xs text-muted-foreground">{project.materials[0].filename}</span>
+            {error && (
+              <Alert variant="destructive">
+                <AlertCircle className="size-4" />
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
+            )}
+          </TabsContent>
         )}
-      </CardFooter>
+      </Tabs>
     </Card>
   )
 }

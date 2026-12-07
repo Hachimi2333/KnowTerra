@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import type { LessonCode, LessonImage, LessonPage } from '@/lib/api'
@@ -68,6 +68,7 @@ function binarySteps(values: number[], target: number) {
 }
 
 export function SearchTrace({ trace, onLine }: { trace: NonNullable<LessonPage['trace']>; onLine: (line: number) => void }) {
+  const targetId = useId()
   const [input, setInput] = useState(String(trace.target))
   const [index, setIndex] = useState(0)
   const target = Number(input)
@@ -76,8 +77,8 @@ export function SearchTrace({ trace, onLine }: { trace: NonNullable<LessonPage['
   return (
     <section className="space-y-3 rounded-lg border p-3" aria-label="二分查找推演">
       <div className="flex flex-wrap items-center gap-2">
-        <label htmlFor="trace-target" className="text-sm font-medium">目标值</label>
-        <Input id="trace-target" type="number" value={input} className="w-24" onChange={event => {
+        <label htmlFor={targetId} className="text-sm font-medium">目标值</label>
+        <Input id={targetId} type="number" value={input} className="w-24" onChange={event => {
           setInput(event.target.value)
           setIndex(0)
           onLine(binarySteps(trace.values, Number(event.target.value))[0].line)

@@ -359,3 +359,41 @@
   .terra-world .terra-preview { transition: none; }
   .terra-leyline-signal { animation: none; }
 }
+
+.terra-sanctum-backdrop {
+  background: rgba(5, 9, 17, .68);
+  backdrop-filter: blur(3px);
+}
+.terra-sanctum.dark {
+  --card: #192336;
+  --foreground: #e8effb;
+  --card-foreground: var(--foreground);
+  --background: #141c2c;
+  --muted: #223047;
+  --muted-foreground: #b8c9de;
+  --accent: #293c54;
+  --accent-foreground: #ecf6ff;
+  --primary: #95cfff;
+  --primary-foreground: #0b1828;
+  --border: rgba(203, 220, 248, .16);
+  --input: rgba(203, 220, 248, .22);
+  --ring: #7cb9ee;
+  color-scheme: dark;
+  color: var(--foreground);
+  background: rgba(20, 26, 38, .86);
+  border: 1px solid rgba(255, 255, 255, .08);
+  backdrop-filter: blur(24px) saturate(150%);
+  box-shadow: 0 20px 40px -10px rgba(0, 0, 0, .8), 0 0 32px #5488c130;
+  animation: terra-sanctum-enter .37s cubic-bezier(.18, .85, .28, 1.1) both;
+}
+.terra-sanctum-header { background: rgba(24, 39, 57, .78); }
+.terra-sanctum [data-slot=tabs-content][hidden] { display: none; }
+.terra-lesson-tabs { background: #0f1828; border: 1px solid #50668463; }
+.terra-lesson-tabs [data-state=active] { color: #ddedff; background: #263f5b; }
+@keyframes terra-sanctum-enter {
+  from { opacity: 0; transform: translateY(20px) scale(.975); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .terra-sanctum.dark { animation: none; }
+}

@@ -1,5 +1,5 @@
 import { MessageSquare, X } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -36,6 +36,7 @@ export function DocumentFloatingViewer({
   onSource,
   onProgress,
 }: DocumentFloatingViewerProps) {
+  const closeButton = useRef<HTMLButtonElement>(null)
   const [building, setBuilding] = useState(false)
   const [generationError, setGenerationError] = useState('')
 
@@ -52,6 +53,14 @@ export function DocumentFloatingViewer({
   }
 
   useEffect(() => {
+    const opener = document.activeElement
+    closeButton.current?.focus({ preventScroll: true })
+    return () => {
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true })
+    }
+  }, [])
+
+  useEffect(() => {
     if (!canCloseOnEscape) return
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose()
@@ -62,17 +71,18 @@ export function DocumentFloatingViewer({
 
   return (
     <div
-      className="absolute inset-0 z-20 flex items-center justify-center bg-background/60 p-3 backdrop-blur-[2px] sm:p-6"
+      className="absolute inset-0 z-20 flex items-center justify-center terra-sanctum-backdrop p-3 sm:p-6"
       role="dialog"
       aria-label={node.title}
-      onClick={onClose}
+      onPointerDown={event => {
+        if (event.target === event.currentTarget && event.button === 0) onClose()
+      }}
     >
       <Card
-        className="flex max-h-full w-full flex-col gap-0 overflow-hidden py-0 shadow-xl"
+        className={`terra-sanctum dark flex max-h-full w-full flex-col gap-0 overflow-hidden py-0 ${node.lesson ? 'h-full max-h-[52rem]' : ''}`}
         style={{ maxWidth: node.lesson ? "76rem" : "48rem" }}
-        onClick={event => event.stopPropagation()}
       >
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b bg-muted/30 px-4 py-2.5">
+        <div className="terra-sanctum-header flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2.5 sm:px-4">
           <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
             <span className="truncate">{region.title}</span>
             <span>/</span>
@@ -89,15 +99,17 @@ export function DocumentFloatingViewer({
               variant="outline"
               size="sm"
               className="h-7 gap-1.5 text-xs"
+              aria-label="关联到问答"
               onClick={() => onAskNode(node)}
             >
               <MessageSquare className="size-3.5" />
-              <span>关联到问答</span>
+              <span className="hidden sm:inline">关联到问答</span>
             </Button>
             <Button
               type="button"
               variant="ghost"
               size="icon-sm"
+              ref={closeButton}
               aria-label="关闭文档"
               onClick={onClose}
             >
@@ -106,7 +118,7 @@ export function DocumentFloatingViewer({
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain" role="region" aria-label="课程阅读区" tabIndex={0}>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain" role="region" aria-label="课程阅读区" data-lesson-scroll tabIndex={0}>
           <div className="p-4 sm:p-5">
             {generationError && <Alert variant="destructive"><AlertDescription>{generationError}</AlertDescription></Alert>}
             {node.lesson ? (
@@ -114,15 +126,15 @@ export function DocumentFloatingViewer({
                 onProgress={onProgress} onSource={onSource} onRelated={onRelated}
                 onAsk={modelConfigured ? question => onAskNode(node, question) : undefined} />
             ) : (
-            <DocumentCard
-              project={project}
-              region={region}
-              regionIndex={regionIndex}
-              node={node}
-              className="border-t-0 border-r-0 border-b-0 shadow-none"
-              onSource={onSource}
-              onProgress={onProgress}
-            />
+              <DocumentCard
+                project={project}
+                region={region}
+                regionIndex={regionIndex}
+                node={node}
+                className="border-t-0 border-r-0 border-b-0 shadow-none"
+                onSource={onSource}
+                onProgress={onProgress}
+              />
             )}
           </div>
         </div>
