@@ -69,3 +69,19 @@ npm --prefix frontend run build
 ```
 
 测试使用真实 PDF 和 PPTX 文件与本地模拟模型端点，覆盖协议调用、来源定位、测验校验和重启后的进度恢复。可用的真实模型另按上面的演示流程验证。
+
+## MaaS 微课回归评测
+
+将手工核对过的课件、必讲点和评审说明作为独立用例。现有两例分别测稳定归并和原图中的单侧孩子方向。评分清单在本地使用，传给 MaaS 的内容只有题材说明和课件资料。
+
+```powershell
+python scripts/evaluate_maas.py run --case stable-merge
+python scripts/evaluate_maas.py run --repeats 3
+python scripts/evaluate_maas.py verify <报告路径>
+```
+
+每次调用生成报告和配套的 *.review.json*。默认保存在 *.data/maas-eval/*，不改工程或学习进度。自动检查包括必讲点线索、对应出处、原图、可点击预测和错题回看。文字匹配只用来查漏，答案、类比和解释是否正确仍由评审对照标准判断。
+
+评审阅读报告的微课内容后，在同目录的复核表填写四个判断。分别核对事实与覆盖、原课件与补充材料的区别、题干是否泄露答案、学生能否按现有讲解完成迁移。默认每个用例三次都通过自动检查与人工复核，*verify* 才通过。运行绑定用例、模型、识图配置和提示词版本。更换配置后重新跑。两份合成课件是回归起点，结论只适用于受测用例。可用 *--cases* 指向另存的留出用例清单，图片与清单放在同一目录。
+
+留出用例可以复用现有案例的 *id*、*title*、*summary*、*facts* 和 *review_notes* 格式，用 *source_file* 指向 PDF 或 PPTX，用 *source_pages* 列出要考查的原页。评测复用应用的课件提取和微课生成。要验收原图时，在 *required_images* 中填对应页码。当前原图生成使用应用的 PDF 渲染流程；对 PPTX 的图像覆盖，仍需单独验收上传链路。
