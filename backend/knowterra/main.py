@@ -244,7 +244,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def get_practice(project_id: str, node_id: str, set_index: int):
         questions = lesson_questions(project_id, node_id, set_index)
         return {
-            "questions": [question.model_dump(exclude={"answer_index", "explanation", "option_feedback"}) for question in questions],
+            "questions": [question.model_dump(exclude={"answer_index", "explanation"}) for question in questions],
             "result": store.lesson_attempt(project_id, node_id, set_index),
         }
 
@@ -260,7 +260,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "selected_option": option, "correct": option == question.answer_index,
                 "answer_index": question.answer_index, "explanation": question.explanation,
                 "review_page": question.review_page,
-                "diagnosis": question.option_feedback[option] if question.option_feedback else None,
             }
             for question, option in zip(questions, request.options)
         ]

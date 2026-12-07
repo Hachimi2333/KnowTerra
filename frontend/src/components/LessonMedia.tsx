@@ -67,64 +67,29 @@ function binarySteps(values: number[], target: number) {
   return steps
 }
 
-const predictionLabels = {
-  left: '保留左半边',
-  right: '保留右半边',
-  found: '返回当前下标',
-  empty: '区间已空，结束',
-} as const
-
-type Prediction = keyof typeof predictionLabels
-
-function correctPrediction(line: number): Prediction {
-  if (line === 10) return 'left'
-  if (line === 11) return 'right'
-  if (line === 12) return 'found'
-  return 'empty'
-}
-
-export function SearchTrace({ trace, onLine }: { trace: NonNullable<LessonPage['trace']>; onLine: (line: number | null) => void }) {
+export function SearchTrace({ trace, onLine }: { trace: NonNullable<LessonPage['trace']>; onLine: (line: number) => void }) {
   const [input, setInput] = useState(String(trace.target))
   const [index, setIndex] = useState(0)
-  const [prediction, setPrediction] = useState<Prediction | null>(null)
-  const [revealed, setRevealed] = useState(false)
   const target = Number(input)
   const steps = input.trim() && Number.isSafeInteger(target) ? binarySteps(trace.values, target) : []
   const step = steps[index]
-  const action = step ? correctPrediction(step.line) : null
-  const wrong = prediction !== null && prediction !== action
-  const feedback = wrong && step ? (
-    prediction === 'empty' ? '只要 left ≤ right，就至少还有一格没有排除。' :
-    prediction === 'found' ? '只有当前位置的关键字等于目标，才能返回这个下标。' :
-    action === 'empty' ? 'left 已经超过 right，区间里没有位置可供比较。' :
-    action === 'found' ? '目标已等于中点。再缩小区间会把正确答案丢掉。' :
-    '先比较目标与高亮格的大小，再想想有序表的哪一侧一定不可能命中。'
-  ) : ''
-  const resolved = revealed || (prediction !== null && !wrong)
-
-  function goTo(next: number) {
-    setIndex(next)
-    setPrediction(null)
-    setRevealed(false)
-    onLine(null)
-  }
-
-  function predict(choice: Prediction) {
-    setPrediction(choice)
-    if (step && choice === action) onLine(step.line)
-  }
-
   return (
     <section className="space-y-3 rounded-lg border p-3" aria-label="二分查找推演">
       <div className="flex flex-wrap items-center gap-2">
         <label htmlFor="trace-target" className="text-sm font-medium">目标值</label>
         <Input id="trace-target" type="number" value={input} className="w-24" onChange={event => {
           setInput(event.target.value)
-          goTo(0)
+          setIndex(0)
+          onLine(binarySteps(trace.values, Number(event.target.value))[0].line)
         }} />
-        <Button type="button" size="sm" variant="outline" disabled={index === 0} onClick={() => goTo(index - 1)}>上一步</Button>
-        <Button type="button" size="sm" disabled={!resolved || index >= steps.length - 1}
-          onClick={() => goTo(index + 1)}>下一步</Button>
+        <Button type="button" size="sm" variant="outline" disabled={index === 0} onClick={() => {
+          setIndex(index - 1)
+          onLine(steps[index - 1].line)
+        }}>上一步</Button>
+        <Button type="button" size="sm" disabled={index >= steps.length - 1} onClick={() => {
+          setIndex(index + 1)
+          onLine(steps[index + 1].line)
+        }}>下一步</Button>
       </div>
       {step ? <>
         <ol className="flex flex-wrap gap-1" aria-label="数组与下标">
@@ -137,25 +102,7 @@ export function SearchTrace({ trace, onLine }: { trace: NonNullable<LessonPage['
             </li>
           })}
         </ol>
-        <p className="text-sm"><code>left</code> {step.left} · <code>mid</code> {step.mid ?? '—'} · <code>right</code> {step.right}</p>
-        {resolved ? (
-          <p role="status" className="rounded-md bg-primary/10 p-2 text-sm">
-            {revealed ? '这一步的结果' : '判断正确'} · {step.text}
-          </p>
-        ) : <>
-          <p className="text-sm font-medium">先预测程序下一步会怎么走。</p>
-          <div className="flex flex-wrap gap-2">
-            {(Object.keys(predictionLabels) as Prediction[]).map(choice => (
-              <Button key={choice} type="button" size="sm" variant="outline" aria-pressed={prediction === choice}
-                onClick={() => predict(choice)}>{predictionLabels[choice]}</Button>
-            ))}
-            <Button type="button" size="sm" variant="ghost" onClick={() => {
-              setRevealed(true)
-              onLine(step.line)
-            }}>查看这一步</Button>
-          </div>
-          {wrong && <p role="status" className="rounded-md border p-2 text-sm">{feedback}</p>}
-        </>}
+        <p aria-live="polite" className="text-sm"><code>left</code> {step.left} · <code>mid</code> {step.mid ?? '—'} · <code>right</code> {step.right} · {step.text}</p>
       </> : <p className="text-sm text-muted-foreground">输入一个整数开始推演。</p>}
     </section>
   )

@@ -64,7 +64,6 @@ export interface LessonPage {
   id: string
   title: string
   introduction: string
-  takeaway?: string | null
   images: LessonImage[]
   code: LessonCode | null
   blocks: Block[]
@@ -76,7 +75,6 @@ export interface PracticeFeedback {
   answer_index: number
   correct: boolean
   explanation: string
-  diagnosis?: string | null
   review_page: string
 }
 
