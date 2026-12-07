@@ -28,6 +28,7 @@ import { DocumentFloatingViewer } from './components/DocumentFloatingViewer'
 import {
   CreateProjectDialog, MaterialDialog, SettingsDialog, SourceDialog,
 } from './components/HeaderDialogs'
+import { ExplorationAtlas } from './components/ExplorationAtlas'
 import { OverviewAtlas } from './components/OverviewAtlas'
 import { ThemeProvider, useTheme } from './components/ThemeProvider'
 import { Tutor } from './components/Tutor'
@@ -248,11 +249,16 @@ function KnowTerraShell() {
 
   const mainWorkspace = (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-      <OverviewAtlas
-        project={project}
-        activeNodeId={openNodeId}
-        onOpenNode={openNodeCard}
-      />
+      {project.exploration_map ? (
+        <ExplorationAtlas
+          key={project.id}
+          root={project.exploration_map}
+          project={project}
+          onOpenNode={openNodeCard}
+        />
+      ) : (
+        <OverviewAtlas project={project} activeNodeId={openNodeId} onOpenNode={openNodeCard} />
+      )}
       {openEntry && (
         <DocumentFloatingViewer
           project={project}

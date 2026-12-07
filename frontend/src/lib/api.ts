@@ -37,6 +37,7 @@ export interface NodeProgress {
 }
 
 export type Block =
+  | { type: 'tree-representation'; title: string; root: string; children: Record<string, string[]> }
   | { type: 'text'; title: string; text: string }
   | { type: 'formula'; title: string; latex: string; text: string }
   | { type: 'steps'; title: string; steps: Array<{ title: string; text: string }> }
@@ -64,12 +65,21 @@ export interface Region {
   nodes: KnowledgeNode[]
 }
 
+export interface ExplorationMap {
+  id: string
+  title: string
+  route: string
+  children: ExplorationMap[]
+  node_ids: string[]
+}
+
 export interface Project {
   id: string
   title: string
   description: string
   format: ProjectFormat
   created_at: string
+  exploration_map?: ExplorationMap | null
   regions: Region[]
   edges: Array<{ source: string; target: string; label: string }>
   materials: MaterialSummary[]

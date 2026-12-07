@@ -6,6 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from .example import EXAMPLE_FILENAME, EXAMPLE_ID, EXAMPLE_MATERIAL_ID, EXAMPLE_PAGES, example_project
+from .tree_course import TREE_ID, TREE_MATERIAL_ID, TREE_PAGES, tree_project
 from .schema import CitationRef, ProjectDefinition, SourcePage
 
 
@@ -109,6 +110,23 @@ class Store:
                     (EXAMPLE_ID, "queue", 0, 0, None),
                     (EXAMPLE_ID, "binary-tree", 0, 0, None),
                 ])
+
+            tree = tree_project()
+            seeded_tree = self._insert_project(
+                db, TREE_ID, tree, "example",
+                [MaterialRecord(TREE_MATERIAL_ID, "3.1 树与树的表示（逐页导读）", "pdf", TREE_PAGES)],
+                seed=True,
+            )
+            if not seeded_tree:
+                db.execute(
+                    "UPDATE projects SET title = ?, definition = ? WHERE id = ? AND format = 'example'",
+                    (tree.title, tree.model_dump_json(), TREE_ID),
+                )
+                db.execute(
+                    "UPDATE materials SET source_pages = ?, page_count = ? WHERE id = ?",
+                    (json.dumps([page.model_dump() for page in TREE_PAGES], ensure_ascii=False),
+                     len(TREE_PAGES), TREE_MATERIAL_ID),
+                )
 
     @staticmethod
     def _table_exists(db: sqlite3.Connection, name: str) -> bool:

@@ -39,7 +39,31 @@ class DiagramBlock(BaseModel):
     items: Annotated[list[Step], Field(min_length=2, max_length=6)]
 
 
-Block = Annotated[TextBlock | FormulaBlock | StepsBlock | DiagramBlock, Field(discriminator="type")]
+class TreeRepresentationBlock(BaseModel):
+    type: Literal["tree-representation"]
+    title: ShortText
+    root: ShortText
+    children: dict[ShortText, list[ShortText]] = Field(min_length=1, max_length=60)
+
+    @model_validator(mode="after")
+    def valid_tree(self):
+        seen = set()
+        pending = [self.root]
+        while pending:
+            label = pending.pop()
+            if label in seen or label not in self.children:
+                raise ValueError("Tree nodes must exist and have a unique parent")
+            seen.add(label)
+            pending.extend(self.children[label])
+        if seen != self.children.keys():
+            raise ValueError("Every tree node must be reachable from the root")
+        return self
+
+
+Block = Annotated[
+    TextBlock | FormulaBlock | StepsBlock | DiagramBlock | TreeRepresentationBlock,
+    Field(discriminator="type"),
+]
 
 
 class Quiz(BaseModel):
@@ -89,11 +113,21 @@ class Edge(BaseModel):
     label: ShortText
 
 
+class ExplorationMap(BaseModel):
+    id: Identifier
+    title: ShortText
+    route: BodyText
+    children: list["ExplorationMap"] = Field(default_factory=list)
+    node_ids: list[Identifier] = Field(default_factory=list)
+
+
 class ProjectDefinition(BaseModel):
     title: ShortText
     description: BodyText
     regions: Annotated[list[Region], Field(min_length=1, max_length=7)]
     edges: Annotated[list[Edge], Field(max_length=70)] = Field(default_factory=list)
+
+    exploration_map: ExplorationMap | None = None
 
     @model_validator(mode="after")
     def valid_graph(self):
@@ -112,6 +146,22 @@ class ProjectDefinition(BaseModel):
             if direction in connections:
                 raise ValueError("Duplicate edge")
             connections.add(direction)
+        if self.exploration_map:
+            maps = [self.exploration_map]
+            map_ids = set()
+            placed = set()
+            while maps:
+                current = maps.pop()
+                if current.id in map_ids or not (current.children or current.node_ids):
+                    raise ValueError("Exploration maps must have unique IDs and content")
+                map_ids.add(current.id)
+                for node_id in current.node_ids:
+                    if node_id not in node_ids or node_id in placed:
+                        raise ValueError("Exploration maps must place each existing node once")
+                    placed.add(node_id)
+                maps.extend(current.children)
+            if placed != node_ids:
+                raise ValueError("Exploration map must include every knowledge node")
         return self
 
 

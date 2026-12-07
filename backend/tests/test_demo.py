@@ -185,6 +185,31 @@ class DemoTests(unittest.TestCase):
                 provider.shutdown()
                 worker.join()
 
+    def test_tree_exploration_covers_source_and_persists_leaf_progress(self):
+        base = "/api/projects/tree-representation"
+        with TestClient(create_app(Settings(database=self.database))) as client:
+            project = client.get(base).json()
+            root = project["exploration_map"]
+            self.assertEqual(root["children"][1]["children"][0]["node_ids"],
+                             ["sentinel", "binary-search", "decision-tree"])
+            covered = {
+                ref["page"]
+                for region in project["regions"]
+                for node in region["nodes"]
+                for ref in node["source_refs"]
+            }
+            self.assertEqual(covered, set(range(1, 18)))
+            material_id = project["materials"][0]["id"]
+            for page in covered:
+                self.assertEqual(client.get(f"{base}/materials/{material_id}/pages/{page}").status_code, 200)
+            progress_url = f"{base}/nodes/child-sibling/progress"
+            self.assertFalse(client.post(progress_url, json={"action": "open"}).json()["progress"]["explored"])
+            self.assertFalse(client.post(progress_url, json={"action": "answer", "option": 1}).json()["progress"]["explored"])
+            self.assertTrue(client.post(progress_url, json={"action": "answer", "option": 0}).json()["progress"]["mastered"])
+
+        with TestClient(create_app(Settings(database=self.database))) as client:
+            self.assertTrue(client.get(base).json()["progress"]["child-sibling"]["explored"])
+
     def test_offline_example_errors_and_legacy_migration(self):
         with TestClient(create_app(Settings(database=self.database))) as client:
             status = client.get("/api/status").json()
@@ -213,7 +238,10 @@ class DemoTests(unittest.TestCase):
 
             no_model = client.post("/api/projects", files=[("files", ("course.pptx", pptx_fixture()))])
             self.assertEqual(no_model.status_code, 503)
-            self.assertEqual(len(client.get("/api/projects").json()), 1)
+            self.assertEqual(
+                {item["id"] for item in client.get("/api/projects").json()},
+                {status["example_id"], "tree-representation"},
+            )
 
         legacy_db = self.database.parent / "legacy.sqlite3"
         with closing(sqlite3.connect(legacy_db)) as db, db:

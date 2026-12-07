@@ -1,3 +1,4 @@
+import { TreeRepresentation } from './TreeRepresentation'
 import {
   AlertCircle, CheckCircle2, CircleHelp, FileText, FlaskConical, Layers3,
 } from 'lucide-react'
@@ -35,7 +36,9 @@ function DocumentSection({ block }: { block: Block }) {
     <section className="space-y-3">
       <h2 className="text-lg font-semibold tracking-tight text-foreground">{block.title}</h2>
 
-      {block.type === 'steps' || block.type === 'diagram' ? (
+      {block.type === 'tree-representation' ? (
+        <TreeRepresentation key={block.root} root={block.root} children={block.children} />
+      ) : block.type === 'steps' || block.type === 'diagram' ? (
         <InteractiveBlock block={block} />
       ) : (
         <div className="space-y-3">
