@@ -72,8 +72,13 @@ class ModelStub(BaseHTTPRequestHandler):
             task = json.loads(entry[0]["text"] if isinstance(entry, list) else entry)
             source = task["课件依据"][0]
             ref = {key: source[key] for key in ("material_id", "page")}
-            excerpt = "课件没有这句文字" if getattr(self.server, "invent_evidence", False) else source["text"].splitlines()[0]
-            content = {"facts": [{"id": "children", "detail": "根据直接相连的边判断孩子。", "source": ref, "excerpt": excerpt}]}
+            anchor = {"excerpt": "课件没有这句文字"} if getattr(self.server, "invent_evidence", False) else {
+                "text_lines": [len(source["lines"]) + 1 if getattr(self.server, "invent_line", False) else 1]
+            }
+            content = {"facts": [{"id": "children", "detail": "根据直接相连的边判断孩子。", "source": ref, **anchor}]}
+            if isinstance(entry, list):
+                content["facts"].append({"id": "figure", "kind": "figure", "detail": "原图中的孩子位置。",
+                                         "source": ref, "excerpt": " "})
         elif "重构为可以自学的理工科微课" in messages[0]["content"]:
             entry = messages[1]["content"]
             task = json.loads(entry[0]["text"] if isinstance(entry, list) else entry)
@@ -93,7 +98,9 @@ class ModelStub(BaseHTTPRequestHandler):
                                  "options": ["B", "A"], "answer_index": 0, "explanation": "边 A→B 直接相连。"}]},
                     {"id": "review", "stage": "warning", "title": "区分孩子和后代", "introduction": "沿两条边才到的是后代。", "sources": [ref]},
                 ],
-                "coverage": {} if getattr(self.server, "omit_coverage", False) else {"children": "rule"},
+                "coverage": {} if getattr(self.server, "omit_coverage", False) else {
+                    "children": "rule", **({"figure": "experiment"} if isinstance(entry, list) else {})
+                },
                 "practice": [[{"question": "A 的直接孩子是谁？", "options": ["B", "A"], "answer_index": 0,
                                "explanation": "从 A 只沿一条边到 B。", "review_page": "experiment",
                                "feedback": [None, "根不属于自己的孩子。"]}]],
@@ -289,6 +296,9 @@ class DemoTests(unittest.TestCase):
                     provider.invent_evidence = True
                     self.assertEqual(client.post(f"{base}/lesson").status_code, 502)
                     provider.invent_evidence = False
+                    provider.invent_line = True
+                    self.assertEqual(client.post(f"{base}/lesson").status_code, 502)
+                    provider.invent_line = False
                     provider.omit_coverage = True
                     self.assertEqual(client.post(f"{base}/lesson").status_code, 502)
                     provider.omit_coverage = False
@@ -306,8 +316,10 @@ class DemoTests(unittest.TestCase):
                     self.assertEqual(request["messages"][1]["content"][-1]["type"], "image_url")
                     extraction = provider.requests[-2][2]
                     self.assertIn("先提取微课证据", extraction["messages"][0]["content"])
-                    self.assertEqual(json.loads(request["messages"][1]["content"][0]["text"])
-                                     ["已核对出处的证据"]["facts"][0]["id"], "children")
+                    fact = json.loads(request["messages"][1]["content"][0]["text"])["已核对出处的证据"]["facts"][0]
+                    self.assertEqual(fact["id"], "children")
+                    self.assertGreater(len(fact["excerpt"]), 0)
+                    self.assertEqual(fact["text_lines"], [1])
                     self.assertEqual(client.post(f"{base}/practice/0", json={"options": [1]}).json()["result"][0]["hint"],
                                      "根不属于自己的孩子。")
                     self.assertEqual(client.get(f"{base}/lesson-review").json(),
