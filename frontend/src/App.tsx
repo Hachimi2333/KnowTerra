@@ -257,6 +257,7 @@ function KnowTerraShell() {
         <ExplorationAtlas
           key={project.id}
           root={project.exploration_map}
+          feedbackPaused={Boolean(openEntry || overlay || (isMobile && mobileTutorOpen))}
           project={project}
           onOpenNode={openNodeCard}
         />

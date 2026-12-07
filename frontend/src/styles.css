@@ -352,12 +352,62 @@
   to { stroke-dashoffset: -79; }
 }
 
+.terra-site[data-status=explored] {
+  --terra-fill: #193d4c;
+  --terra-edge: #55c8c6;
+  --terra-light: #c5f6f4;
+}
+[data-status=explored] .terra-stone { box-shadow: 0 0 14px #55c8c66b; }
+.terra-preview-stop[data-status=explored] .terra-stone { background: #55c8c6; }
+
+.terra-unlock-wave {
+  position: absolute;
+  inset: 0;
+  border: 2px solid #9bffd2;
+  border-radius: 22px;
+  box-shadow: 0 0 18px #66efbc;
+  opacity: 0;
+  pointer-events: none;
+  animation: terra-unlock-wave 1.15s cubic-bezier(.15, .7, .3, 1) both;
+}
+.terra-island .terra-unlock-wave { inset: 13% 8%; border-radius: 45% 40% 43% 36%; }
+.terra-preview-stop .terra-unlock-wave { border-radius: 7px; }
+@keyframes terra-unlock-wave {
+  0% { opacity: .95; transform: scale(.72); }
+  100% { opacity: 0; transform: scale(1.46); }
+}
+.terra-unlock-signal {
+  fill: none;
+  stroke: #a4ffdf;
+  stroke-width: 3px;
+  stroke-linecap: round;
+  stroke-dasharray: 9 110;
+  pointer-events: none;
+  filter: drop-shadow(0 0 4px #56f2b4);
+  animation: terra-unlock-signal 750ms ease-out 130ms both;
+}
+@keyframes terra-unlock-signal {
+  0% { opacity: 0; stroke-dashoffset: 9; }
+  15% { opacity: 1; }
+  82% { opacity: 1; }
+  100% { opacity: 0; stroke-dashoffset: -100; }
+}
+.terra-world[data-celebrating] .react-flow__renderer {
+  animation: terra-map-impact 240ms ease-out;
+}
+@keyframes terra-map-impact {
+  25% { transform: translateY(2px); }
+  62% { transform: translateY(-1px); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .terra-world { --terra-star-x: 0px !important; --terra-star-y: 0px !important; }
   .terra-world .terra-land,
   .terra-world .terra-site-content,
   .terra-world .terra-preview { transition: none; }
-  .terra-leyline-signal { animation: none; }
+  .terra-leyline-signal,
+  .terra-world[data-celebrating] .react-flow__renderer { animation: none; }
+  .terra-unlock-wave, .terra-unlock-signal { display: none; }
 }
 
 .terra-sanctum-backdrop {

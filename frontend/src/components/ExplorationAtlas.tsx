@@ -3,18 +3,27 @@ import {
   type Edge, type EdgeProps, type Node, type NodeProps, type Viewport,
 } from '@xyflow/react'
 import { ArrowLeft, Compass, GitFork } from 'lucide-react'
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import type { ExplorationMap, KnowledgeNode, Project, Region } from '@/lib/api'
 
-type Status = 'unseen' | 'active' | 'complete'
+type Status = 'unseen' | 'active' | 'explored' | 'complete'
+interface ProgressGain {
+  explored: boolean
+  mastered: boolean
+}
+interface MapFeedback {
+  id: number
+  gains: Map<string, ProgressGain>
+}
 interface PreviewStop {
   id: string
   title: string
   status: Status
   terrain: boolean
+  pulse?: number
   open: () => void
 }
 
@@ -28,6 +37,7 @@ type Site = Node<{
   shape: number
   preview?: PreviewStop[]
   previewTotal?: number
+  pulse?: number
   open: () => void
 }>
 
@@ -60,6 +70,7 @@ function SiteNode({ data }: NodeProps<Site>) {
             <path d={path} className="terra-contour" transform="translate(31 19) scale(.79)" />
           </svg>
         )}
+        {data.pulse !== undefined && <span key={data.pulse} className="terra-unlock-wave" aria-hidden="true" />}
         <span className="terra-site-content">
           {data.terrain ? <GitFork className="terra-totem" aria-hidden="true" /> : <span className="terra-stone" aria-hidden="true" />}
           <span className="terra-site-name">{data.title}</span>
@@ -75,6 +86,7 @@ function SiteNode({ data }: NodeProps<Site>) {
               data-status={stop.status}
               aria-label={`${stop.terrain ? '进入子地图' : '学习'}：${stop.title}`}
               onClick={stop.open}>
+              {stop.pulse !== undefined && <span key={stop.pulse} className="terra-unlock-wave" aria-hidden="true" />}
               <span className="terra-stone" aria-hidden="true" />
               <span className="truncate">{stop.title}</span>
             </Button>
@@ -90,11 +102,16 @@ function SiteNode({ data }: NodeProps<Site>) {
   )
 }
 
-function LeyLine({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition }: EdgeProps) {
+type LeyLineEdge = Edge<{ pulse?: number }>
+
+function LeyLine({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data }: EdgeProps<LeyLineEdge>) {
   const [path] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition })
   return <>
     <BaseEdge id={id} path={path} className="terra-leyline" />
     <path d={path} className="terra-leyline-signal" aria-hidden="true" />
+    {data?.pulse !== undefined && (
+      <path key={data.pulse} d={path} pathLength={100} className="terra-unlock-signal" aria-hidden="true" />
+    )}
   </>
 }
 
@@ -116,14 +133,48 @@ function applySemanticZoom(layer: HTMLDivElement | null, zoom: number, reset = f
 interface ExplorationAtlasProps {
   root: ExplorationMap
   project: Project
+  feedbackPaused: boolean
   onOpenNode: (node: KnowledgeNode, region: Region) => void
 }
 
-export function ExplorationAtlas({ root, project, onOpenNode }: ExplorationAtlasProps) {
+export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: ExplorationAtlasProps) {
   const [path, setPath] = useState([root])
   const current = path[path.length - 1]
   const cameraByMap = useRef(new Map<string, Viewport>())
   const surface = useRef<HTMLDivElement>(null)
+  const previousProgress = useRef(project.progress)
+  const pendingGains = useRef(new Map<string, ProgressGain>())
+  const feedbackSequence = useRef(0)
+  const [feedback, setFeedback] = useState<MapFeedback | null>(null)
+
+  useEffect(() => {
+    if (previousProgress.current !== project.progress) {
+      for (const [id, progress] of Object.entries(project.progress)) {
+        const previous = previousProgress.current[id]
+        const explored = Boolean(progress?.explored && !previous?.explored)
+        const mastered = Boolean(progress?.mastered && !previous?.mastered)
+        if (!explored && !mastered) continue
+        const pending = pendingGains.current.get(id)
+        pendingGains.current.set(id, {
+          explored: explored || Boolean(pending?.explored),
+          mastered: mastered || Boolean(pending?.mastered),
+        })
+      }
+      previousProgress.current = project.progress
+    }
+    if (feedbackPaused || !pendingGains.current.size) return
+    setFeedback({ id: ++feedbackSequence.current, gains: pendingGains.current })
+    pendingGains.current = new Map()
+  }, [project.progress, feedbackPaused])
+
+  useEffect(() => {
+    if (!feedback) return
+    if (window.matchMedia('(pointer: coarse) and (prefers-reduced-motion: no-preference)').matches) {
+      navigator.vibrate?.(45)
+    }
+    const timer = window.setTimeout(() => setFeedback(null), 3600)
+    return () => window.clearTimeout(timer)
+  }, [feedback])
   useLayoutEffect(() => {
     applySemanticZoom(surface.current, cameraByMap.current.get(current.id)?.zoom ?? 1, true)
   }, [current.id])
@@ -136,14 +187,24 @@ export function ExplorationAtlas({ root, project, onOpenNode }: ExplorationAtlas
   const percent = ids.length ? Math.round(explored / ids.length * 100) : 0
   function leafStatus(id: string): Status {
     const progress = project.progress[id]
-    return progress?.explored ? 'complete' : progress ? 'active' : 'unseen'
+    return progress?.mastered ? 'complete' : progress?.explored ? 'explored' : progress ? 'active' : 'unseen'
   }
 
   function mapStatus(leaves: string[]): Status {
-    if (leaves.length && leaves.every(id => leafStatus(id) === 'complete')) return 'complete'
+    if (leaves.length && leaves.every(id => project.progress[id]?.explored)) return 'complete'
     return leaves.some(id => leafStatus(id) !== 'unseen') ? 'active' : 'unseen'
   }
 
+  const activeFeedback = feedbackPaused ? null : feedback
+  const pulseFor = (leaves: string[]) => leaves.some(id => activeFeedback?.gains.has(id)) ? activeFeedback?.id : undefined
+  const progressGain = ids.filter(id => activeFeedback?.gains.get(id)?.explored).length
+  const startPercent = ids.length ? Math.round((explored - progressGain) / ids.length * 100) : 0
+  const completed = activeFeedback
+    ? Array.from(activeFeedback.gains, ([id, gain]) => ({
+        title: entries.get(id)?.node.title,
+        verb: gain.mastered ? '已掌握' : '已探索',
+      })).filter(item => item.title)
+    : []
   const owners = new Map<string, string>()
   const sites: Site[] = []
 
@@ -156,13 +217,13 @@ export function ExplorationAtlas({ root, project, onOpenNode }: ExplorationAtlas
     for (const leaf of map.node_ids) {
       const entry = entries.get(leaf)
       if (entry) preview.push({
-        id: leaf, title: entry.node.title, status: leafStatus(leaf), terrain: false,
+        id: leaf, title: entry.node.title, status: leafStatus(leaf), terrain: false, pulse: pulseFor([leaf]),
         open: () => onOpenNode(entry.node, entry.region),
       })
     }
     for (const child of map.children) {
       preview.push({
-        id: `map:${child.id}`, title: child.title, status: mapStatus(mappedNodes(child)), terrain: true,
+        id: `map:${child.id}`, title: child.title, status: mapStatus(mappedNodes(child)), terrain: true, pulse: pulseFor(mappedNodes(child)),
         open: () => setPath([...path, map, child]),
       })
     }
@@ -171,7 +232,7 @@ export function ExplorationAtlas({ root, project, onOpenNode }: ExplorationAtlas
       data: {
         title: map.title, detail: map.route, terrain: true, shape: index,
         count: `${leaves.length ? Math.round(visited / leaves.length * 100) : 0}% 探索`,
-        status: mapStatus(leaves), preview: preview.slice(0, preview.length > 6 ? 5 : 6), previewTotal: preview.length,
+        status: mapStatus(leaves), pulse: pulseFor(leaves), preview: preview.slice(0, preview.length > 6 ? 5 : 6), previewTotal: preview.length,
         next: Boolean(nextId && leaves.includes(nextId)),
         open: () => setPath([...path, map]),
       },
@@ -188,7 +249,7 @@ export function ExplorationAtlas({ root, project, onOpenNode }: ExplorationAtlas
       id, type: 'site', position: { x: (index % 3) * 184, y: leafY + Math.floor(index / 3) * 136 + (index % 3) * 20 },
       data: {
         title: entry.node.title, detail: entry.node.summary, terrain: false, shape: 0,
-        status: leafStatus(id),
+        status: leafStatus(id), pulse: pulseFor([id]),
         count: progress?.mastered ? '测验通过' : progress?.explored ? '已探索' : progress ? '探索中' : '待探索',
         next: id === nextId,
         open: () => onOpenNode(entry.node, entry.region),
@@ -196,18 +257,20 @@ export function ExplorationAtlas({ root, project, onOpenNode }: ExplorationAtlas
     })
   })
 
-  const links = new Map<string, Edge>()
+  const links = new Map<string, LeyLineEdge>()
   for (const edge of project.edges) {
     const source = owners.get(edge.source)
     const target = owners.get(edge.target)
     if (!source || !target || source === target) continue
     const id = `${source}->${target}`
-    links.set(id, { id, type: 'leyline', source, target })
+    const pulse = activeFeedback?.gains.has(edge.source) ? activeFeedback.id : links.get(id)?.data?.pulse
+    links.set(id, { id, type: 'leyline', source, target, data: { pulse } })
   }
   const savedCamera = cameraByMap.current.get(current.id)
 
   return (
     <div className="terra-world relative min-h-0 flex-1 overflow-hidden" ref={surface}
+      data-celebrating={activeFeedback ? true : undefined}
       onPointerMove={event => {
         if (event.pointerType !== 'mouse') return
         const bounds = event.currentTarget.getBoundingClientRect()
@@ -249,7 +312,7 @@ export function ExplorationAtlas({ root, project, onOpenNode }: ExplorationAtlas
           position="bottom-right"
           pannable
           zoomable
-          nodeColor={node => node.data.status === 'complete' ? '#48bb78' : node.data.status === 'active' ? '#63b3ed' : '#435678'}
+          nodeColor={node => node.data.status === 'complete' ? '#48bb78' : node.data.status === 'active' ? '#63b3ed' : node.data.status === 'explored' ? '#55c8c6' : '#435678'}
           nodeBorderRadius={15}
           maskColor="rgba(5, 9, 17, .7)"
           style={{ width: 112, height: 72 }}
@@ -268,14 +331,53 @@ export function ExplorationAtlas({ root, project, onOpenNode }: ExplorationAtlas
             ))}
           </nav>
           <div className="flex items-center gap-3">
-            <Progress aria-label="探索度" value={percent} className="h-1.5 bg-slate-700 [&_[data-slot=progress-indicator]]:bg-sky-400" />
-            <Badge variant="outline" className="border-sky-300/25 text-sky-100">探索度 {explored}/{ids.length} · {percent}%</Badge>
+            <ExplorationProgress key={current.id} explored={explored} total={ids.length} percent={percent}
+              startPercent={startPercent} feedbackId={activeFeedback?.id} />
           </div>
           <p className="flex items-start gap-2 text-xs leading-relaxed text-slate-300">
             <Compass className="mt-0.5 size-3.5 shrink-0 text-sky-300" aria-hidden="true" />{current.route}
           </p>
+          <div role="status" aria-atomic="true" className={completed.length ? 'text-sm font-medium text-emerald-200' : 'sr-only'}>
+            {completed.map(item => `${item.title}${item.verb}`).join('、')}
+            {percent > startPercent && ` · 本图探索度 +${percent - startPercent} 个百分点`}
+          </div>
         </div>
       </div>
     </div>
   )
+}
+
+function ExplorationProgress({ explored, total, percent, startPercent, feedbackId }: {
+  explored: number; total: number; percent: number; startPercent: number; feedbackId?: number
+}) {
+  const [animation, setAnimation] = useState<{ id: number; value: number } | null>(null)
+  const shouldAnimate = feedbackId !== undefined && startPercent < percent
+  const displayed = shouldAnimate ? (animation?.id === feedbackId ? animation.value : startPercent) : percent
+
+  useEffect(() => {
+    if (feedbackId === undefined || startPercent >= percent) return
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      setAnimation({ id: feedbackId, value: percent })
+      return
+    }
+    const id = feedbackId
+    const started = performance.now()
+    let frame: number
+    function advance(now: number) {
+      const fraction = Math.min(1, Math.max(0, (now - started) / 670))
+      const eased = 1 - (1 - fraction) ** 3
+      setAnimation({ id, value: Math.round(startPercent + (percent - startPercent) * eased) })
+      if (fraction < 1) frame = requestAnimationFrame(advance)
+    }
+    frame = requestAnimationFrame(advance)
+    return () => cancelAnimationFrame(frame)
+  }, [feedbackId, startPercent, percent])
+
+  return <>
+    <Progress aria-label="探索度" value={displayed} aria-valuenow={percent} aria-valuetext={`${percent}%`}
+      className="h-1.5 bg-slate-700 [&_[data-slot=progress-indicator]]:bg-sky-400 [&_[data-slot=progress-indicator]]:transition-none" />
+    <Badge variant="outline" className="border-sky-300/25 text-sky-100 tabular-nums">
+      探索度 {explored}/{total} · <span aria-hidden="true">{displayed}%</span>
+    </Badge>
+  </>
 }
