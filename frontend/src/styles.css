@@ -269,3 +269,93 @@
   .terra-site[data-slot=button] { transition: none; }
   .terra-site[data-slot=button]:hover { transform: none; }
 }
+
+.terra-world {
+  --terra-reveal: 0;
+  background-position: center,
+    calc(25px + var(--terra-star-x, 0px)) calc(30px + var(--terra-star-y, 0px)),
+    calc(3px + var(--terra-star-x, 0px) * .45) calc(8px + var(--terra-star-y, 0px) * .45);
+}
+
+.terra-terrain-node { position: relative; }
+.terra-terrain-node .terra-land {
+  opacity: calc(1 - var(--terra-reveal) * .58);
+  transform: scale(calc(1 + var(--terra-reveal) * .08));
+  transition: transform .18s ease-out, opacity .18s ease-out;
+}
+.terra-terrain-node .terra-site-content {
+  transform: translateY(calc(var(--terra-reveal) * -54px));
+  transition: transform .18s ease-out;
+}
+.terra-terrain-node .terra-totem {
+  display: none;
+}
+.terra-world:not([data-detail]) .terra-terrain-node .terra-totem {
+  display: block;
+}
+
+.terra-preview {
+  position: absolute;
+  inset: 64px 20px auto;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+  visibility: hidden;
+  opacity: 0;
+  transform: translateY(10px) scale(.94);
+  transform-origin: center top;
+  pointer-events: none;
+  transition: opacity .22s ease-out, transform .22s ease-out, visibility 0s .22s;
+}
+.terra-world[data-detail] .terra-preview {
+  visibility: visible;
+  opacity: var(--terra-reveal);
+  transform: none;
+  transition-delay: 0s;
+}
+.terra-preview-stop[data-slot=button] {
+  min-width: 0;
+  justify-content: flex-start;
+  gap: 5px;
+  height: 27px;
+  padding-inline: 5px;
+  color: #e2ecfa;
+  font-size: 10px;
+  background: #101a2dea;
+  border: 1px solid #4c668994;
+  pointer-events: none;
+}
+.terra-world[data-detail] .terra-preview-stop { pointer-events: auto; }
+.terra-preview-stop[data-slot=button]:hover,
+.terra-preview-stop[data-slot=button]:focus-visible { background: #254361; color: white; }
+.terra-preview-stop .terra-stone {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  background: #8599b4;
+}
+.terra-preview-stop[data-status=active] .terra-stone { background: #63b3ed; }
+.terra-preview-stop[data-status=complete] .terra-stone { background: #48bb78; }
+
+.terra-leyline-signal {
+  fill: none;
+  stroke: #a4daff;
+  stroke-width: 1.8px;
+  stroke-linecap: round;
+  stroke-dasharray: 3 76;
+  opacity: .65;
+  pointer-events: none;
+  animation: terra-signal 3.6s linear infinite;
+}
+@keyframes terra-signal {
+  to { stroke-dashoffset: -79; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .terra-world { --terra-star-x: 0px !important; --terra-star-y: 0px !important; }
+  .terra-world .terra-land,
+  .terra-world .terra-site-content,
+  .terra-world .terra-preview { transition: none; }
+  .terra-leyline-signal { animation: none; }
+}

@@ -3,13 +3,21 @@ import {
   type Edge, type EdgeProps, type Node, type NodeProps, type Viewport,
 } from '@xyflow/react'
 import { ArrowLeft, Compass, GitFork } from 'lucide-react'
-import { useMemo, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import type { ExplorationMap, KnowledgeNode, Project, Region } from '@/lib/api'
 
 type Status = 'unseen' | 'active' | 'complete'
+interface PreviewStop {
+  id: string
+  title: string
+  status: Status
+  terrain: boolean
+  open: () => void
+}
+
 type Site = Node<{
   title: string
   detail: string
@@ -18,6 +26,8 @@ type Site = Node<{
   next: boolean
   terrain: boolean
   shape: number
+  preview?: PreviewStop[]
+  previewTotal?: number
   open: () => void
 }>
 
@@ -32,36 +42,60 @@ function SiteNode({ data }: NodeProps<Site>) {
   const label = `${data.terrain ? '进入子地图' : '学习'}：${data.title}`
   const path = terrainPaths[data.shape % terrainPaths.length]
   return (
-    <Button
-      type="button"
-      variant="ghost"
-      aria-label={label}
-      title={data.detail}
-      onClick={data.open}
-      className={data.terrain ? 'terra-site terra-island nodrag nopan pointer-events-auto' : 'terra-site terra-crystal nodrag nopan pointer-events-auto'}
-      data-status={data.status}
-    >
-      <Handle type="target" position={Position.Top} isConnectable={false} className="opacity-0!" />
-      {data.terrain && (
-        <svg className="terra-land" viewBox="0 0 290 184" aria-hidden="true">
-          <path d={path} className="terra-land-mass" />
-          <path d={path} className="terra-contour" transform="translate(15 10) scale(.9)" />
-          <path d={path} className="terra-contour" transform="translate(31 19) scale(.79)" />
-        </svg>
+    <div className={data.terrain ? 'terra-terrain-node' : undefined}>
+      <Button
+        type="button"
+        variant="ghost"
+        aria-label={label}
+        title={data.detail}
+        onClick={data.open}
+        className={data.terrain ? 'terra-site terra-island nodrag nopan pointer-events-auto' : 'terra-site terra-crystal nodrag nopan pointer-events-auto'}
+        data-status={data.status}
+      >
+        <Handle type="target" position={Position.Top} isConnectable={false} className="opacity-0!" />
+        {data.terrain && (
+          <svg className="terra-land" viewBox="0 0 290 184" aria-hidden="true">
+            <path d={path} className="terra-land-mass" />
+            <path d={path} className="terra-contour" transform="translate(15 10) scale(.9)" />
+            <path d={path} className="terra-contour" transform="translate(31 19) scale(.79)" />
+          </svg>
+        )}
+        <span className="terra-site-content">
+          {data.terrain ? <GitFork className="terra-totem" aria-hidden="true" /> : <span className="terra-stone" aria-hidden="true" />}
+          <span className="terra-site-name">{data.title}</span>
+          <span className="terra-site-status">{data.count}{data.next ? ' · 推荐' : ''}</span>
+        </span>
+        <Handle type="source" position={Position.Bottom} isConnectable={false} className="opacity-0!" />
+      </Button>
+      {data.preview && data.preview.length > 0 && (
+        <div className="terra-preview" aria-label={`${data.title}的知识节点`}>
+          {data.preview.map(stop => (
+            <Button key={stop.id} size="sm" variant="ghost" title={stop.title}
+              className="terra-preview-stop nodrag nopan"
+              data-status={stop.status}
+              aria-label={`${stop.terrain ? '进入子地图' : '学习'}：${stop.title}`}
+              onClick={stop.open}>
+              <span className="terra-stone" aria-hidden="true" />
+              <span className="truncate">{stop.title}</span>
+            </Button>
+          ))}
+          {data.previewTotal !== undefined && data.previewTotal > data.preview.length && (
+            <Button size="sm" variant="ghost" className="terra-preview-stop nodrag nopan" onClick={data.open}>
+              查看其余 {data.previewTotal - data.preview.length} 项
+            </Button>
+          )}
+        </div>
       )}
-      <span className="terra-site-content">
-        {data.terrain ? <GitFork className="terra-totem" aria-hidden="true" /> : <span className="terra-stone" aria-hidden="true" />}
-        <span className="terra-site-name">{data.title}</span>
-        <span className="terra-site-status">{data.count}{data.next ? ' · 推荐' : ''}</span>
-      </span>
-      <Handle type="source" position={Position.Bottom} isConnectable={false} className="opacity-0!" />
-    </Button>
+    </div>
   )
 }
 
 function LeyLine({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition }: EdgeProps) {
   const [path] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition })
-  return <BaseEdge id={id} path={path} className="terra-leyline" />
+  return <>
+    <BaseEdge id={id} path={path} className="terra-leyline" />
+    <path d={path} className="terra-leyline-signal" aria-hidden="true" />
+  </>
 }
 
 const nodeTypes = { site: SiteNode }
@@ -69,6 +103,14 @@ const edgeTypes = { leyline: LeyLine }
 
 function mappedNodes(map: ExplorationMap): string[] {
   return [...map.node_ids, ...map.children.flatMap(mappedNodes)]
+}
+
+function applySemanticZoom(layer: HTMLDivElement | null, zoom: number, reset = false) {
+  if (!layer) return
+  const progress = Math.max(0, Math.min(1, (zoom - 1.12) / 0.48))
+  layer.style.setProperty('--terra-reveal', String(progress * progress * (3 - 2 * progress)))
+  if (zoom >= 1.38) layer.dataset.detail = 'true'
+  else if (reset || zoom <= 1.29) delete layer.dataset.detail
 }
 
 interface ExplorationAtlasProps {
@@ -82,6 +124,9 @@ export function ExplorationAtlas({ root, project, onOpenNode }: ExplorationAtlas
   const current = path[path.length - 1]
   const cameraByMap = useRef(new Map<string, Viewport>())
   const surface = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    applySemanticZoom(surface.current, cameraByMap.current.get(current.id)?.zoom ?? 1, true)
+  }, [current.id])
   const entries = useMemo(() => new Map(project.regions.flatMap(region =>
     region.nodes.map(node => [node.id, { node, region }] as const)
   )), [project.regions])
@@ -89,6 +134,16 @@ export function ExplorationAtlas({ root, project, onOpenNode }: ExplorationAtlas
   const explored = ids.filter(id => project.progress[id]?.explored).length
   const nextId = ids.find(id => !project.progress[id]?.explored)
   const percent = ids.length ? Math.round(explored / ids.length * 100) : 0
+  function leafStatus(id: string): Status {
+    const progress = project.progress[id]
+    return progress?.explored ? 'complete' : progress ? 'active' : 'unseen'
+  }
+
+  function mapStatus(leaves: string[]): Status {
+    if (leaves.length && leaves.every(id => leafStatus(id) === 'complete')) return 'complete'
+    return leaves.some(id => leafStatus(id) !== 'unseen') ? 'active' : 'unseen'
+  }
+
   const owners = new Map<string, string>()
   const sites: Site[] = []
 
@@ -97,13 +152,26 @@ export function ExplorationAtlas({ root, project, onOpenNode }: ExplorationAtlas
     const leaves = mappedNodes(map)
     for (const leaf of leaves) owners.set(leaf, id)
     const visited = leaves.filter(leaf => project.progress[leaf]?.explored).length
-    const started = leaves.some(leaf => Boolean(project.progress[leaf]))
+    const preview: PreviewStop[] = []
+    for (const leaf of map.node_ids) {
+      const entry = entries.get(leaf)
+      if (entry) preview.push({
+        id: leaf, title: entry.node.title, status: leafStatus(leaf), terrain: false,
+        open: () => onOpenNode(entry.node, entry.region),
+      })
+    }
+    for (const child of map.children) {
+      preview.push({
+        id: `map:${child.id}`, title: child.title, status: mapStatus(mappedNodes(child)), terrain: true,
+        open: () => setPath([...path, map, child]),
+      })
+    }
     sites.push({
       id, type: 'site', position: { x: (index % 2) * 340 + (index % 4 === 2 ? 28 : 0), y: Math.floor(index / 2) * 218 + (index % 2) * 32 },
       data: {
         title: map.title, detail: map.route, terrain: true, shape: index,
         count: `${leaves.length ? Math.round(visited / leaves.length * 100) : 0}% 探索`,
-        status: leaves.length && visited === leaves.length ? 'complete' : started ? 'active' : 'unseen',
+        status: mapStatus(leaves), preview: preview.slice(0, preview.length > 6 ? 5 : 6), previewTotal: preview.length,
         next: Boolean(nextId && leaves.includes(nextId)),
         open: () => setPath([...path, map]),
       },
@@ -120,7 +188,7 @@ export function ExplorationAtlas({ root, project, onOpenNode }: ExplorationAtlas
       id, type: 'site', position: { x: (index % 3) * 184, y: leafY + Math.floor(index / 3) * 136 + (index % 3) * 20 },
       data: {
         title: entry.node.title, detail: entry.node.summary, terrain: false, shape: 0,
-        status: progress?.explored ? 'complete' : progress ? 'active' : 'unseen',
+        status: leafStatus(id),
         count: progress?.mastered ? '测验通过' : progress?.explored ? '已探索' : progress ? '探索中' : '待探索',
         next: id === nextId,
         open: () => onOpenNode(entry.node, entry.region),
@@ -139,7 +207,17 @@ export function ExplorationAtlas({ root, project, onOpenNode }: ExplorationAtlas
   const savedCamera = cameraByMap.current.get(current.id)
 
   return (
-    <div className="terra-world relative min-h-0 flex-1 overflow-hidden" ref={surface}>
+    <div className="terra-world relative min-h-0 flex-1 overflow-hidden" ref={surface}
+      onPointerMove={event => {
+        if (event.pointerType !== 'mouse') return
+        const bounds = event.currentTarget.getBoundingClientRect()
+        event.currentTarget.style.setProperty('--terra-star-x', `${(event.clientX - bounds.left) / bounds.width * 10 - 5}px`)
+        event.currentTarget.style.setProperty('--terra-star-y', `${(event.clientY - bounds.top) / bounds.height * 10 - 5}px`)
+      }}
+      onPointerLeave={event => {
+        event.currentTarget.style.removeProperty('--terra-star-x')
+        event.currentTarget.style.removeProperty('--terra-star-y')
+      }}>
       <ReactFlow
         key={current.id}
         className="dark"
@@ -161,7 +239,7 @@ export function ExplorationAtlas({ root, project, onOpenNode }: ExplorationAtlas
         elementsSelectable={false}
         onMove={(_, viewport) => {
           cameraByMap.current.set(current.id, viewport)
-          surface.current?.style.setProperty('--terra-detail', String(Math.max(0.55, Math.min(1, viewport.zoom + 0.25))))
+          applySemanticZoom(surface.current, viewport.zoom)
         }}
       >
         <Controls position="bottom-left" showInteractive={false} className="terra-controls" />
