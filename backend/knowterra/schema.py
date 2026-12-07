@@ -84,6 +84,79 @@ class SourceRef(BaseModel):
     page: PageNumber
 
 
+class ImageNote(BaseModel):
+    label: ShortText
+    detail: BodyText
+    x: Annotated[float, Field(ge=0, le=100)]
+    y: Annotated[float, Field(ge=0, le=100)]
+
+
+class LessonImage(BaseModel):
+    source: SourceRef
+    caption: BodyText
+    notes: list[ImageNote] = Field(default_factory=list)
+
+
+class CodeNote(BaseModel):
+    line: Annotated[int, Field(ge=1)]
+    detail: BodyText
+
+
+class LessonCode(BaseModel):
+    source: SourceRef
+    text: BodyText
+    notes: list[CodeNote] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def valid_lines(self):
+        if any(note.line > len(self.text.splitlines()) for note in self.notes):
+            raise ValueError("Code notes must reference an existing line")
+        return self
+
+
+class BinarySearchTrace(BaseModel):
+    values: Annotated[list[int], Field(min_length=1, max_length=50)]
+    target: int
+
+    @model_validator(mode="after")
+    def sorted_values(self):
+        if self.values != sorted(self.values):
+            raise ValueError("Binary search trace requires a sorted array")
+        return self
+
+
+class LessonPage(BaseModel):
+    id: Identifier
+    title: ShortText
+    introduction: BodyText
+    images: list[LessonImage] = Field(default_factory=list)
+    code: LessonCode | None = None
+    blocks: list[Block] = Field(default_factory=list)
+    trace: BinarySearchTrace | None = None
+
+
+class LessonQuestion(Quiz):
+    review_page: Identifier
+
+
+class Lesson(BaseModel):
+    pages: Annotated[list[LessonPage], Field(min_length=1)]
+    practice: list[Annotated[list[LessonQuestion], Field(min_length=1)]] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def valid_review_pages(self):
+        page_ids = {page.id for page in self.pages}
+        if len(page_ids) != len(self.pages):
+            raise ValueError("Lesson page IDs must be unique")
+        if any(question.review_page not in page_ids for group in self.practice for question in group):
+            raise ValueError("Practice questions must reference an existing lesson page")
+        return self
+
+
+class LessonAnswers(BaseModel):
+    options: Annotated[list[Annotated[int, Field(ge=0, le=4)]], Field(min_length=1, max_length=20)]
+
+
 class Node(BaseModel):
     id: Identifier
     title: ShortText
@@ -92,11 +165,20 @@ class Node(BaseModel):
     source_refs: Annotated[list[SourceRef], Field(max_length=12)] = Field(default_factory=list)
     blocks: Annotated[list[Block], Field(min_length=1, max_length=6)]
     quiz: Quiz | None = None
+    lesson: Lesson | None = None
 
     @model_validator(mode="after")
     def valid_sources(self):
         if not self.source_pages and not self.source_refs:
             raise ValueError("Node must cite at least one source page")
+        if self.lesson:
+            allowed = {(ref.material_id, ref.page) for ref in self.source_refs}
+            for page in self.lesson.pages:
+                refs = [image.source for image in page.images]
+                if page.code:
+                    refs.append(page.code.source)
+                if any((ref.material_id, ref.page) not in allowed for ref in refs):
+                    raise ValueError("Lesson media must cite a source attached to the node")
         return self
 
 

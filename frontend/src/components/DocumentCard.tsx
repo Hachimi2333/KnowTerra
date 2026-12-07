@@ -31,7 +31,7 @@ interface DocumentCardProps {
   onProgress: (projectId: string, nodeId: string, progress: NodeProgress) => void
 }
 
-function DocumentSection({ block }: { block: Block }) {
+export function DocumentSection({ block }: { block: Block }) {
   return (
     <section className="space-y-3">
       <h2 className="text-lg font-semibold tracking-tight text-foreground">{block.title}</h2>

@@ -65,6 +65,14 @@ class Store:
                     selected_option INTEGER,
                     PRIMARY KEY (project_id, node_id)
                 );
+                CREATE TABLE IF NOT EXISTS lesson_attempts (
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    node_id TEXT NOT NULL,
+                    set_index INTEGER NOT NULL,
+                    result TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS lesson_attempts_by_set
+                    ON lesson_attempts(project_id, node_id, set_index);
                 CREATE TABLE IF NOT EXISTS chat_sessions (
                     id TEXT PRIMARY KEY,
                     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -299,19 +307,38 @@ class Store:
             return {row["node_id"]: self.progress_record(row) for row in rows}
 
     def update_progress(self, project_id: str, node_id: str, action: str, correct: bool = False, option: int | None = None):
-        explored = action == "mark" or correct
         with self.connection() as db:
-            db.execute("""
-                INSERT INTO progress VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(project_id, node_id) DO UPDATE SET
-                    explored = MAX(progress.explored, excluded.explored),
-                    mastered = MAX(progress.mastered, excluded.mastered),
-                    attempts = progress.attempts + excluded.attempts,
-                    selected_option = CASE WHEN progress.mastered AND NOT excluded.mastered
-                        THEN progress.selected_option ELSE COALESCE(excluded.selected_option, progress.selected_option) END
-                """, (project_id, node_id, explored, correct, action == "answer", option))
-            row = db.execute("SELECT * FROM progress WHERE project_id = ? AND node_id = ?", (project_id, node_id)).fetchone()
-            return self.progress_record(row)
+            return self._write_progress(db, project_id, node_id, action, correct, option)
+
+    def _write_progress(self, db, project_id, node_id, action, correct=False, option=None):
+        explored = action == "mark" or correct
+        db.execute("""
+            INSERT INTO progress VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(project_id, node_id) DO UPDATE SET
+                explored = MAX(progress.explored, excluded.explored),
+                mastered = MAX(progress.mastered, excluded.mastered),
+                attempts = progress.attempts + excluded.attempts,
+                selected_option = CASE WHEN progress.mastered AND NOT excluded.mastered
+                    THEN progress.selected_option ELSE COALESCE(excluded.selected_option, progress.selected_option) END
+            """, (project_id, node_id, explored, correct, action == "answer", option))
+        row = db.execute("SELECT * FROM progress WHERE project_id = ? AND node_id = ?", (project_id, node_id)).fetchone()
+        return self.progress_record(row)
+
+    def lesson_attempt(self, project_id, node_id, set_index):
+        with self.connection() as db:
+            row = db.execute(
+                "SELECT result FROM lesson_attempts WHERE project_id = ? AND node_id = ? AND set_index = ? ORDER BY rowid DESC LIMIT 1",
+                (project_id, node_id, set_index),
+            ).fetchone()
+            return json.loads(row["result"]) if row else None
+
+    def save_lesson_attempt(self, project_id, node_id, set_index, result):
+        with self.connection() as db:
+            db.execute(
+                "INSERT INTO lesson_attempts (project_id, node_id, set_index, result) VALUES (?, ?, ?, ?)",
+                (project_id, node_id, set_index, json.dumps(result, ensure_ascii=False)),
+            )
+            return self._write_progress(db, project_id, node_id, "answer", all(item["correct"] for item in result))
 
     def list_sessions(self, project_id: str):
         with self.connection() as db:

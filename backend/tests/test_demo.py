@@ -210,6 +210,31 @@ class DemoTests(unittest.TestCase):
         with TestClient(create_app(Settings(database=self.database))) as client:
             self.assertTrue(client.get(base).json()["progress"]["child-sibling"]["explored"])
 
+    def test_lesson_practice_returns_feedback_and_preserves_sets(self):
+        base = "/api/projects/tree-representation"
+        practice = f"{base}/nodes/binary-search/practice"
+        with TestClient(create_app(Settings(database=self.database))) as client:
+            project = client.get(base).json()
+            node = next(node for region in project["regions"] for node in region["nodes"]
+                        if node["id"] == "binary-search")
+            self.assertEqual(len(node["lesson"]["pages"]), 4)
+            self.assertNotIn("practice", node["lesson"])
+            first = client.get(f"{practice}/0").json()
+            self.assertEqual(len(first["questions"]), 3)
+            self.assertNotIn("answer_index", first["questions"][0])
+            self.assertEqual(client.post(f"{practice}/0", json={"options": [0]}).status_code, 422)
+            result = client.post(f"{practice}/0", json={"options": [0, 2, 0]}).json()
+            self.assertEqual(result["result"][0]["review_page"], "condition")
+            self.assertFalse(result["progress"]["explored"])
+            next_set = client.get(f"{practice}/1").json()
+            self.assertNotEqual(first["questions"], next_set["questions"])
+            self.assertTrue(client.post(f"{practice}/1", json={"options": [1, 2, 0]}).json()["progress"]["mastered"])
+            self.assertEqual(client.get(f"{practice}/2").status_code, 404)
+
+        with TestClient(create_app(Settings(database=self.database))) as client:
+            self.assertEqual(client.get(f"{practice}/0").json()["result"][0]["selected_option"], 0)
+            self.assertTrue(client.get(f"{practice}/1").json()["result"][0]["correct"])
+
     def test_offline_example_errors_and_legacy_migration(self):
         with TestClient(create_app(Settings(database=self.database))) as client:
             status = client.get("/api/status").json()

@@ -4,7 +4,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
@@ -14,6 +14,7 @@ from .model import ROOT, ModelError, Settings, generate_project, tutor_answer
 from .schema import (
     ChatTurn,
     CreateSessionRequest,
+    LessonAnswers,
     ProgressRequest,
     ProjectDefinition,
     RenameSessionRequest,
@@ -64,6 +65,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         {"material_id": primary_material_id, "page": page}
                         for page in node.get("source_pages", [])
                     ]
+                if node["lesson"]:
+                    node["lesson"]["practice_count"] = len(node["lesson"].pop("practice"))
                 if node["quiz"]:
                     node["quiz"].pop("answer_index")
                     node["quiz"].pop("explanation")
@@ -218,6 +221,50 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "format": row["format"],
                 }
         raise HTTPException(404, "这个来源没有可阅读的文字。")
+
+    @app.get("/api/projects/{project_id}/materials/{material_id}/pages/{number}/image")
+    def material_page_image(project_id: str, material_id: str, number: int):
+        get_project_row(project_id)
+        row = store.get_material(project_id, material_id)
+        if not row or number not in {page.number for page in store.pages(row)}:
+            raise HTTPException(404, "找不到这个课件页。")
+        assets = (settings.database.parent / "course-assets").resolve()
+        path = (assets / project_id / material_id / f"{number}.png").resolve()
+        if not path.is_relative_to(assets) or not path.is_file():
+            raise HTTPException(404, "这个课件页的原图未导入。")
+        return FileResponse(path, media_type="image/png")
+
+    def lesson_questions(project_id, node_id, set_index):
+        node, _ = get_node(definition_of(get_project_row(project_id)), node_id)
+        if node.lesson is None or not 0 <= set_index < len(node.lesson.practice):
+            raise HTTPException(404, "找不到这组练习。")
+        return node.lesson.practice[set_index]
+
+    @app.get("/api/projects/{project_id}/nodes/{node_id}/practice/{set_index}")
+    def get_practice(project_id: str, node_id: str, set_index: int):
+        questions = lesson_questions(project_id, node_id, set_index)
+        return {
+            "questions": [question.model_dump(exclude={"answer_index", "explanation"}) for question in questions],
+            "result": store.lesson_attempt(project_id, node_id, set_index),
+        }
+
+    @app.post("/api/projects/{project_id}/nodes/{node_id}/practice/{set_index}")
+    def submit_practice(project_id: str, node_id: str, set_index: int, request: LessonAnswers):
+        questions = lesson_questions(project_id, node_id, set_index)
+        if len(request.options) != len(questions) or any(
+            option >= len(question.options) for question, option in zip(questions, request.options)
+        ):
+            raise HTTPException(422, "请完成这组练习的所有题目。")
+        result = [
+            {
+                "selected_option": option, "correct": option == question.answer_index,
+                "answer_index": question.answer_index, "explanation": question.explanation,
+                "review_page": question.review_page,
+            }
+            for question, option in zip(questions, request.options)
+        ]
+        progress = store.save_lesson_attempt(project_id, node_id, set_index, result)
+        return {"result": result, "progress": progress}
 
     @app.post("/api/projects/{project_id}/nodes/{node_id}/progress")
     def progress(project_id: str, node_id: str, request: ProgressRequest):

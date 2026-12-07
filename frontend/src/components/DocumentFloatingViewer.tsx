@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import type { KnowledgeNode, NodeProgress, Project, Region } from '@/lib/api'
+import { LessonReader } from './LessonReader'
 import { DocumentCard } from './DocumentCard'
 
 interface DocumentFloatingViewerProps {
@@ -46,7 +47,8 @@ export function DocumentFloatingViewer({
       onClick={onClose}
     >
       <Card
-        className="flex max-h-full w-full max-w-3xl flex-col gap-0 overflow-hidden py-0 shadow-xl"
+        className="flex max-h-full w-full flex-col gap-0 overflow-hidden py-0 shadow-xl"
+        style={{ maxWidth: node.lesson ? "76rem" : "48rem" }}
         onClick={event => event.stopPropagation()}
       >
         <div className="flex shrink-0 items-center justify-between gap-2 border-b bg-muted/30 px-4 py-2.5">
@@ -80,6 +82,9 @@ export function DocumentFloatingViewer({
 
         <ScrollArea className="min-h-0 flex-1">
           <div className="p-4 sm:p-5">
+            {node.lesson ? (
+              <LessonReader key={node.id} project={project} node={node} lesson={node.lesson} onProgress={onProgress} />
+            ) : (
             <DocumentCard
               project={project}
               region={region}
@@ -89,6 +94,7 @@ export function DocumentFloatingViewer({
               onSource={onSource}
               onProgress={onProgress}
             />
+            )}
           </div>
         </ScrollArea>
       </Card>

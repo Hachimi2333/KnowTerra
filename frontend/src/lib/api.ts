@@ -48,6 +48,41 @@ export interface SourceRef {
   page: number
 }
 
+export interface LessonImage {
+  source: SourceRef
+  caption: string
+  notes: Array<{ label: string; detail: string; x: number; y: number }>
+}
+
+export interface LessonCode {
+  source: SourceRef
+  text: string
+  notes: Array<{ line: number; detail: string }>
+}
+
+export interface LessonPage {
+  id: string
+  title: string
+  introduction: string
+  images: LessonImage[]
+  code: LessonCode | null
+  blocks: Block[]
+  trace: { values: number[]; target: number } | null
+}
+
+export interface PracticeFeedback {
+  selected_option: number
+  answer_index: number
+  correct: boolean
+  explanation: string
+  review_page: string
+}
+
+interface PracticeSet {
+  questions: Array<{ question: string; options: string[]; review_page: string }>
+  result: PracticeFeedback[] | null
+}
+
 export interface KnowledgeNode {
   id: string
   title: string
@@ -56,6 +91,7 @@ export interface KnowledgeNode {
   source_refs: SourceRef[]
   blocks: Block[]
   quiz: { question: string; options: string[] } | null
+  lesson?: { pages: LessonPage[]; practice_count: number } | null
 }
 
 export interface Region {
@@ -175,6 +211,12 @@ function post<T>(path: string, data?: object) {
 }
 
 export const api = {
+  practice: (projectId: string, nodeId: string, set: number) =>
+    request<PracticeSet>(`/projects/${projectId}/nodes/${nodeId}/practice/${set}`),
+  submitPractice: (projectId: string, nodeId: string, set: number, options: number[]) =>
+    post<{ result: PracticeFeedback[]; progress: NodeProgress }>(
+      `/projects/${projectId}/nodes/${nodeId}/practice/${set}`, { options },
+    ),
   status: () => request<ServiceStatus>('/status'),
   projects: () => request<ProjectSummary[]>('/projects'),
   project: (id: string) => request<Project>(`/projects/${id}`),
