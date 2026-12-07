@@ -8,8 +8,10 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
+from .course_images import prepare_course_images, remove_course_images
 from .documents import MAX_UPLOAD_BYTES, DocumentError, extract_document
 from .example import EXAMPLE_ID
+from .lesson_generation import generate_lesson
 from .model import ROOT, ModelError, Settings, generate_project, tutor_answer
 from .schema import (
     ChatTurn,
@@ -123,6 +125,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if row["format"] == "example":
             raise HTTPException(422, "演示工程不支持删除。")
         store.delete_project(project_id)
+        remove_course_images(settings.database, project_id)
         return {"deleted": True}
 
     @app.post("/api/projects", status_code=201)
@@ -143,6 +146,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except ModelError as error:
             raise HTTPException(error.status, str(error)) from error
         project_id = await run_in_threadpool(store.create_project, definition, material_records)
+        if settings.vision:
+            await run_in_threadpool(
+                prepare_course_images, settings.database, project_id, definition, material_records, raw_files
+            )
         return await run_in_threadpool(lambda: project_payload(get_project_row(project_id)))
 
     @app.post("/api/projects/stream")
@@ -176,6 +183,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
                 yield event({"stage": "saving", "percent": 90})
                 project_id = await run_in_threadpool(store.create_project, definition, material_records)
+                if settings.vision:
+                    await run_in_threadpool(
+                        prepare_course_images, settings.database, project_id, definition, material_records, raw_files
+                    )
                 created = await run_in_threadpool(lambda: project_payload(get_project_row(project_id)))
                 yield event({"stage": "done", "percent": 100, "project": created})
             except (DocumentError, ModelError) as error:
@@ -234,6 +245,51 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(404, "这个课件页的原图未导入。")
         return FileResponse(path, media_type="image/png")
 
+    @app.post("/api/projects/{project_id}/nodes/{node_id}/lesson")
+    def build_lesson(project_id: str, node_id: str):
+        row = get_project_row(project_id)
+        definition = definition_of(row)
+        node, _ = get_node(definition, node_id)
+        if node.lesson:
+            return project_payload(row)
+        materials = store.list_material_records(project_id)
+        if not node.source_refs and materials:
+            node.source_refs = [SourceRef(material_id=materials[0].id, page=page) for page in node.source_pages]
+        linked = {edge.target for edge in definition.edges if edge.source == node_id}
+        linked.update(edge.source for edge in definition.edges if edge.target == node_id)
+        neighbors = {item.id: item.title for region in definition.regions for item in region.nodes if item.id in linked}
+        try:
+            lesson = generate_lesson(settings, project_id, node, materials, neighbors)
+        except ModelError as error:
+            raise HTTPException(error.status, str(error)) from error
+        for _ in range(3):
+            latest = get_project_row(project_id)
+            updated = definition_of(latest)
+            target, _ = get_node(updated, node_id)
+            if target.lesson:
+                return project_payload(latest)
+            target.source_refs = node.source_refs
+            target.lesson = lesson
+            try:
+                updated = ProjectDefinition.model_validate(updated.model_dump())
+            except ValueError as error:
+                raise HTTPException(502, "微课未通过工程校验，请重试。") from error
+            if store.update_definition(project_id, latest["definition"], updated):
+                return project_payload(get_project_row(project_id))
+        raise HTTPException(409, "工程正在被修改，请重试。")
+
+    @app.get("/api/projects/{project_id}/nodes/{node_id}/lesson-review")
+    def lesson_review(project_id: str, node_id: str):
+        node, _ = get_node(definition_of(get_project_row(project_id)), node_id)
+        latest = store.latest_lesson_attempt(project_id, node_id) if node.lesson else None
+        wrong = next((item for item in latest or [] if not item["correct"]), None)
+        if wrong:
+            return {"state": "review", "page": wrong["review_page"],
+                    "hint": wrong.get("hint") or wrong["explanation"]}
+        progress = store.progress(project_id).get(node_id)
+        state = "passed" if latest or (progress and progress["explored"]) else "learning" if progress else "unseen"
+        return {"state": state, "page": None, "hint": None}
+
     def lesson_questions(project_id, node_id, set_index):
         node, _ = get_node(definition_of(get_project_row(project_id)), node_id)
         if node.lesson is None or not 0 <= set_index < len(node.lesson.practice):
@@ -244,7 +300,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def get_practice(project_id: str, node_id: str, set_index: int):
         questions = lesson_questions(project_id, node_id, set_index)
         return {
-            "questions": [question.model_dump(exclude={"answer_index", "explanation"}) for question in questions],
+            "questions": [question.model_dump(exclude={"answer_index", "explanation", "feedback"}) for question in questions],
             "result": store.lesson_attempt(project_id, node_id, set_index),
         }
 
@@ -260,6 +316,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "selected_option": option, "correct": option == question.answer_index,
                 "answer_index": question.answer_index, "explanation": question.explanation,
                 "review_page": question.review_page,
+                "hint": question.feedback[option] if question.feedback else None,
             }
             for question, option in zip(questions, request.options)
         ]
@@ -269,7 +326,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/projects/{project_id}/nodes/{node_id}/progress")
     def progress(project_id: str, node_id: str, request: ProgressRequest):
         node, _ = get_node(definition_of(get_project_row(project_id)), node_id)
-        if request.action == "mark" and node.quiz:
+        has_practice = bool(node.lesson.practice) if node.lesson else node.quiz is not None
+        if request.action == "mark" and has_practice:
             raise HTTPException(422, "完成这个卡片的测验后即可点亮。")
         if request.action != "answer":
             return {"progress": store.update_progress(project_id, node_id, request.action)}

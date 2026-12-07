@@ -45,8 +45,9 @@ def code(page, text, *notes):
     ])
 
 
-def question(page, prompt, options, answer, explanation):
-    return dict(review_page=page, question=prompt, options=options, answer_index=answer, explanation=explanation)
+def question(page, prompt, options, answer, explanation, feedback=()):
+    return dict(review_page=page, question=prompt, options=options, answer_index=answer,
+                explanation=explanation, feedback=list(feedback))
 
 
 def binary_lesson():
@@ -106,31 +107,44 @@ def binary_lesson():
 
 
 def sibling_lesson(diagram):
-    return dict(pages=[
-        dict(id="original", title="先从原图写出孩子列表",
-             introduction="阅读第 15 页时只沿直接连线往下数一层。从 D 出发向下只有 H、I、J 三条线。M 虽然也在 D 的分支里，但要经过 H 才能到达。这个区别会决定编码时哪条边是孩子指针，哪条边是兄弟指针。",
-             images=[image(15, "原课件第 15 页：同一棵树的两种画法。",
-                           ("D 的直接孩子", 33, 31, "D 下一层直接相连的是 H、I、J。"),
-                           ("M 再往下一层", 31, 49, "M 的直接父结点是 H，不能加到 D 的直接孩子列表。"))]),
-        dict(id="pointers", title="逐条读原图中两个指针",
-             introduction="从 D 找到第一个孩子 H，只走一次 FirstChild。随后沿 NextSibling 按顺序走过 I、J，遇到 N 停止。注意 H 自己还有一个 FirstChild 指向 M。枚举 D 的直接孩子时，要一直走兄弟链，不能在 H 处跳到 M。",
-             images=[image(16, "原课件第 16 页：FirstChild 与 NextSibling 的字段和箭头。",
-                           ("D 指向 H", 76, 58, "斜向下的边是 D.FirstChild。它表示孩子链从 H 开始。"),
-                           ("H 指向 I", 84, 67, "横向箭头是 H.NextSibling。I 与 H 的原树父结点都是 D。"),
-                           ("H 指向 M", 76, 74, "H 的向下箭头属于另一组孩子链，M 是 D 的孙辈。"))],
-             blocks=[diagram]),
-        dict(id="decode", title="从 Left 和 Right 还原一般树",
-             introduction="第 17 页旋转了同一组关系。Left 仍表示第一个孩子，Right 仍表示下一个兄弟。B.Left=E，说明 E 是 B 的第一个孩子。B.Right=C，说明 C 与 B 同属 A。要还原 A 的直接孩子，先找 A.Left=B，再反复读 Right 得到 C、D。",
-             images=[image(17, "原课件第 17 页：一般树的二叉链式表示。",
-                           ("Left 指针", 48, 70, "在原树里表示第一个孩子。"),
-                           ("Right 指针", 68, 77, "在原树里表示下一个兄弟，不能理解成一般树中的右孩子。"))]),
+    return dict(goal="能用两个指针还原任意结点的直接孩子，并区分孩子和兄弟。", pages=[
+        dict(id="why", stage="why", title="孩子有多少个，记录就要做多大吗？", sources=[source(15)],
+             introduction="看课件左边的树：C 只有一个孩子，D 有三个。假如每个结点只能留两个地址，D 怎样记下三个人？先试着想：能不能只保存队伍的第一个人，再让每个人告诉你下一位是谁？",
+             images=[image(15, "原课件第 15 页：先比较 C、D 各有几个直接孩子。")]),
+        dict(id="original", stage="what", title="把一组孩子串成一列", sources=[source(15), source(16)],
+             introduction="想成点名：父结点只知道排在最前面的孩子，每个孩子只知道紧跟自己的人。课件把这两个地址叫 FirstChild 和 NextSibling。第一个地址进入下一层，第二个地址让你在同一组兄弟间继续往后找。",
+             images=[image(16, "原课件第 16 页：记录的两个字段。",
+                           ("第一个孩子", 18, 29, "父结点指向这一组孩子的第一个成员。"),
+                           ("下一个兄弟", 34, 29, "同组的每个成员指向下一个兄弟，最后一个指向 N。"))]),
+        dict(id="pointers", stage="how", title="沿原图找出 D 的全部孩子", sources=[source(16)],
+             introduction="看右边的记录图，先圈出 D。你的目标是做一张点名表，表里只写 D 的直接孩子。用分步条逐条核对指针。",
+             blocks=[dict(type="steps", title="一步一步沿着指针走", steps=[
+                 dict(title="先从 D 换到下一层", text="D.FirstChild 指向 H，所以先记 H。这里走的是下一层，只走一次。"),
+                 dict(title="接着留在同一层", text="H.NextSibling 指向 I，I.NextSibling 指向 J。按原顺序记下 I 和 J。"),
+                 dict(title="看到空指针就收尾", text="J.NextSibling 为 N。H 的另一个指针指向 M，那会再向下一层，M 归 H。"),
+             ])],
+             images=[image(16, "原课件第 16 页：D 的直接孩子和 H 的子树。",
+                           ("D 的孩子链从 H 开始", 78, 57, "D.FirstChild 把我们带到 H。"),
+                           ("横向点名 I 和 J", 84, 68, "沿 NextSibling 读出 H、I、J。"),
+                           ("M 在下一代", 76, 76, "向下走 H.FirstChild 才能到达 M。"))]),
+        dict(id="lab", stage="interact", title="现在换你还原 B 的孩子", sources=[source(15), source(16)],
+             introduction="把同一条规则迁移到 B。先在实验里按顺序选出 B 的直接孩子，再切换视图，核对这组名字分别是从哪条指针得到的。",
+             blocks=[{**diagram, "challenge_node": "B"}]),
+        dict(id="decode", stage="warning", title="二叉图上的 Right，为什么会走到兄弟？", sources=[source(16), source(17)],
+             introduction="旋转后，Left 读作第一个孩子，Right 读作下一个兄弟。B.Left=E，B.Right=C。回到原树，E 属于 B 的下一代，C 和 B 都归 A。如果在原树里把 C 放到 B 下面，就把两种关系读混了。",
+             next_node_id="binary-encoding",
+             images=[image(17, "原课件第 17 页：同一组指针画成二叉形状。",
+                           ("Left", 48, 70, "Left 是原树里的第一个孩子。"),
+                           ("Right", 68, 77, "Right 是原树里的下一个兄弟。"))]),
     ], practice=[
         [
             question("original", "在第 15 页的原树里，D 的直接孩子有哪些？",
-                     ["H、I、J", "H、I、J、M", "只有 H"], 0, "M 要经过 H 到达，所以 D 的直接孩子只有 H、I、J。"),
+                     ["H、I、J", "H、I、J、M", "只有 H"], 0, "M 要经过 H 到达，所以 D 的直接孩子只有 H、I、J。",
+                     feedback=(None, "你把孙辈 M 算进了直接孩子。回到指针图，区分 H 的横箭头和向下箭头。", "你找到了第一个孩子。接下来沿 H 的 NextSibling 读完这一列。")),
             question("pointers", "从 D.FirstChild 到 H 后，怎样接着找 D 的其他孩子？",
                      ["走 H.FirstChild", "沿 NextSibling 到 I，再到 J", "退回 D，再从 D.NextSibling 开始"], 1,
-                     "同一父结点的孩子串在兄弟链上。H.FirstChild 会进入下一代。"),
+                     "同一父结点的孩子串在兄弟链上。H.FirstChild 会进入下一代。",
+                     feedback=("你又走了一次孩子指针。这会数到 H 的孩子，不能继续点名 D 的其他孩子。", None, "D.NextSibling 会找到 D 自己的兄弟。现在已经到了 H，从 H 的 NextSibling 继续点名。")),
             question("decode", "B.Right=C 在原树里表示什么？",
                      ["C 是 B 的第一个孩子", "C 是 B 的父结点", "C 是 B 的下一个兄弟"], 2,
                      "Right 对应 NextSibling。B 与 C 同属 A。"),

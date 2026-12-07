@@ -44,6 +44,7 @@ class TreeRepresentationBlock(BaseModel):
     title: ShortText
     root: ShortText
     children: dict[ShortText, list[ShortText]] = Field(min_length=1, max_length=60)
+    challenge_node: ShortText | None = None
 
     @model_validator(mode="after")
     def valid_tree(self):
@@ -55,6 +56,8 @@ class TreeRepresentationBlock(BaseModel):
                 raise ValueError("Tree nodes must exist and have a unique parent")
             seen.add(label)
             pending.extend(self.children[label])
+        if self.challenge_node and self.challenge_node not in seen:
+            raise ValueError("The challenge node must exist in the tree")
         if seen != self.children.keys():
             raise ValueError("Every tree node must be reachable from the root")
         return self
@@ -129,6 +132,9 @@ class LessonPage(BaseModel):
     id: Identifier
     title: ShortText
     introduction: BodyText
+    stage: Literal["why", "what", "how", "interact", "warning"] | None = None
+    sources: Annotated[list[SourceRef], Field(max_length=12)] = Field(default_factory=list)
+    next_node_id: Identifier | None = None
     images: list[LessonImage] = Field(default_factory=list)
     code: LessonCode | None = None
     blocks: list[Block] = Field(default_factory=list)
@@ -137,11 +143,19 @@ class LessonPage(BaseModel):
 
 class LessonQuestion(Quiz):
     review_page: Identifier
+    feedback: list[BodyText | None] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def valid_feedback(self):
+        if self.feedback and len(self.feedback) != len(self.options):
+            raise ValueError("Feedback must match the options")
+        return self
 
 
 class Lesson(BaseModel):
-    pages: Annotated[list[LessonPage], Field(min_length=1)]
-    practice: list[Annotated[list[LessonQuestion], Field(min_length=1)]] = Field(default_factory=list)
+    pages: Annotated[list[LessonPage], Field(min_length=1, max_length=12)]
+    goal: ShortText | None = None
+    practice: list[Annotated[list[LessonQuestion], Field(min_length=1, max_length=20)]] = Field(default_factory=list, max_length=12)
 
     @model_validator(mode="after")
     def valid_review_pages(self):
@@ -174,7 +188,7 @@ class Node(BaseModel):
         if self.lesson:
             allowed = {(ref.material_id, ref.page) for ref in self.source_refs}
             for page in self.lesson.pages:
-                refs = [image.source for image in page.images]
+                refs = [*page.sources, *(image.source for image in page.images)]
                 if page.code:
                     refs.append(page.code.source)
                 if any((ref.material_id, ref.page) not in allowed for ref in refs):
@@ -220,6 +234,11 @@ class ProjectDefinition(BaseModel):
         node_ids = {node.id for node in nodes}
         if len(node_ids) != len(nodes):
             raise ValueError("Node IDs must be unique")
+        for node in nodes:
+            if node.lesson and any(page.next_node_id and
+                                   (page.next_node_id not in node_ids or page.next_node_id == node.id)
+                                   for page in node.lesson.pages):
+                raise ValueError("Lesson links must target a different existing knowledge node")
         connections = set()
         for edge in self.edges:
             direction = (edge.source, edge.target)

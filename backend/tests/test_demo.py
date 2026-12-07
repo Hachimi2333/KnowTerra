@@ -1,3 +1,4 @@
+import base64
 import json
 import sqlite3
 import tempfile
@@ -66,7 +67,26 @@ class ModelStub(BaseHTTPRequestHandler):
         self.server.requests.append((self.path, self.headers.get("Authorization"), request))
         messages = request["messages"]
         context = messages[-1]["content"]
-        if "教育内容编辑" in messages[0]["content"]:
+        if "重构为可以自学的理工科微课" in messages[0]["content"]:
+            entry = messages[1]["content"]
+            task = json.loads(entry[0]["text"] if isinstance(entry, list) else entry)
+            ref = {key: task["课件依据"][0][key] for key in ("material_id", "page")}
+            if getattr(self.server, "invent_lesson_source", False):
+                ref["page"] = 99
+            content = {
+                "goal": "能判定二叉树的直接子结点。",
+                "pages": [
+                    {"id": "why", "stage": "why", "title": "先找直接孩子", "introduction": "先看哪些结点直接相连。", "sources": [ref]},
+                    {"id": "experiment", "stage": "interact", "title": "还原孩子列表", "introduction": "按直接连线点名。", "sources": [ref],
+                     "images": [{"source": ref, "caption": "原课件图"}] if isinstance(entry, list) else [],
+                     "blocks": [{"type": "tree-representation", "title": "点名", "root": "A",
+                                 "children": {"A": ["B"], "B": []}, "challenge_node": "A"}]},
+                ],
+                "practice": [[{"question": "A 的直接孩子是谁？", "options": ["B", "A"], "answer_index": 0,
+                               "explanation": "从 A 只沿一条边到 B。", "review_page": "experiment",
+                               "feedback": [None, "根不属于自己的孩子。"]}]],
+            }
+        elif "教育内容编辑" in messages[0]["content"]:
             if "[来源 1｜" in context and "[来源 2｜" in context:
                 content = make_world([1, 2])
             elif "[来源 2]" in context:
@@ -234,6 +254,46 @@ class DemoTests(unittest.TestCase):
         with TestClient(create_app(Settings(database=self.database))) as client:
             self.assertEqual(client.get(f"{practice}/0").json()["result"][0]["selected_option"], 0)
             self.assertTrue(client.get(f"{practice}/1").json()["result"][0]["correct"])
+
+    def test_model_compose_lesson_uses_grounded_components_and_persists_feedback(self):
+        with ThreadingHTTPServer(("127.0.0.1", 0), ModelStub) as provider:
+            provider.requests = []
+            thread = Thread(target=provider.serve_forever, daemon=True)
+            thread.start()
+            try:
+                settings = Settings(url=f"http://127.0.0.1:{provider.server_port}/v2", model="mock", database=self.database, vision=True)
+                with TestClient(create_app(settings)) as client:
+                    created = client.post("/api/projects", files=[("files", ("trees.pdf", pdf_fixture()))])
+                    self.assertEqual(created.status_code, 201)
+                    project = created.json()
+                    base = f"/api/projects/{project['id']}/nodes/binary-tree"
+                    asset = self.database.parent / "course-assets" / project["id"] / project["materials"][0]["id"] / "2.png"
+                    asset.parent.mkdir(parents=True, exist_ok=True)
+                    asset.write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j2ioAAAAASUVORK5CYII="))
+                    provider.invent_lesson_source = True
+                    self.assertEqual(client.post(f"{base}/lesson").status_code, 502)
+                    provider.invent_lesson_source = False
+                    build = client.post(f"{base}/lesson")
+                    self.assertEqual(build.status_code, 200, build.text)
+                    lesson = build.json()["regions"][0]["nodes"][0]["lesson"]
+                    self.assertEqual([page["stage"] for page in lesson["pages"]], ["why", "interact"])
+                    self.assertEqual(lesson["pages"][1]["blocks"][0]["challenge_node"], "A")
+                    self.assertEqual(lesson["pages"][1]["images"][0]["source"]["page"], 2)
+                    self.assertNotIn("practice", lesson)
+                    request = provider.requests[-1][2]
+                    self.assertEqual(request["messages"][1]["content"][-1]["type"], "image_url")
+                    self.assertEqual(client.post(f"{base}/practice/0", json={"options": [1]}).json()["result"][0]["hint"],
+                                     "根不属于自己的孩子。")
+                    self.assertEqual(client.get(f"{base}/lesson-review").json(),
+                                     {"state": "review", "page": "experiment", "hint": "根不属于自己的孩子。"})
+                    count = len(provider.requests)
+                    self.assertEqual(client.post(f"{base}/lesson").status_code, 200)
+                    self.assertEqual(len(provider.requests), count)
+                with TestClient(create_app(settings)) as client:
+                    self.assertEqual(client.get(f"{base}/lesson-review").json()["state"], "review")
+            finally:
+                provider.shutdown()
+                thread.join()
 
     def test_offline_example_errors_and_legacy_migration(self):
         with TestClient(create_app(Settings(database=self.database))) as client:

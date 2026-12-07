@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
@@ -10,25 +11,46 @@ import { AnnotatedCode, AnnotatedSlide, SearchTrace } from './LessonMedia'
 
 type UpdateProgress = (projectId: string, nodeId: string, progress: NodeProgress) => void
 
-function ReadingPage({ projectId, page }: { projectId: string; page: LessonPage }) {
+const stageLabels = { why: '从问题出发', what: '抓住概念', how: '分步推导', interact: '动手验证', warning: '易错与拓展' }
+
+function ReadingPage({ project, page, onRelated, onSource }: {
+  project: Project; page: LessonPage; onRelated: (id: string) => void
+  onSource: (materialId: string, page: number) => void
+}) {
   const [activeLine, setActiveLine] = useState<number | null>(null)
+  const related = project.regions.flatMap(region => region.nodes).find(node => node.id === page.next_node_id)
   return (
     <article className="space-y-5">
+      {page.stage && <Badge variant="secondary">{stageLabels[page.stage]}</Badge>}
       <h3 className="text-xl font-semibold">{page.title}</h3>
       <p className="text-base leading-8">{page.introduction}</p>
       {page.images.map((slide, index) =>
-        <AnnotatedSlide key={index} projectId={projectId} slide={slide} />
+        <AnnotatedSlide key={index} projectId={project.id} slide={slide} />
       )}
       {page.trace && <SearchTrace trace={page.trace} onLine={setActiveLine} />}
-      {page.code && <AnnotatedCode projectId={projectId} sourceCode={page.code} activeLine={activeLine} onLine={setActiveLine} />}
+      {page.code && <AnnotatedCode projectId={project.id} sourceCode={page.code} activeLine={activeLine} onLine={setActiveLine} />}
       {page.blocks.map((block, index) => <DocumentSection key={index} block={block} />)}
+      {page.sources && page.sources.length > 0 && (
+        <div className="flex flex-wrap gap-2" aria-label="课件依据">
+          {page.sources.map(source => {
+            const title = project.materials.find(item => item.id === source.material_id)?.filename
+            return <Button key={`${source.material_id}:${source.page}`} variant="outline" size="sm"
+              onClick={() => onSource(source.material_id, source.page)}>
+              {title ?? '课件'} · 第 {source.page} 页
+            </Button>
+          })}
+        </div>
+      )}
+      {related && <Button variant="outline" onClick={() => onRelated(related.id)}>继续探索 · {related.title}</Button>}
     </article>
   )
 }
 
-function PracticeReader({ projectId, nodeId, count, onReview, onProgress }: {
+function PracticeReader({ projectId, nodeId, count, onReview, onProgress, onAsk, onResult }: {
   projectId: string; nodeId: string; count: number
-  onReview: (id: string) => void; onProgress: UpdateProgress
+  onReview: (id: string, hint: string) => void; onProgress: UpdateProgress
+  onAsk?: (question: string) => void
+  onResult: (result: NonNullable<Awaited<ReturnType<typeof api.practice>>["result"]>) => void
 }) {
   const [set, setSet] = useState(0)
   const [data, setData] = useState<Awaited<ReturnType<typeof api.practice>> | null>(null)
@@ -58,6 +80,7 @@ function PracticeReader({ projectId, nodeId, count, onReview, onProgress }: {
       const response = await api.submitPractice(projectId, nodeId, set, choices)
       setData({ ...data, result: response.result })
       onProgress(projectId, nodeId, response.progress)
+      onResult(response.result)
     } catch (cause) {
       setError(errorText(cause))
     } finally {
@@ -94,7 +117,15 @@ function PracticeReader({ projectId, nodeId, count, onReview, onProgress }: {
                 {result && <div className="space-y-2 rounded-md bg-muted/60 p-3 text-sm">
                   <p><strong>{result.correct ? '答对了' : '答错了'}</strong> · 正确答案为「{item.options[result.answer_index]}」</p>
                   <p>{result.explanation}</p>
-                  {!result.correct && <Button variant="outline" size="sm" onClick={() => onReview(result.review_page)}>回到对应讲解</Button>}
+                  {!result.correct && <>
+                    {result.hint && <p className="font-medium">{result.hint}</p>}
+                    <div className="flex flex-wrap gap-2">
+                      <Button variant="outline" size="sm" onClick={() => onReview(result.review_page, result.hint || result.explanation)}>回到对应讲解</Button>
+                      {onAsk && <Button variant="outline" size="sm" onClick={() => onAsk(
+                        `这道题是：${item.question} 我选了「${item.options[result.selected_option]}」。请结合课件，从我混淆的那一步讲起。`
+                      )}>请助教讲这道错题</Button>}
+                    </div>
+                  </>}
                 </div>}
               </CardContent>
             </Card>
@@ -115,33 +146,84 @@ function PracticeReader({ projectId, nodeId, count, onReview, onProgress }: {
   )
 }
 
-export function LessonReader({ project, node, lesson, onProgress }: {
+export function LessonReader({ project, node, lesson, onProgress, onSource, onRelated, onAsk }: {
   project: Project; node: KnowledgeNode; lesson: NonNullable<KnowledgeNode['lesson']>; onProgress: UpdateProgress
+  onSource: (materialId: string, page: number) => void; onRelated: (id: string) => void
+  onAsk?: (question: string) => void
 }) {
   const [index, setIndex] = useState(0)
   const [practice, setPractice] = useState(false)
   const page = lesson.pages[index]
   const heading = useRef<HTMLHeadingElement>(null)
+  const interacted = useRef(false)
+  const [marking, setMarking] = useState(false)
+  const [markError, setMarkError] = useState('')
+  const [review, setReview] = useState<Awaited<ReturnType<typeof api.lessonReview>> | null>(null)
+
+  useEffect(() => {
+    let live = true
+    if (lesson.practice_count) {
+      void api.lessonReview(project.id, node.id).then(state => {
+        if (!live || interacted.current) return
+        setReview(state)
+        if (state.state === 'review' && state.page) {
+          const position = lesson.pages.findIndex(item => item.id === state.page)
+          if (position >= 0) setIndex(position)
+        }
+      }).catch(() => {})
+    }
+    return () => { live = false }
+  }, [project.id, node.id, lesson.pages, lesson.practice_count])
+
+  async function finishReading() {
+    setMarkError('')
+    setMarking(true)
+    try {
+      const result = await api.progress(project.id, node.id, 'mark')
+      onProgress(project.id, node.id, result.progress)
+    } catch (cause) {
+      setMarkError(errorText(cause))
+    } finally {
+      setMarking(false)
+    }
+  }
 
   function goTo(next: number) {
+    if (next < 0 || next >= lesson.pages.length) return
+    interacted.current = true
     setIndex(next)
     setPractice(false)
     requestAnimationFrame(() => heading.current?.focus())
   }
 
+  const status = review?.state === 'review' ? '待回学' : project.progress[node.id]?.explored ? '已探索' :
+    review?.state === 'unseen' ? '未探索' : '探索中'
+
   return (
     <div className="space-y-5">
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-2xl font-bold" tabIndex={-1} ref={heading}>{node.title}</h2>
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-2xl font-bold" tabIndex={-1} ref={heading}>{node.title}</h2>
+          <Badge variant="secondary">{status}</Badge>
+        </div>
         {practice ? <Button variant="outline" onClick={() => goTo(index)}>返回讲解</Button> :
           lesson.practice_count > 0 && <Button onClick={() => {
+            interacted.current = true
             setPractice(true)
             requestAnimationFrame(() => heading.current?.focus())
           }}>开始测验</Button>}
       </header>
+      {lesson.goal && !practice && <p className="text-sm text-muted-foreground">学完能做到 · {lesson.goal}</p>}
       {practice ? (
         <PracticeReader projectId={project.id} nodeId={node.id} count={lesson.practice_count} onProgress={onProgress}
-          onReview={id => goTo(lesson.pages.findIndex(item => item.id === id))} />
+          onAsk={onAsk} onResult={results => {
+            const wrong = results.find(result => !result.correct)
+            setReview(wrong ? { state: 'review', page: wrong.review_page, hint: wrong.hint || wrong.explanation } :
+              { state: 'passed', page: null, hint: null })
+          }} onReview={(id, hint) => {
+            setReview({ state: 'review', page: id, hint })
+            goTo(lesson.pages.findIndex(item => item.id === id))
+          }} />
       ) : <>
         {lesson.pages.length > 1 && (
           <nav className="flex flex-wrap gap-2" aria-label="讲解目录">
@@ -151,7 +233,19 @@ export function LessonReader({ project, node, lesson, onProgress }: {
             )}
           </nav>
         )}
-        <ReadingPage key={page.id} projectId={project.id} page={page} />
+        {review?.state === 'review' && review.page === page.id && (
+          <Alert><AlertDescription>根据上次作答 · {review.hint}</AlertDescription></Alert>
+        )}
+        {review?.state === 'passed' && lesson.pages.some(item => item.stage === 'interact') && page.stage !== 'interact' && (
+          <Button variant="outline" size="sm" onClick={() => goTo(lesson.pages.findIndex(item => item.stage === 'interact'))}>
+            已通过练习，直接去实验
+          </Button>
+        )}
+        <ReadingPage key={page.id} project={project} page={page} onSource={onSource} onRelated={onRelated} />
+        {lesson.practice_count === 0 && index === lesson.pages.length - 1 && !project.progress[node.id]?.explored && (
+          <Button disabled={marking} onClick={() => void finishReading()}>标记已探索</Button>
+        )}
+        {markError && <Alert variant="destructive"><AlertDescription>{markError}</AlertDescription></Alert>}
         {lesson.pages.length > 1 && (
           <nav className="flex items-center justify-between gap-3 border-t pt-4" aria-label="讲解分页">
             <Button variant="outline" disabled={index === 0} onClick={() => goTo(index - 1)}>上一页</Button>

@@ -28,6 +28,7 @@ import { cn } from '@/lib/utils'
 interface TutorProps {
   project: Project
   selectedNodeId: string | null
+  draftRequest?: { text: string } | null
   onSelectNodeId: (nodeId: string | null) => void
   canChat: boolean
   onConfig: () => void
@@ -40,6 +41,7 @@ const NO_CARD_VALUE = '__none__'
 export function Tutor({
   project,
   selectedNodeId,
+  draftRequest,
   onSelectNodeId,
   canChat,
   onConfig,
@@ -56,6 +58,10 @@ export function Tutor({
   const [busy, setBusy] = useState(false)
   const bottomRef = useRef<HTMLDivElement>(null)
   const inFlight = useRef(false)
+
+  useEffect(() => {
+    if (draftRequest) setDraft(draftRequest.text)
+  }, [draftRequest])
 
   const nodeTitleMap = useMemo(() => {
     const map = new Map<string, string>()

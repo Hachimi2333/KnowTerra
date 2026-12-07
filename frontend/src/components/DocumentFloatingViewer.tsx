@@ -1,9 +1,10 @@
 import { MessageSquare, X } from 'lucide-react'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import type { KnowledgeNode, NodeProgress, Project, Region } from '@/lib/api'
+import { api, errorText, type KnowledgeNode, type NodeProgress, type Project, type Region } from '@/lib/api'
 import { LessonReader } from './LessonReader'
 import { DocumentCard } from './DocumentCard'
 
@@ -14,7 +15,10 @@ interface DocumentFloatingViewerProps {
   node: KnowledgeNode
   canCloseOnEscape?: boolean
   onClose: () => void
-  onAskNode: (node: KnowledgeNode) => void
+  onAskNode: (node: KnowledgeNode, draft?: string) => void
+  modelConfigured: boolean
+  onLessonCreated: (next: Project, nodeId: string) => void
+  onRelated: (nodeId: string) => void
   onSource: (materialId: string, page: number) => void
   onProgress: (projectId: string, nodeId: string, progress: NodeProgress) => void
 }
@@ -27,9 +31,27 @@ export function DocumentFloatingViewer({
   canCloseOnEscape = true,
   onClose,
   onAskNode,
+  modelConfigured,
+  onLessonCreated,
+  onRelated,
   onSource,
   onProgress,
 }: DocumentFloatingViewerProps) {
+  const [building, setBuilding] = useState(false)
+  const [generationError, setGenerationError] = useState('')
+
+  async function createLesson() {
+    setBuilding(true)
+    setGenerationError('')
+    try {
+      onLessonCreated(await api.buildLesson(project.id, node.id), node.id)
+    } catch (cause) {
+      setGenerationError(errorText(cause))
+    } finally {
+      setBuilding(false)
+    }
+  }
+
   useEffect(() => {
     if (!canCloseOnEscape) return
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -58,6 +80,11 @@ export function DocumentFloatingViewer({
             <span className="truncate font-medium text-foreground">{node.title}</span>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
+            {!node.lesson && modelConfigured && (
+              <Button type="button" size="sm" disabled={building} onClick={() => void createLesson()}>
+                {building ? '正在编排微课…' : '生成微课'}
+              </Button>
+            )}
             <Button
               type="button"
               variant="outline"
@@ -82,8 +109,11 @@ export function DocumentFloatingViewer({
 
         <ScrollArea className="min-h-0 flex-1">
           <div className="p-4 sm:p-5">
+            {generationError && <Alert variant="destructive"><AlertDescription>{generationError}</AlertDescription></Alert>}
             {node.lesson ? (
-              <LessonReader key={node.id} project={project} node={node} lesson={node.lesson} onProgress={onProgress} />
+              <LessonReader key={node.id} project={project} node={node} lesson={node.lesson}
+                onProgress={onProgress} onSource={onSource} onRelated={onRelated}
+                onAsk={modelConfigured ? question => onAskNode(node, question) : undefined} />
             ) : (
             <DocumentCard
               project={project}

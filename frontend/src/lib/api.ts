@@ -37,7 +37,7 @@ export interface NodeProgress {
 }
 
 export type Block =
-  | { type: 'tree-representation'; title: string; root: string; children: Record<string, string[]> }
+  | { type: 'tree-representation'; title: string; root: string; children: Record<string, string[]>; challenge_node?: string | null }
   | { type: 'text'; title: string; text: string }
   | { type: 'formula'; title: string; latex: string; text: string }
   | { type: 'steps'; title: string; steps: Array<{ title: string; text: string }> }
@@ -64,6 +64,9 @@ export interface LessonPage {
   id: string
   title: string
   introduction: string
+  stage?: 'why' | 'what' | 'how' | 'interact' | 'warning' | null
+  sources?: SourceRef[]
+  next_node_id?: string | null
   images: LessonImage[]
   code: LessonCode | null
   blocks: Block[]
@@ -75,6 +78,7 @@ export interface PracticeFeedback {
   answer_index: number
   correct: boolean
   explanation: string
+  hint?: string | null
   review_page: string
 }
 
@@ -91,7 +95,7 @@ export interface KnowledgeNode {
   source_refs: SourceRef[]
   blocks: Block[]
   quiz: { question: string; options: string[] } | null
-  lesson?: { pages: LessonPage[]; practice_count: number } | null
+  lesson?: { pages: LessonPage[]; practice_count: number; goal?: string | null } | null
 }
 
 export interface Region {
@@ -211,6 +215,12 @@ function post<T>(path: string, data?: object) {
 }
 
 export const api = {
+  buildLesson: (projectId: string, nodeId: string) =>
+    post<Project>(`/projects/${projectId}/nodes/${nodeId}/lesson`),
+  lessonReview: (projectId: string, nodeId: string) =>
+    request<{ state: 'unseen' | 'learning' | 'review' | 'passed'; page: string | null; hint: string | null }>(
+      `/projects/${projectId}/nodes/${nodeId}/lesson-review`,
+    ),
   practice: (projectId: string, nodeId: string, set: number) =>
     request<PracticeSet>(`/projects/${projectId}/nodes/${nodeId}/practice/${set}`),
   submitPractice: (projectId: string, nodeId: string, set: number, options: number[]) =>

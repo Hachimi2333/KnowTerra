@@ -75,6 +75,7 @@ function KnowTerraShell() {
   const [project, setProject] = useState<Project | null>(null)
   const [service, setService] = useState<ServiceStatus | null>(null)
   const [openNodeId, setOpenNodeId] = useState<string | null>(null)
+  const [tutorDraft, setTutorDraft] = useState<{ text: string } | null>(null)
   const [tutorNodeId, setTutorNodeId] = useState<string | null>(null)
   const [tutorOpen, setTutorOpen] = useState(false)
   const [mobileTutorOpen, setMobileTutorOpen] = useState(false)
@@ -94,6 +95,7 @@ function KnowTerraShell() {
     setProject(next)
     setOpenNodeId(null)
     setTutorNodeId(null)
+    setTutorDraft(null)
     localStorage.setItem('knowterra-project', next.id)
   }
 
@@ -204,8 +206,9 @@ function KnowTerraShell() {
     }
   }, [project])
 
-  const handleAskNode = useCallback((target: KnowledgeNode) => {
+  const handleAskNode = useCallback((target: KnowledgeNode, draft?: string) => {
     setTutorNodeId(target.id)
+    if (draft) setTutorDraft({ text: draft })
     if (isMobile) setMobileTutorOpen(true)
     else setTutorOpen(true)
   }, [isMobile])
@@ -261,6 +264,7 @@ function KnowTerraShell() {
       )}
       {openEntry && (
         <DocumentFloatingViewer
+          key={openEntry.node.id}
           project={project}
           region={openEntry.region}
           regionIndex={openEntry.regionIndex}
@@ -268,6 +272,22 @@ function KnowTerraShell() {
           canCloseOnEscape={overlay === null}
           onClose={() => setOpenNodeId(null)}
           onAskNode={handleAskNode}
+          modelConfigured={Boolean(service?.model_configured)}
+          onLessonCreated={(next, id) => {
+            const generated = next.regions.flatMap(region => region.nodes).find(node => node.id === id)
+            if (!generated?.lesson) return
+            setProject(current => current?.id === next.id ? {
+              ...current,
+              regions: current.regions.map(region => ({
+                ...region, nodes: region.nodes.map(node => node.id === id ? generated : node),
+              })),
+            } : current)
+          }}
+          onRelated={id => {
+            const region = project.regions.find(item => item.nodes.some(node => node.id === id))
+            const next = region?.nodes.find(node => node.id === id)
+            if (region && next) openNodeCard(next, region)
+          }}
           onSource={(materialId, number) => void openSource(materialId, number)}
           onProgress={updateProgress}
         />
@@ -438,6 +458,7 @@ function KnowTerraShell() {
                       key={project.id}
                       project={project}
                       selectedNodeId={tutorNodeId}
+                      draftRequest={tutorDraft}
                       onSelectNodeId={setTutorNodeId}
                       canChat={Boolean(service?.model_configured)}
                       onConfig={() => setOverlay('settings')}
@@ -460,6 +481,7 @@ function KnowTerraShell() {
               key={project.id}
               project={project}
               selectedNodeId={tutorNodeId}
+              draftRequest={tutorDraft}
               onSelectNodeId={setTutorNodeId}
               canChat={Boolean(service?.model_configured)}
               onConfig={() => setOverlay('settings')}

@@ -29,6 +29,7 @@ class Settings:
     model: str = ""
     key: str = ""
     database: Path = ROOT / ".data" / "knowterra.sqlite3"
+    vision: bool = False
 
     @property
     def configured(self) -> bool:
@@ -43,6 +44,7 @@ class Settings:
             model=os.environ.get("KNOWTERRA_MODEL_NAME", "").strip(),
             key=os.environ.get("KNOWTERRA_API_KEY", "").strip(),
             database=ROOT / db if not db.is_absolute() else db,
+            vision=os.environ.get("KNOWTERRA_MODEL_VISION", "").strip().lower() in {"1", "true", "yes"},
         )
 
 
@@ -65,7 +67,7 @@ def completion_url(address: str) -> str:
         raise ModelError("模型 URL 无效，请检查本地配置。", 503) from error
 
 
-def complete(settings: Settings, messages: list[dict[str, str]]) -> str:
+def complete(settings: Settings, messages: list[dict[str, str | list[dict]]]) -> str:
     if not settings.configured:
         raise ModelError("请先在本地配置模型 URL 和模型名，再重启后端。", 503)
     url = completion_url(settings.url)

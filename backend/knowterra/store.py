@@ -258,6 +258,13 @@ class Store:
         with self.connection() as db:
             return db.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
 
+    def update_definition(self, project_id: str, previous: str, updated: ProjectDefinition):
+        with self.connection() as db:
+            return bool(db.execute(
+                "UPDATE projects SET definition = ? WHERE id = ? AND definition = ?",
+                (updated.model_dump_json(), project_id, previous),
+            ).rowcount)
+
     def list_materials(self, project_id: str):
         with self.connection() as db:
             return db.execute(
@@ -329,6 +336,14 @@ class Store:
             row = db.execute(
                 "SELECT result FROM lesson_attempts WHERE project_id = ? AND node_id = ? AND set_index = ? ORDER BY rowid DESC LIMIT 1",
                 (project_id, node_id, set_index),
+            ).fetchone()
+            return json.loads(row["result"]) if row else None
+
+    def latest_lesson_attempt(self, project_id, node_id):
+        with self.connection() as db:
+            row = db.execute(
+                "SELECT result FROM lesson_attempts WHERE project_id = ? AND node_id = ? ORDER BY rowid DESC LIMIT 1",
+                (project_id, node_id),
             ).fetchone()
             return json.loads(row["result"]) if row else None
 
