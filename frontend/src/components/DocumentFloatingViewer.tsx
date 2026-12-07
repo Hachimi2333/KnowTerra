@@ -3,7 +3,6 @@ import { useEffect, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
-import { ScrollArea } from '@/components/ui/scroll-area'
 import { api, errorText, type KnowledgeNode, type NodeProgress, type Project, type Region } from '@/lib/api'
 import { LessonReader } from './LessonReader'
 import { DocumentCard } from './DocumentCard'
@@ -107,7 +106,7 @@ export function DocumentFloatingViewer({
           </div>
         </div>
 
-        <ScrollArea className="min-h-0 flex-1">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain" role="region" aria-label="课程阅读区" tabIndex={0}>
           <div className="p-4 sm:p-5">
             {generationError && <Alert variant="destructive"><AlertDescription>{generationError}</AlertDescription></Alert>}
             {node.lesson ? (
@@ -126,7 +125,7 @@ export function DocumentFloatingViewer({
             />
             )}
           </div>
-        </ScrollArea>
+        </div>
       </Card>
     </div>
   )

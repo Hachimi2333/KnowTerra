@@ -65,9 +65,19 @@ function TreeDiagram({ tree, active, visible, labels, heights }: {
       <ReactFlow nodes={nodes} edges={layout.links.map(edge => ({
         ...edge, hidden: Boolean(visible && !visible.has(edge.target)),
       }))} fitView minZoom={0.25} maxZoom={1.4} panOnDrag={false} zoomOnScroll={false}
-        zoomOnPinch={false} zoomOnDoubleClick={false} nodesDraggable={false} nodesConnectable={false} elementsSelectable={false} />
+        zoomOnPinch={false} zoomOnDoubleClick={false} preventScrolling={false} nodesDraggable={false} nodesConnectable={false} elementsSelectable={false} />
     </div>
   )
+}
+
+const instructions: Record<TraversalBlock['mode'], string> = {
+  orders: '先看高亮结点。点「下一步」，对照下面的动作与输出。高亮表示程序现在处理谁，只有字母加入「输出」时才算记录它。换一种遍历，再看根什么时候进入输出。',
+  stack: '保留当前遍历方式，点「下一步」。观察栈列表最右侧，它是下次先处理的位置。对照每步动作，找出结点什么时候进入栈、什么时候进输出。',
+  queue: '点「下一步」取队列最左边的结点。看它进入输出，再看新发现的孩子怎样加到列表右端。请留意队列中原本就在等待的孩子。',
+  leaves: '点「下一步」检查高亮结点。如果它的左右两边都没有孩子，字母才会出现在输出里。找到一个有单侧孩子的结点，看看它为何被跳过。',
+  height: '点「下一步」直到叶结点旁出现「高 1」。再看父结点什么时候显示高度，并对照下方等式检查它使用了哪两个子树结果。',
+  expression: '先用先序点到最后，观察第一个输出的运算符。再切换中序，检查输出中的括号包住了哪些符号。切换遍历方式会从头开始。',
+  reconstruct: '先用已填好的课件序列。看下方如何取根、切开中序，再点「下一步」还原一个子树。想试自己的序列，改完两栏以后点击「用这两条序列重建」。',
 }
 
 const split = (text: string) => text.trim().split(/[\s,，]+/).filter(Boolean)
@@ -130,6 +140,7 @@ export function BinaryTraversal({ block }: { block: TraversalBlock }) {
   const height = block.mode === 'height'
   return (
     <div className="space-y-3" aria-label={block.title}>
+      <p className="text-sm leading-relaxed">{instructions[block.mode]}</p>
       <div className="flex flex-wrap items-center gap-2">
         {canSwitch && (
           <ToggleGroup type="single" value={order} onValueChange={changeOrder} variant="outline">
@@ -153,10 +164,6 @@ export function BinaryTraversal({ block }: { block: TraversalBlock }) {
         </form>
       )}
       {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
-      <ReactFlowProvider>
-        <TreeDiagram tree={rebuilt?.tree ?? tree} active={frame.node} labels={block.labels ?? {}} heights={height ? frame.heights : undefined}
-          visible={rebuilt ? new Set(frames.slice(0, activeIndex + 1).map(item => item.node)) : undefined} />
-      </ReactFlowProvider>
       <StepControls step={activeIndex} length={frames.length} onChange={setIndex} />
       <div className="space-y-2 rounded-md border p-3 text-sm" aria-live="polite">
         <p>{frame.action}</p>
@@ -165,10 +172,14 @@ export function BinaryTraversal({ block }: { block: TraversalBlock }) {
         )}
         {frame.lists?.map(list => <p key={list.name}>{list.name} · {list.values.join(' ') || '空'}</p>)}
         {!height && !rebuilt && <div className="flex flex-wrap items-center gap-1">
-          <span className="mr-1">输出</span>
+          <span className="mr-1">输出（已记录）</span>
           {frame.output.length ? frame.output.map((value, i) => <Badge key={i} variant="secondary">{value}</Badge>) : <span>空</span>}
         </div>}
       </div>
+      <ReactFlowProvider>
+        <TreeDiagram tree={rebuilt?.tree ?? tree} active={frame.node} labels={block.labels ?? {}} heights={height ? frame.heights : undefined}
+          visible={rebuilt ? new Set(frames.slice(0, activeIndex + 1).map(item => item.node)) : undefined} />
+      </ReactFlowProvider>
     </div>
   )
 }

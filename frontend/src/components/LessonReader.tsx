@@ -23,7 +23,7 @@ function ReadingPage({ project, page, onRelated, onSource }: {
     <article className="space-y-5">
       {page.stage && <Badge variant="secondary">{stageLabels[page.stage]}</Badge>}
       <h3 className="text-xl font-semibold">{page.title}</h3>
-      <p className="text-base leading-8">{page.introduction}</p>
+      <p className="whitespace-pre-line text-base leading-8">{page.introduction}</p>
       {page.images.map((slide, index) =>
         <AnnotatedSlide key={index} projectId={project.id} slide={slide} />
       )}

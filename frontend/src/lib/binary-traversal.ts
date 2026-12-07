@@ -35,7 +35,9 @@ export function recursiveFrames(tree: Tree, order: Order, mode: 'orders' | 'leav
     const [left, right] = tree.children[node]
     const named = label(node)
     const operator = mode === 'expression' && (left !== null || right !== null)
-    push(node, `进入 ${named}。先处理左侧，完成后回到当前结点。`)
+    const preorder = (mode === 'orders' || mode === 'expression') && order === 'pre'
+    push(node, preorder ? `进入 ${named}。下一步先输出当前结点，再处理它的左子树。` :
+      `进入 ${named}。先看左孩子，完成左边后回到当前结点。`)
     if (mode === 'leaves') {
       if (left === null && right === null) {
         output.push(named)

@@ -18,6 +18,8 @@ INSTRUCTIONS = """你负责把一个课件知识点重构为可以自学的理�
 只返回 JSON。根对象包含 goal、pages、practice。goal 是学生学完能独立完成的一件事。
 每页包含 id、title、introduction、stage、sources；stage 选 why、what、how、interact、warning。
 sources 用资料提供的 {"material_id":"...","page":整数} 标识，页页至少一个，不得虚构。
+开头先给一个读者无需看后页就能理解的具体对象，交代对象各部分与问题，再完整演示至少一个可以跟做的例子。
+避免靠抽象比喻或只抛问题。对交互写清先点什么、看哪里、预期看到什么，以及看到后能验证哪条规则。
 introduction 简短，能在组件里呈现的过程就放在合适组件里。可选字段：
 - blocks 顺序渲染。text: {type,title,text}。formula: {type,title,latex,text}。
   steps: {type,title,steps:[{title,text},...]}。diagram: {type,title,layout:"flow" 或 "compare",items:[{title,text},...]}。
