@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import type { Block } from '@/lib/api'
 import { ordered, reconstruct, recursiveFrames, waitingFrames, type Order, type Tree } from '@/lib/binary-traversal'
+import { PredictionPrompt } from './PredictionPrompt'
 import { StepControls } from './labs/StepControls'
 
 type TraversalBlock = Extract<Block, { type: 'binary-traversal' }>
@@ -125,9 +126,11 @@ export function BinaryTraversal({ block, onLine, codeText }: {
   }, [rebuilt, block.mode, block.labels, tree, order])
   const activeIndex = Math.min(index, frames.length - 1)
   const frame = frames[activeIndex]
-  const guided = order === startOrder && !swapped
+  const originalSequences = block.mode !== 'reconstruct' ||
+    (submitted.input.join(' ') === ordered(base, order).join(' ') && submitted.middle.join(' ') === ordered(base, 'in').join(' '))
+  const guided = order === startOrder && !swapped && originalSequences
   const prediction = guided ? block.prediction : null
-  const checkpoint = prediction ? frames.findIndex(item => item.node === prediction.node && item.phase === 'after_left') : -1
+  const checkpoint = prediction ? frames.findIndex(item => item.node === prediction.node && item.phase === (prediction.phase ?? 'after_left')) : -1
   const atCheckpoint = checkpoint >= 0 && activeIndex === checkpoint
   const phase = frame?.phase
   const codeLine = guided && phase && (!atCheckpoint || answer !== null) ? block.code_lines?.[phase] ?? null : null
@@ -174,7 +177,7 @@ export function BinaryTraversal({ block, onLine, codeText }: {
   return (
     <div className="space-y-3" aria-label={block.title}>
       <p className="text-sm leading-relaxed">{prediction
-        ? '先走到左子树返回的那一步，预测接下来会执行什么。对照树上高亮的结点、输出栏和下方代码。'
+        ? '走到预测点时先选一个答案，再看这一帧和下一帧有什么变化。'
         : instructions[block.mode]}</p>
       <div className="terra-binary-workspace grid gap-3">
         <div className="min-w-0 space-y-3">
@@ -221,21 +224,7 @@ export function BinaryTraversal({ block, onLine, codeText }: {
               {frame.output.length ? frame.output.map((value, i) => <Badge key={i} variant="secondary">{value}</Badge>) : <span>空</span>}
             </div>}
           </div>
-          {prediction && atCheckpoint && (
-            <section className="space-y-3 rounded-md border p-3 text-sm" aria-label="停一下，先预测">
-              <p className="font-medium">{prediction.question}</p>
-              <div className="flex flex-wrap gap-2">
-                {prediction.options.map((option, optionIndex) => (
-                  <Button key={option} variant="outline" size="sm" aria-pressed={answer === optionIndex}
-                    onClick={() => setAnswer(optionIndex)}>{option}</Button>
-                ))}
-              </div>
-              {answer !== null && <p role="status">
-                <strong>{answer === prediction.answer_index ? '预测正确。' : '看看程序从哪里继续。'}</strong>
-                {prediction.explanation}
-              </p>}
-            </section>
-          )}
+          {prediction && atCheckpoint && <PredictionPrompt prediction={prediction} answer={answer} onAnswer={setAnswer} />}
         </div>
         <ReactFlowProvider>
           <TreeDiagram tree={rebuilt?.tree ?? tree} active={frame.node} labels={block.labels ?? {}} heights={height ? frame.heights : undefined}

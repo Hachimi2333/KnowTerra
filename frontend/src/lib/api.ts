@@ -1,3 +1,4 @@
+import type { TraversalPhase } from './binary-traversal'
 export type MaterialFormat = 'example' | 'pdf' | 'pptx'
 export type ProjectFormat = 'example' | 'custom'
 
@@ -36,12 +37,20 @@ export interface NodeProgress {
   selected_option: number | null
 }
 
+export interface Prediction {
+  question: string
+  options: [string, string]
+  answer_index: 0 | 1
+  explanation: string
+}
+
 export type Block =
+  | ({ type: 'prediction'; title: string } & Prediction)
   | { type: 'binary-traversal'; title: string; root: string; children: Record<string, [string | null, string | null]>;
       mode: 'orders' | 'stack' | 'queue' | 'leaves' | 'height' | 'expression' | 'reconstruct';
       labels?: Record<string, string>; default_order?: 'pre' | 'in' | 'post';
-      prediction?: { node: string; question: string; options: [string, string]; answer_index: 0 | 1; explanation: string } | null;
-      code_lines?: Record<'enter' | 'visit' | 'after_left' | 'finish', number> | null }
+      prediction?: (Prediction & { node: string; phase?: TraversalPhase }) | null;
+      code_lines?: Partial<Record<TraversalPhase, number>> | null }
   | { type: 'tree-representation'; title: string; root: string; children: Record<string, string[]>; challenge_node?: string | null }
   | { type: 'text'; title: string; text: string }
   | { type: 'formula'; title: string; latex: string; text: string }

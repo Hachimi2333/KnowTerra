@@ -287,7 +287,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/projects/{project_id}/nodes/{node_id}/lesson-review")
     def lesson_review(project_id: str, node_id: str):
         node, _ = get_node(definition_of(get_project_row(project_id)), node_id)
-        latest = store.latest_lesson_attempt(project_id, node_id) if node.lesson else None
+        latest = store.latest_lesson_attempt(project_id, node_id, node.lesson.first_practice_revision) if node.lesson else None
         wrong = next((item for item in latest or [] if not item["correct"]), None)
         if wrong:
             return {"state": "review", "page": wrong["review_page"],
@@ -300,19 +300,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         node, _ = get_node(definition_of(get_project_row(project_id)), node_id)
         if node.lesson is None or not 0 <= set_index < len(node.lesson.practice):
             raise HTTPException(404, "找不到这组练习。")
-        return node.lesson.practice[set_index]
+        revision = node.lesson.first_practice_revision if set_index == 0 else 0
+        return node.lesson.practice[set_index], revision
 
     @app.get("/api/projects/{project_id}/nodes/{node_id}/practice/{set_index}")
     def get_practice(project_id: str, node_id: str, set_index: int):
-        questions = lesson_questions(project_id, node_id, set_index)
+        questions, revision = lesson_questions(project_id, node_id, set_index)
         return {
             "questions": [question.model_dump(exclude={"answer_index", "explanation", "feedback"}) for question in questions],
-            "result": store.lesson_attempt(project_id, node_id, set_index),
+            "result": store.lesson_attempt(project_id, node_id, set_index, revision),
         }
 
     @app.post("/api/projects/{project_id}/nodes/{node_id}/practice/{set_index}")
     def submit_practice(project_id: str, node_id: str, set_index: int, request: LessonAnswers):
-        questions = lesson_questions(project_id, node_id, set_index)
+        questions, revision = lesson_questions(project_id, node_id, set_index)
         if len(request.options) != len(questions) or any(
             option >= len(question.options) for question, option in zip(questions, request.options)
         ):
@@ -326,7 +327,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             }
             for question, option in zip(questions, request.options)
         ]
-        progress = store.save_lesson_attempt(project_id, node_id, set_index, result)
+        progress = store.save_lesson_attempt(project_id, node_id, set_index, result, revision)
         return {"result": result, "progress": progress}
 
     @app.post("/api/projects/{project_id}/nodes/{node_id}/progress")

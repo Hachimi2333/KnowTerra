@@ -1,11 +1,12 @@
 export type TreeChildren = Record<string, [string | null, string | null]>
 export type Order = 'pre' | 'in' | 'post'
+export type TraversalPhase = 'enter' | 'visit' | 'after_left' | 'finish' | 'check' | 'pushed' | 'processed' | 'split'
 export type Tree = { root: string; children: TreeChildren }
 
 export interface Frame {
   node: string
   action: string
-  phase?: 'enter' | 'visit' | 'after_left' | 'finish'
+  phase?: TraversalPhase
   output: string[]
   pending?: string[]
   heights?: Record<string, number>
@@ -43,8 +44,8 @@ export function recursiveFrames(tree: Tree, order: Order, mode: 'orders' | 'leav
     if (mode === 'leaves') {
       if (left === null && right === null) {
         output.push(named)
-        push(node, `访问 ${named}：左右都为空，输出叶结点。`)
-      } else push(node, `检查 ${named}：至少有一个孩子，继续走子树。`)
+        push(node, `访问 ${named}：左右都为空，输出叶结点。`, 'check')
+      } else push(node, `检查 ${named}：至少有一个孩子，继续走子树。`, 'check')
     }
     if (mode === 'expression' && order === 'in' && operator) output.push('(')
     if ((mode === 'orders' || mode === 'expression') && order === 'pre') {
@@ -58,7 +59,7 @@ export function recursiveFrames(tree: Tree, order: Order, mode: 'orders' | 'leav
     const height = Math.max(l, r) + 1
     if (mode === 'height') {
       heights[node] = height
-      push(node, `${named} 的高度 = max(${l}, ${r}) + 1 = ${height}。`)
+      push(node, `${named} 的高度 = max(${l}, ${r}) + 1 = ${height}。`, 'finish')
     } else {
       if ((mode === 'orders' || mode === 'expression') && order === 'post') output.push(named)
       if (mode === 'expression' && order === 'in' && operator) output.push(')')
@@ -74,26 +75,26 @@ export function waitingFrames(tree: Tree, order: Order, queue: boolean) {
   const frames: Frame[] = []
   const output: string[] = []
   const pending: Array<{ node: string; revisit?: boolean }> = []
-  function push(node: string, action: string) {
-    frames.push({ node, action, output: [...output], pending: pending.map(item => item.revisit ? `${item.node}（回访）` : item.node) })
+  function push(node: string, action: string, phase: TraversalPhase) {
+    frames.push({ node, action, phase, output: [...output], pending: pending.map(item => item.revisit ? `${item.node}（回访）` : item.node) })
   }
   if (!queue && order === 'in') {
     let current: string | null = tree.root
     while (current !== null || pending.length) {
       while (current !== null) {
         pending.push({ node: current })
-        push(current, `压入 ${current}，沿左指针向下。`)
+        push(current, `压入 ${current}，沿左指针向下。`, 'pushed')
         current = tree.children[current][0]
       }
       const { node } = pending.pop()!
       output.push(node)
-      push(node, `左侧已经处理完。弹出并输出 ${node}，再转向右孩子。`)
+      push(node, `左侧已经处理完。弹出并输出 ${node}，再转向右孩子。`, 'processed')
       current = tree.children[node][1]
     }
     return frames
   }
   pending.push({ node: tree.root })
-  push(tree.root, `把根 ${tree.root} 放入${queue ? '队列' : '栈'}。`)
+  push(tree.root, `把根 ${tree.root} 放入${queue ? '队列' : '栈'}。`, 'pushed')
   while (pending.length) {
     const { node, revisit } = (queue ? pending.shift() : pending.pop())!
     const [left, right] = tree.children[node]
@@ -106,7 +107,7 @@ export function waitingFrames(tree: Tree, order: Order, queue: boolean) {
     }
     push(node, postVisit
       ? (revisit ? `两棵子树都已处理，回访并输出 ${node}。` : `先记下回访 ${node}，再把它的孩子安排到栈顶。`)
-      : `${queue ? '队首出队' : '栈顶弹出'}并输出 ${node}。${queue ? '先左后右入队。' : '先右后左压栈。'}`)
+      : `${queue ? '队首出队' : '栈顶弹出'}并输出 ${node}。${queue ? '先左后右入队。' : '先右后左压栈。'}`, 'processed')
   }
   return frames
 }
@@ -125,7 +126,7 @@ export function reconstruct(first: string[], inorder: string[], order: 'pre' | '
     if (cut < 0) throw new Error(`${node} 不在对应的中序区段 [${middle.join(' ')}] 中，序列不配套。`)
     const rest = order === 'pre' ? input.slice(1) : input.slice(0, -1)
     frames.push({
-      node,
+      node, phase: 'split',
       action: `取${order === 'pre' ? '先序首项' : '后序末项'} ${node} 为根。中序左边有 ${cut} 个结点，右边有 ${middle.length - cut - 1} 个。`,
       output: [],
       lists: [

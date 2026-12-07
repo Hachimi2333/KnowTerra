@@ -63,19 +63,39 @@ class TreeRepresentationBlock(BaseModel):
         return self
 
 
-class TraversalPrediction(BaseModel):
-    node: ShortText
+class Prediction(BaseModel):
     question: BodyText
     options: tuple[ShortText, ShortText]
     answer_index: Literal[0, 1]
     explanation: BodyText
 
+    @model_validator(mode="after")
+    def distinct_options(self):
+        if self.options[0] == self.options[1]:
+            raise ValueError("Prediction options must be distinct")
+        return self
 
-class TraversalCodeLines(BaseModel):
-    enter: PageNumber
-    visit: PageNumber
-    after_left: PageNumber
-    finish: PageNumber
+
+class PredictionBlock(Prediction):
+    type: Literal["prediction"]
+    title: ShortText
+
+
+TraversalPhase = Literal["enter", "visit", "after_left", "finish", "check", "pushed", "processed", "split"]
+TRAVERSAL_PHASES = {
+    "orders": {"enter", "visit", "after_left", "finish"},
+    "expression": {"enter", "visit", "after_left", "finish"},
+    "leaves": {"enter", "check", "after_left", "finish"},
+    "height": {"enter", "after_left", "finish"},
+    "stack": {"pushed", "processed"},
+    "queue": {"pushed", "processed"},
+    "reconstruct": {"split"},
+}
+
+
+class TraversalPrediction(Prediction):
+    node: ShortText
+    phase: TraversalPhase = "after_left"
 
 
 class BinaryTraversalBlock(BaseModel):
@@ -87,7 +107,7 @@ class BinaryTraversalBlock(BaseModel):
     labels: dict[ShortText, ShortText] = Field(default_factory=dict)
     default_order: Literal["pre", "in", "post"] = "pre"
     prediction: TraversalPrediction | None = None
-    code_lines: TraversalCodeLines | None = None
+    code_lines: dict[TraversalPhase, PageNumber] | None = None
 
     @model_validator(mode="after")
     def valid_binary_tree(self):
@@ -101,19 +121,22 @@ class BinaryTraversalBlock(BaseModel):
             pending.extend(child for child in self.children[node] if child is not None)
         if seen != self.children.keys() or not self.labels.keys() <= seen:
             raise ValueError("Unknown or unreachable binary tree nodes")
-        if self.prediction and (
-            self.mode != "orders" or self.prediction.node not in seen
-            or self.children[self.prediction.node][0] is None
-            or len(set(self.prediction.options)) != 2
-        ):
-            raise ValueError("Prediction must name a traversal node with a left child and two distinct options")
-        if self.code_lines and self.mode != "orders":
-            raise ValueError("Traversal code lines require recursive traversal")
+        phases = TRAVERSAL_PHASES[self.mode]
+        if self.mode == "stack" and self.default_order != "in":
+            phases = phases - {"pushed"}
+        if self.mode in {"orders", "expression"} and self.default_order != "pre":
+            phases = phases - {"visit"}
+        if self.prediction and (self.prediction.node not in seen or self.prediction.phase not in phases):
+            raise ValueError("Prediction must name an existing node and a phase produced by the selected traversal")
+        if self.prediction and self.mode == "queue" and self.prediction.phase == "pushed" and self.prediction.node != self.root:
+            raise ValueError("Only the initial queue insertion has its own frame")
+        if self.code_lines and not set(self.code_lines) <= phases:
+            raise ValueError("Traversal highlights must use phases produced by the selected traversal")
         return self
 
 
 Block = Annotated[
-    TextBlock | FormulaBlock | StepsBlock | DiagramBlock | TreeRepresentationBlock | BinaryTraversalBlock,
+    TextBlock | FormulaBlock | StepsBlock | DiagramBlock | TreeRepresentationBlock | BinaryTraversalBlock | PredictionBlock,
     Field(discriminator="type"),
 ]
 
@@ -193,7 +216,7 @@ class LessonPage(BaseModel):
     def valid_traversal_code_lines(self):
         for block in self.blocks:
             if isinstance(block, BinaryTraversalBlock) and block.code_lines:
-                if not self.code or max(block.code_lines.model_dump().values()) > len(self.code.text.splitlines()):
+                if not self.code or max(block.code_lines.values()) > len(self.code.text.splitlines()):
                     raise ValueError("Traversal highlights must point to lines in the original code")
         return self
 
@@ -212,6 +235,7 @@ class LessonQuestion(Quiz):
 class Lesson(BaseModel):
     pages: Annotated[list[LessonPage], Field(min_length=1, max_length=12)]
     goal: ShortText | None = None
+    first_practice_revision: Annotated[int, Field(ge=0)] = 0
     practice: list[Annotated[list[LessonQuestion], Field(min_length=1, max_length=20)]] = Field(default_factory=list, max_length=12)
 
     @model_validator(mode="after")

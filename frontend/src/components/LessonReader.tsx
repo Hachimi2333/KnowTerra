@@ -16,7 +16,7 @@ type UpdateProgress = (projectId: string, nodeId: string, progress: NodeProgress
 type LessonTab = 'reading' | 'lab' | 'practice'
 
 function isExperiment(block: LessonPage['blocks'][number]) {
-  return block.type === 'binary-traversal' || block.type === 'tree-representation'
+  return block.type === 'binary-traversal' || block.type === 'tree-representation' || block.type === 'prediction'
 }
 
 function hasExperiment(page: LessonPage) {

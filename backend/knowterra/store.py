@@ -337,27 +337,37 @@ class Store:
         row = db.execute("SELECT * FROM progress WHERE project_id = ? AND node_id = ?", (project_id, node_id)).fetchone()
         return self.progress_record(row)
 
-    def lesson_attempt(self, project_id, node_id, set_index):
+    def lesson_attempt(self, project_id, node_id, set_index, revision=0):
         with self.connection() as db:
             row = db.execute(
-                "SELECT result FROM lesson_attempts WHERE project_id = ? AND node_id = ? AND set_index = ? ORDER BY rowid DESC LIMIT 1",
-                (project_id, node_id, set_index),
+                """SELECT result FROM lesson_attempts WHERE project_id = ? AND node_id = ? AND set_index = ?
+                   AND coalesce(json_extract(result, '$.revision'), 0) = ? ORDER BY rowid DESC LIMIT 1""",
+                (project_id, node_id, set_index, revision),
             ).fetchone()
-            return json.loads(row["result"]) if row else None
+            return self._lesson_result(row)
 
-    def latest_lesson_attempt(self, project_id, node_id):
+    def latest_lesson_attempt(self, project_id, node_id, first_revision=0):
         with self.connection() as db:
             row = db.execute(
-                "SELECT result FROM lesson_attempts WHERE project_id = ? AND node_id = ? ORDER BY rowid DESC LIMIT 1",
-                (project_id, node_id),
+                """SELECT result FROM lesson_attempts WHERE project_id = ? AND node_id = ?
+                   AND coalesce(json_extract(result, '$.revision'), 0) =
+                       CASE WHEN set_index = 0 THEN ? ELSE 0 END ORDER BY rowid DESC LIMIT 1""",
+                (project_id, node_id, first_revision),
             ).fetchone()
-            return json.loads(row["result"]) if row else None
+            return self._lesson_result(row)
 
-    def save_lesson_attempt(self, project_id, node_id, set_index, result):
+    @staticmethod
+    def _lesson_result(row):
+        if not row:
+            return None
+        data = json.loads(row["result"])
+        return data["answers"] if isinstance(data, dict) else data
+
+    def save_lesson_attempt(self, project_id, node_id, set_index, result, revision=0):
         with self.connection() as db:
             db.execute(
                 "INSERT INTO lesson_attempts (project_id, node_id, set_index, result) VALUES (?, ?, ?, ?)",
-                (project_id, node_id, set_index, json.dumps(result, ensure_ascii=False)),
+                (project_id, node_id, set_index, json.dumps({"revision": revision, "answers": result}, ensure_ascii=False)),
             )
             return self._write_progress(db, project_id, node_id, "answer", all(item["correct"] for item in result))
 

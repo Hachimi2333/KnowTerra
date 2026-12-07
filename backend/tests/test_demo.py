@@ -88,7 +88,9 @@ class ModelStub(BaseHTTPRequestHandler):
                     {"id": "experiment", "stage": "interact", "title": "还原孩子列表", "introduction": "按直接连线点名。", "sources": [ref],
                      "images": [{"source": ref, "caption": "原课件图"}] if isinstance(entry, list) else [],
                      "blocks": [{"type": "tree-representation", "title": "点名", "root": "A",
-                                 "children": {"A": ["B"], "B": []}, "challenge_node": "A"}]},
+                                 "children": {"A": ["B"], "B": []}, "challenge_node": "A"},
+                                {"type": "prediction", "title": "先猜这一层", "question": "沿一条边从 A 能到谁？",
+                                 "options": ["B", "A"], "answer_index": 0, "explanation": "边 A→B 直接相连。"}]},
                     {"id": "review", "stage": "warning", "title": "区分孩子和后代", "introduction": "沿两条边才到的是后代。", "sources": [ref]},
                 ],
                 "coverage": {} if getattr(self.server, "omit_coverage", False) else {"children": "rule"},
@@ -321,12 +323,17 @@ class DemoTests(unittest.TestCase):
             project = client.get(base).json()
             nodes = [node for region in project["regions"] for node in region["nodes"]]
             self.assertEqual(len(nodes), 12)
+            for node in nodes:
+                pages = node["lesson"]["pages"]
+                self.assertTrue({"why", "what", "how", "interact", "warning"} <= {page["stage"] for page in pages}, node["id"])
+                self.assertTrue(any(block.get("prediction") for page in pages for block in page["blocks"]), node["id"])
+                self.assertTrue(pages[-1]["next_node_id"], node["id"])
             self.assertEqual({ref["page"] for node in nodes for ref in node["source_refs"]}, set(range(1, 18)))
             self.assertEqual(project["materials"][0]["page_count"], 17)
             self.assertEqual([child["id"] for child in project["exploration_map"]["children"][-1]["children"]],
                              ["compute-map", "expression-map", "rebuild-map"])
             block = next(block for node in nodes if node["id"] == "rebuild-tree"
-                         for page in node["lesson"]["pages"] for block in page["blocks"])
+                         for page in node["lesson"]["pages"] for block in page["blocks"] if block["type"] == "binary-traversal")
             self.assertEqual(block["children"]["i"], [None, "j"])
             preorder = next(node for node in nodes if node["id"] == "traversal-pre")
             preorder_pages = {page["id"]: page for page in preorder["lesson"]["pages"]}
@@ -339,12 +346,30 @@ class DemoTests(unittest.TestCase):
             self.assertIn("返回", result["result"][0]["hint"])
             self.assertFalse(result["progress"]["explored"])
             practice = f"{base}/nodes/rebuild-tree"
+            with closing(sqlite3.connect(self.database)) as db, db:
+                db.execute(
+                    "INSERT INTO lesson_attempts (project_id, node_id, set_index, result) VALUES (?, ?, ?, ?)",
+                    ("binary-tree-traversal", "rebuild-tree", 0, json.dumps([{"correct": True}])),
+                )
+                db.execute(
+                    "INSERT INTO lesson_attempts (project_id, node_id, set_index, result) VALUES (?, ?, ?, ?)",
+                    ("binary-tree-traversal", "rebuild-tree", 1, json.dumps([{"correct": True}])),
+                )
+                db.execute(
+                    "INSERT INTO progress VALUES (?, ?, ?, ?, ?, ?)",
+                    ("binary-tree-traversal", "rebuild-tree", 1, 1, 1, None),
+                )
+            self.assertIsNone(client.get(f"{practice}/practice/0").json()["result"])
+            self.assertTrue(client.get(f"{practice}/practice/1").json()["result"][0]["correct"])
+            self.assertTrue(client.get(base).json()["progress"]["rebuild-tree"]["mastered"])
+            with closing(sqlite3.connect(self.database)) as db, db:
+                db.execute("UPDATE progress SET explored = 0, mastered = 0 WHERE node_id = 'rebuild-tree'")
             self.assertEqual(len(client.get(f"{practice}/practice/1").json()["questions"]), 3)
-            submission = client.post(f"{practice}/practice/0", json={"options": [0, 2, 0]}).json()
+            submission = client.post(f"{practice}/practice/0", json={"options": [1, 0, 2, 0]}).json()
             self.assertFalse(submission["progress"]["explored"])
-            self.assertIn("中序左段", submission["result"][0]["hint"])
+            self.assertIn("中序左段", submission["result"][1]["hint"])
             self.assertEqual(client.get(f"{practice}/lesson-review").json()["page"], "lab")
-            self.assertTrue(client.post(f"{practice}/practice/0", json={"options": [1, 2, 0]}).json()["progress"]["explored"])
+            self.assertTrue(client.post(f"{practice}/practice/0", json={"options": [1, 1, 2, 0]}).json()["progress"]["explored"])
 
     def test_offline_example_errors_and_legacy_migration(self):
         with TestClient(create_app(Settings(database=self.database))) as client:

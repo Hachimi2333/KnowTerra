@@ -1,4 +1,5 @@
 import { BinaryTraversal } from './BinaryTraversal'
+import { PredictionExercise } from './PredictionPrompt'
 import { TreeRepresentation } from './TreeRepresentation'
 import { LessonText } from './LessonText'
 import {
@@ -45,6 +46,8 @@ export function DocumentSection({ block, onLine, codeText }: {
 
       {block.type === 'binary-traversal' ? (
         <BinaryTraversal block={block} onLine={onLine} codeText={codeText} />
+      ) : block.type === 'prediction' ? (
+        <PredictionExercise prediction={block} />
       ) : block.type === 'tree-representation' ? (
         <TreeRepresentation key={block.root} root={block.root} children={block.children} challengeNode={block.challenge_node} />
       ) : block.type === 'steps' || block.type === 'diagram' ? (
