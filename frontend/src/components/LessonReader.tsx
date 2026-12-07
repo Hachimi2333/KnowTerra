@@ -34,18 +34,21 @@ function ReadingPage({ project, page, onRelated, onSource, experiment, onOpenLab
   const linkedTraversal = experiment && page.code
     ? page.blocks.find(block => block.type === 'binary-traversal' && block.code_lines)
     : undefined
+  const showExperimentContext = experiment && page.stage === 'interact'
+  const blocks = showExperimentContext
+    ? page.blocks
+    : page.blocks.filter(block => isExperiment(block) === Boolean(experiment))
   const related = project.regions.flatMap(region => region.nodes).find(node => node.id === page.next_node_id)
   return (
     <article className="space-y-5">
       {page.stage && <Badge variant="secondary">{stageLabels[page.stage]}</Badge>}
       <h3 className="text-xl font-semibold">{page.title}</h3>
       <LessonText className="text-base leading-8" text={page.introduction} />
-      {!experiment && page.images.map((slide, index) =>
+      {(!experiment || showExperimentContext) && page.images.map((slide, index) =>
         <AnnotatedSlide key={index} projectId={project.id} slide={slide} />
       )}
       {experiment && page.trace && <SearchTrace trace={page.trace} onLine={setActiveLine} />}
-      {page.blocks.filter(block => isExperiment(block) === Boolean(experiment))
-        .map((block, index) => <DocumentSection key={index} block={block}
+      {blocks.map((block, index) => <DocumentSection key={index} block={block}
           onLine={block === linkedTraversal ? setActiveLine : undefined}
           codeText={block === linkedTraversal ? page.code?.text : undefined} />)}
       {page.code && (!experiment || page.trace || linkedTraversal) && (

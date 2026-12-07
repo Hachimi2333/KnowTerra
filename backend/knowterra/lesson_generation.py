@@ -72,6 +72,8 @@ introduction 简短，能在组件里呈现的过程就放在合适组件里。
   中序栈可用 pushed（入栈后），重建可用 split（切开区段）。同页确有原代码时，code_lines 可将这些事件映射到真实行号。
 - prediction: {type:"prediction",title,question,options:[选项一,选项二],answer_index,explanation}。
   放在 interact 页，用于公式推导、图例或一般概念等无法使用上述二叉树实验的预测。
+  同页在此块之前放 text 或 steps，显示可供作答的输入和预测前状态。prediction 点击后只显示文字解析，
+  解析用具体数值或短句描述状态改变。只有确实提供相应组件时，才可提示学生会看到动态更新、图形高亮或代码联动。
 - trace: {values:[升序整数,...],target:整数}，仅用于二分查找。
 - images: [{source,caption,notes:[{label,detail,x,y}]}]，仅当提供了页面图像时引用该图，x/y 为百分比坐标；
   能确定图中位置才给批注。code: {source,text,notes:[{line,detail}]}，只引用原文里真实、可逐行核对的代码。
