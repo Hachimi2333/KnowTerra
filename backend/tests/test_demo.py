@@ -67,7 +67,14 @@ class ModelStub(BaseHTTPRequestHandler):
         self.server.requests.append((self.path, self.headers.get("Authorization"), request))
         messages = request["messages"]
         context = messages[-1]["content"]
-        if "重构为可以自学的理工科微课" in messages[0]["content"]:
+        if "先提取微课证据" in messages[0]["content"]:
+            entry = messages[1]["content"]
+            task = json.loads(entry[0]["text"] if isinstance(entry, list) else entry)
+            source = task["课件依据"][0]
+            ref = {key: source[key] for key in ("material_id", "page")}
+            excerpt = "课件没有这句文字" if getattr(self.server, "invent_evidence", False) else source["text"].splitlines()[0]
+            content = {"facts": [{"id": "children", "detail": "根据直接相连的边判断孩子。", "source": ref, "excerpt": excerpt}]}
+        elif "重构为可以自学的理工科微课" in messages[0]["content"]:
             entry = messages[1]["content"]
             task = json.loads(entry[0]["text"] if isinstance(entry, list) else entry)
             ref = {key: task["课件依据"][0][key] for key in ("material_id", "page")}
@@ -77,11 +84,14 @@ class ModelStub(BaseHTTPRequestHandler):
                 "goal": "能判定二叉树的直接子结点。",
                 "pages": [
                     {"id": "why", "stage": "why", "title": "先找直接孩子", "introduction": "先看哪些结点直接相连。", "sources": [ref]},
+                    {"id": "rule", "stage": "what", "title": "直接孩子怎么找", "introduction": "只沿一条边找下一层。", "sources": [ref]},
                     {"id": "experiment", "stage": "interact", "title": "还原孩子列表", "introduction": "按直接连线点名。", "sources": [ref],
                      "images": [{"source": ref, "caption": "原课件图"}] if isinstance(entry, list) else [],
                      "blocks": [{"type": "tree-representation", "title": "点名", "root": "A",
                                  "children": {"A": ["B"], "B": []}, "challenge_node": "A"}]},
+                    {"id": "review", "stage": "warning", "title": "区分孩子和后代", "introduction": "沿两条边才到的是后代。", "sources": [ref]},
                 ],
+                "coverage": {} if getattr(self.server, "omit_coverage", False) else {"children": "rule"},
                 "practice": [[{"question": "A 的直接孩子是谁？", "options": ["B", "A"], "answer_index": 0,
                                "explanation": "从 A 只沿一条边到 B。", "review_page": "experiment",
                                "feedback": [None, "根不属于自己的孩子。"]}]],
@@ -270,18 +280,28 @@ class DemoTests(unittest.TestCase):
                     asset = self.database.parent / "course-assets" / project["id"] / project["materials"][0]["id"] / "2.png"
                     asset.parent.mkdir(parents=True, exist_ok=True)
                     asset.write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j2ioAAAAASUVORK5CYII="))
+                    provider.invent_evidence = True
+                    self.assertEqual(client.post(f"{base}/lesson").status_code, 502)
+                    provider.invent_evidence = False
+                    provider.omit_coverage = True
+                    self.assertEqual(client.post(f"{base}/lesson").status_code, 502)
+                    provider.omit_coverage = False
                     provider.invent_lesson_source = True
                     self.assertEqual(client.post(f"{base}/lesson").status_code, 502)
                     provider.invent_lesson_source = False
                     build = client.post(f"{base}/lesson")
                     self.assertEqual(build.status_code, 200, build.text)
                     lesson = build.json()["regions"][0]["nodes"][0]["lesson"]
-                    self.assertEqual([page["stage"] for page in lesson["pages"]], ["why", "interact"])
-                    self.assertEqual(lesson["pages"][1]["blocks"][0]["challenge_node"], "A")
-                    self.assertEqual(lesson["pages"][1]["images"][0]["source"]["page"], 2)
+                    self.assertEqual([page["stage"] for page in lesson["pages"]], ["why", "what", "interact", "warning"])
+                    self.assertEqual(lesson["pages"][2]["blocks"][0]["challenge_node"], "A")
+                    self.assertEqual(lesson["pages"][2]["images"][0]["source"]["page"], 2)
                     self.assertNotIn("practice", lesson)
                     request = provider.requests[-1][2]
                     self.assertEqual(request["messages"][1]["content"][-1]["type"], "image_url")
+                    extraction = provider.requests[-2][2]
+                    self.assertIn("先提取微课证据", extraction["messages"][0]["content"])
+                    self.assertEqual(json.loads(request["messages"][1]["content"][0]["text"])
+                                     ["已核对出处的证据"]["facts"][0]["id"], "children")
                     self.assertEqual(client.post(f"{base}/practice/0", json={"options": [1]}).json()["result"][0]["hint"],
                                      "根不属于自己的孩子。")
                     self.assertEqual(client.get(f"{base}/lesson-review").json(),
@@ -308,6 +328,16 @@ class DemoTests(unittest.TestCase):
             block = next(block for node in nodes if node["id"] == "rebuild-tree"
                          for page in node["lesson"]["pages"] for block in page["blocks"])
             self.assertEqual(block["children"]["i"], [None, "j"])
+            preorder = next(node for node in nodes if node["id"] == "traversal-pre")
+            preorder_pages = {page["id"]: page for page in preorder["lesson"]["pages"]}
+            guided = preorder_pages["lab"]["blocks"][0]
+            self.assertEqual(guided["prediction"]["node"], "B")
+            self.assertIn("BT->Right", preorder_pages["lab"]["code"]["text"].splitlines()[guided["code_lines"]["after_left"] - 1])
+            transfer = f"{base}/nodes/traversal-pre"
+            result = client.post(f"{transfer}/practice/0", json={"options": [0, 1, 2]}).json()
+            self.assertEqual(result["result"][0]["review_page"], "return")
+            self.assertIn("返回", result["result"][0]["hint"])
+            self.assertFalse(result["progress"]["explored"])
             practice = f"{base}/nodes/rebuild-tree"
             self.assertEqual(len(client.get(f"{practice}/practice/1").json()["questions"]), 3)
             submission = client.post(f"{practice}/practice/0", json={"options": [0, 2, 0]}).json()

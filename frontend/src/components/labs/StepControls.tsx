@@ -7,9 +7,10 @@ interface StepControlsProps {
   step: number
   length: number
   onChange: (step: number) => void
+  nextDisabled?: boolean
 }
 
-export function StepControls({ step, length, onChange }: StepControlsProps) {
+export function StepControls({ step, length, onChange, nextDisabled }: StepControlsProps) {
   if (length <= 1) return null
   return (
     <div className="flex items-center gap-2 pt-2">
@@ -50,7 +51,7 @@ export function StepControls({ step, length, onChange }: StepControlsProps) {
           size="icon-sm"
           variant="outline"
           aria-label="下一步"
-          disabled={step === length - 1}
+          disabled={nextDisabled || step === length - 1}
           onClick={() => onChange(step + 1)}
         >
           <ChevronRight className="size-3.5" />

@@ -31,6 +31,9 @@ function ReadingPage({ project, page, onRelated, onSource, experiment, onOpenLab
   onSource: (materialId: string, page: number) => void
 }) {
   const [activeLine, setActiveLine] = useState<number | null>(null)
+  const linkedTraversal = experiment && page.code
+    ? page.blocks.find(block => block.type === 'binary-traversal' && block.code_lines)
+    : undefined
   const related = project.regions.flatMap(region => region.nodes).find(node => node.id === page.next_node_id)
   return (
     <article className="space-y-5">
@@ -41,9 +44,13 @@ function ReadingPage({ project, page, onRelated, onSource, experiment, onOpenLab
         <AnnotatedSlide key={index} projectId={project.id} slide={slide} />
       )}
       {experiment && page.trace && <SearchTrace trace={page.trace} onLine={setActiveLine} />}
-      {page.code && (!experiment || page.trace) && <AnnotatedCode projectId={project.id} sourceCode={page.code} activeLine={activeLine} onLine={setActiveLine} />}
       {page.blocks.filter(block => isExperiment(block) === Boolean(experiment))
-        .map((block, index) => <DocumentSection key={index} block={block} />)}
+        .map((block, index) => <DocumentSection key={index} block={block}
+          onLine={block === linkedTraversal ? setActiveLine : undefined}
+          codeText={block === linkedTraversal ? page.code?.text : undefined} />)}
+      {page.code && (!experiment || page.trace || linkedTraversal) && (
+        <AnnotatedCode projectId={project.id} sourceCode={page.code} activeLine={activeLine} onLine={setActiveLine} />
+      )}
       {onOpenLab && hasExperiment(page) && <Button onClick={onOpenLab}>打开本页实验</Button>}
       {page.sources && page.sources.length > 0 && (
         <div className="flex flex-wrap gap-2" aria-label="课件依据">

@@ -63,6 +63,21 @@ class TreeRepresentationBlock(BaseModel):
         return self
 
 
+class TraversalPrediction(BaseModel):
+    node: ShortText
+    question: BodyText
+    options: tuple[ShortText, ShortText]
+    answer_index: Literal[0, 1]
+    explanation: BodyText
+
+
+class TraversalCodeLines(BaseModel):
+    enter: PageNumber
+    visit: PageNumber
+    after_left: PageNumber
+    finish: PageNumber
+
+
 class BinaryTraversalBlock(BaseModel):
     type: Literal["binary-traversal"]
     title: ShortText
@@ -71,6 +86,8 @@ class BinaryTraversalBlock(BaseModel):
     children: dict[ShortText, tuple[ShortText | None, ShortText | None]] = Field(min_length=1, max_length=40)
     labels: dict[ShortText, ShortText] = Field(default_factory=dict)
     default_order: Literal["pre", "in", "post"] = "pre"
+    prediction: TraversalPrediction | None = None
+    code_lines: TraversalCodeLines | None = None
 
     @model_validator(mode="after")
     def valid_binary_tree(self):
@@ -84,6 +101,14 @@ class BinaryTraversalBlock(BaseModel):
             pending.extend(child for child in self.children[node] if child is not None)
         if seen != self.children.keys() or not self.labels.keys() <= seen:
             raise ValueError("Unknown or unreachable binary tree nodes")
+        if self.prediction and (
+            self.mode != "orders" or self.prediction.node not in seen
+            or self.children[self.prediction.node][0] is None
+            or len(set(self.prediction.options)) != 2
+        ):
+            raise ValueError("Prediction must name a traversal node with a left child and two distinct options")
+        if self.code_lines and self.mode != "orders":
+            raise ValueError("Traversal code lines require recursive traversal")
         return self
 
 
@@ -163,6 +188,14 @@ class LessonPage(BaseModel):
     code: LessonCode | None = None
     blocks: list[Block] = Field(default_factory=list)
     trace: BinarySearchTrace | None = None
+
+    @model_validator(mode="after")
+    def valid_traversal_code_lines(self):
+        for block in self.blocks:
+            if isinstance(block, BinaryTraversalBlock) and block.code_lines:
+                if not self.code or max(block.code_lines.model_dump().values()) > len(self.code.text.splitlines()):
+                    raise ValueError("Traversal highlights must point to lines in the original code")
+        return self
 
 
 class LessonQuestion(Quiz):

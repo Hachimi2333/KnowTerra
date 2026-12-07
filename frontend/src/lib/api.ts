@@ -39,7 +39,9 @@ export interface NodeProgress {
 export type Block =
   | { type: 'binary-traversal'; title: string; root: string; children: Record<string, [string | null, string | null]>;
       mode: 'orders' | 'stack' | 'queue' | 'leaves' | 'height' | 'expression' | 'reconstruct';
-      labels?: Record<string, string>; default_order?: 'pre' | 'in' | 'post' }
+      labels?: Record<string, string>; default_order?: 'pre' | 'in' | 'post';
+      prediction?: { node: string; question: string; options: [string, string]; answer_index: 0 | 1; explanation: string } | null;
+      code_lines?: Record<'enter' | 'visit' | 'after_left' | 'finish', number> | null }
   | { type: 'tree-representation'; title: string; root: string; children: Record<string, string[]>; challenge_node?: string | null }
   | { type: 'text'; title: string; text: string }
   | { type: 'formula'; title: string; latex: string; text: string }

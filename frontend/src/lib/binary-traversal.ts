@@ -5,6 +5,7 @@ export type Tree = { root: string; children: TreeChildren }
 export interface Frame {
   node: string
   action: string
+  phase?: 'enter' | 'visit' | 'after_left' | 'finish'
   output: string[]
   pending?: string[]
   heights?: Record<string, number>
@@ -29,7 +30,8 @@ export function recursiveFrames(tree: Tree, order: Order, mode: 'orders' | 'leav
   const output: string[] = []
   const heights: Record<string, number> = {}
   const label = (node: string) => Object.hasOwn(labels, node) ? labels[node] : node
-  const push = (node: string, action: string) => frames.push({ node, action, output: [...output], heights: { ...heights } })
+  const push = (node: string, action: string, phase?: Frame['phase']) =>
+    frames.push({ node, action, phase, output: [...output], heights: { ...heights } })
   function visit(node: string | null): number {
     if (node === null) return 0
     const [left, right] = tree.children[node]
@@ -37,7 +39,7 @@ export function recursiveFrames(tree: Tree, order: Order, mode: 'orders' | 'leav
     const operator = mode === 'expression' && (left !== null || right !== null)
     const preorder = (mode === 'orders' || mode === 'expression') && order === 'pre'
     push(node, preorder ? `进入 ${named}。下一步先输出当前结点，再处理它的左子树。` :
-      `进入 ${named}。先看左孩子，完成左边后回到当前结点。`)
+      `进入 ${named}。先看左孩子，完成左边后回到当前结点。`, 'enter')
     if (mode === 'leaves') {
       if (left === null && right === null) {
         output.push(named)
@@ -47,11 +49,11 @@ export function recursiveFrames(tree: Tree, order: Order, mode: 'orders' | 'leav
     if (mode === 'expression' && order === 'in' && operator) output.push('(')
     if ((mode === 'orders' || mode === 'expression') && order === 'pre') {
       output.push(named)
-      push(node, `进入时访问 ${named}。`)
+      push(node, `进入时访问 ${named}。`, 'visit')
     }
     const l = visit(left)
     if ((mode === 'orders' || mode === 'expression') && order === 'in') output.push(named)
-    push(node, `左树处理完毕，回到 ${named}。${(mode === 'orders' || mode === 'expression') && order === 'in' ? '此时输出它。' : ''}`)
+    push(node, `左树处理完毕，回到 ${named}。${(mode === 'orders' || mode === 'expression') && order === 'in' ? '此时输出它。' : ''}`, 'after_left')
     const r = visit(right)
     const height = Math.max(l, r) + 1
     if (mode === 'height') {
@@ -60,7 +62,7 @@ export function recursiveFrames(tree: Tree, order: Order, mode: 'orders' | 'leav
     } else {
       if ((mode === 'orders' || mode === 'expression') && order === 'post') output.push(named)
       if (mode === 'expression' && order === 'in' && operator) output.push(')')
-      push(node, `从 ${named} 返回。${(mode === 'orders' || mode === 'expression') && order === 'post' ? '两侧已完成，现在输出它。' : ''}`)
+      push(node, `从 ${named} 返回。${(mode === 'orders' || mode === 'expression') && order === 'post' ? '两侧已完成，现在输出它。' : ''}`, 'finish')
     }
     return height
   }

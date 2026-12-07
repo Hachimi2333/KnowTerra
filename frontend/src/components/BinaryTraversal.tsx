@@ -94,12 +94,17 @@ const instructions: Record<TraversalBlock['mode'], string> = {
 
 const split = (text: string) => text.trim().split(/[\s,，]+/).filter(Boolean)
 
-export function BinaryTraversal({ block }: { block: TraversalBlock }) {
+export function BinaryTraversal({ block, onLine, codeText }: {
+  block: TraversalBlock
+  onLine?: (line: number | null) => void
+  codeText?: string
+}) {
   const base = useMemo(() => ({ root: block.root, children: block.children }), [block.root, block.children])
   const startOrder = block.mode === 'reconstruct' && block.default_order !== 'post' ? 'pre' : block.default_order ?? 'pre'
   const [order, setOrder] = useState<Order>(startOrder)
   const [swapped, setSwapped] = useState(false)
   const [index, setIndex] = useState(0)
+  const [answer, setAnswer] = useState<number | null>(null)
   const [input, setInput] = useState(() => ordered(base, startOrder).join(' '))
   const [middle, setMiddle] = useState(() => ordered(base, 'in').join(' '))
   const [submitted, setSubmitted] = useState(() => ({ input: ordered(base, startOrder), middle: ordered(base, 'in') }))
@@ -120,7 +125,23 @@ export function BinaryTraversal({ block }: { block: TraversalBlock }) {
   }, [rebuilt, block.mode, block.labels, tree, order])
   const activeIndex = Math.min(index, frames.length - 1)
   const frame = frames[activeIndex]
+  const guided = order === startOrder && !swapped
+  const prediction = guided ? block.prediction : null
+  const checkpoint = prediction ? frames.findIndex(item => item.node === prediction.node && item.phase === 'after_left') : -1
+  const atCheckpoint = checkpoint >= 0 && activeIndex === checkpoint
+  const phase = frame?.phase
+  const codeLine = guided && phase && (!atCheckpoint || answer !== null) ? block.code_lines?.[phase] ?? null : null
+  const currentCode = codeLine === null ? undefined : codeText?.split('\n')[codeLine - 1]?.trim()
+  useEffect(() => {
+    onLine?.(codeLine)
+  }, [codeLine, onLine])
+
   if (!frame) return null
+
+  function move(next: number) {
+    if (next === 0) setAnswer(null)
+    setIndex(checkpoint >= 0 && answer === null ? Math.min(next, checkpoint) : next)
+  }
 
   function changeOrder(value: string) {
     if (value !== 'pre' && value !== 'in' && value !== 'post') return
@@ -152,7 +173,9 @@ export function BinaryTraversal({ block }: { block: TraversalBlock }) {
   const height = block.mode === 'height'
   return (
     <div className="space-y-3" aria-label={block.title}>
-      <p className="text-sm leading-relaxed">{instructions[block.mode]}</p>
+      <p className="text-sm leading-relaxed">{prediction
+        ? '先走到左子树返回的那一步，预测接下来会执行什么。对照树上高亮的结点、输出栏和下方代码。'
+        : instructions[block.mode]}</p>
       <div className="terra-binary-workspace grid gap-3">
         <div className="min-w-0 space-y-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -178,9 +201,17 @@ export function BinaryTraversal({ block }: { block: TraversalBlock }) {
             </form>
           )}
           {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
-          <StepControls step={activeIndex} length={frames.length} onChange={setIndex} />
+          {checkpoint >= 0 && <Button size="sm" variant="outline" onClick={() => move(checkpoint)}>跳到预测点</Button>}
+          <StepControls step={activeIndex} length={frames.length} onChange={move} nextDisabled={atCheckpoint && answer === null} />
           <div className="space-y-2 rounded-md border p-3 text-sm" aria-live="polite">
             <p>{frame.action}</p>
+            {codeLine !== null && (
+              <p className="text-muted-foreground">
+                原代码第 {codeLine} 行{currentCode && (
+                  <code className="ml-2 break-all rounded bg-muted px-1 py-0.5 text-foreground">{currentCode}</code>
+                )}
+              </p>
+            )}
             {frame.pending && (
               <p>{block.mode === 'queue' ? '队首 → 队尾' : '栈底 → 栈顶'} · {frame.pending.join(' → ') || '空'}</p>
             )}
@@ -190,6 +221,21 @@ export function BinaryTraversal({ block }: { block: TraversalBlock }) {
               {frame.output.length ? frame.output.map((value, i) => <Badge key={i} variant="secondary">{value}</Badge>) : <span>空</span>}
             </div>}
           </div>
+          {prediction && atCheckpoint && (
+            <section className="space-y-3 rounded-md border p-3 text-sm" aria-label="停一下，先预测">
+              <p className="font-medium">{prediction.question}</p>
+              <div className="flex flex-wrap gap-2">
+                {prediction.options.map((option, optionIndex) => (
+                  <Button key={option} variant="outline" size="sm" aria-pressed={answer === optionIndex}
+                    onClick={() => setAnswer(optionIndex)}>{option}</Button>
+                ))}
+              </div>
+              {answer !== null && <p role="status">
+                <strong>{answer === prediction.answer_index ? '预测正确。' : '看看程序从哪里继续。'}</strong>
+                {prediction.explanation}
+              </p>}
+            </section>
+          )}
         </div>
         <ReactFlowProvider>
           <TreeDiagram tree={rebuilt?.tree ?? tree} active={frame.node} labels={block.labels ?? {}} heights={height ? frame.heights : undefined}
