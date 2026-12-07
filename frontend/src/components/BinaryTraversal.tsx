@@ -1,4 +1,3 @@
-import dagre from '@dagrejs/dagre'
 import { MarkerType, Position, ReactFlow, ReactFlowProvider, useReactFlow, type Edge, type Node } from '@xyflow/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -18,40 +17,53 @@ function TreeDiagram({ tree, active, visible, labels, heights }: {
   const container = useRef<HTMLDivElement>(null)
   const { fitView } = useReactFlow()
   const layout = useMemo(() => {
-    const graph = new dagre.graphlib.Graph()
-    graph.setGraph({ rankdir: 'TB', nodesep: 24, ranksep: 42 })
-    graph.setDefaultEdgeLabel(() => ({}))
+    const positions = new Map<string, { x: number; y: number }>()
     const links: Edge[] = []
-    for (const id of Object.keys(tree.children)) graph.setNode(id, { width: 74, height: 32 })
-    for (const [id, children] of Object.entries(tree.children)) {
-      children.forEach((child, index) => {
-        if (child === null) return
-        graph.setEdge(id, child)
-        links.push({ id: child, source: id, target: child, label: index === 0 ? '左' : '右',
-          markerEnd: { type: MarkerType.ArrowClosed }, labelStyle: { fill: 'var(--foreground)' } })
-      })
+    let column = 0
+    function place(id: string | null, depth: number) {
+      if (id === null) return
+      const [left, right] = tree.children[id]
+      place(left, depth + 1)
+      // Inorder columns keep every left subtree to its parent's left, even if the right slot is empty.
+      positions.set(id, { x: column++ * 86, y: depth * 76 })
+      place(right, depth + 1)
+      for (const [child, label] of [[left, '左'], [right, '右']] as const) {
+        if (child === null) continue
+        links.push({
+          id: child, source: id, target: child, type: 'straight', label,
+          style: { stroke: 'var(--muted-foreground)' },
+          markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--muted-foreground)' },
+          labelStyle: { fill: 'var(--foreground)' },
+        })
+      }
     }
-    dagre.layout(graph)
-    return { graph, links }
+    place(tree.root, 0)
+    return { positions, links }
   }, [tree])
 
   useEffect(() => {
     const element = container.current
     if (!element) return
-    const fit = () => { requestAnimationFrame(() => void fitView({ padding: 0.17 })) }
+    let frame: number
+    const fit = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => void fitView({ padding: 0.17 }))
+    }
     fit()
     const resize = new ResizeObserver(fit)
     resize.observe(element)
-    return () => resize.disconnect()
+    return () => {
+      resize.disconnect()
+      cancelAnimationFrame(frame)
+    }
   }, [layout, fitView])
 
-  const nodes: Node[] = Object.keys(tree.children).map(id => {
-    const position = layout.graph.node(id)
+  const nodes: Node[] = Array.from(layout.positions, ([id, position]) => {
     const show = !visible || visible.has(id)
     const label = Object.hasOwn(labels, id) ? labels[id] : id
     const height = heights && Object.hasOwn(heights, id) ? heights[id] : undefined
     return {
-      id, position: { x: position.x - 37, y: position.y - 16 },
+      id, position,
       sourcePosition: Position.Bottom, targetPosition: Position.Top,
       data: { label: show ? (height === undefined ? label : `${label} · 高 ${height}`) : '？' },
       style: { width: 74, padding: 6, borderColor: id === active ? 'var(--primary)' : 'var(--border)',
@@ -61,10 +73,10 @@ function TreeDiagram({ tree, active, visible, labels, heights }: {
     }
   })
   return (
-    <div ref={container} className="nodrag nowheel h-64 rounded-lg border bg-muted/20" aria-label="程序生成的树图">
+    <div ref={container} className="terra-binary-diagram nodrag nowheel h-64 rounded-lg border bg-muted/20" aria-label="程序生成的树图">
       <ReactFlow nodes={nodes} edges={layout.links.map(edge => ({
         ...edge, hidden: Boolean(visible && !visible.has(edge.target)),
-      }))} fitView minZoom={0.25} maxZoom={1.4} panOnDrag={false} zoomOnScroll={false}
+      }))} fitView minZoom={0.12} maxZoom={1.4} panOnDrag={false} zoomOnScroll={false}
         zoomOnPinch={false} zoomOnDoubleClick={false} preventScrolling={false} nodesDraggable={false} nodesConnectable={false} elementsSelectable={false} />
     </div>
   )
@@ -141,45 +153,49 @@ export function BinaryTraversal({ block }: { block: TraversalBlock }) {
   return (
     <div className="space-y-3" aria-label={block.title}>
       <p className="text-sm leading-relaxed">{instructions[block.mode]}</p>
-      <div className="flex flex-wrap items-center gap-2">
-        {canSwitch && (
-          <ToggleGroup type="single" value={order} onValueChange={changeOrder} variant="outline">
-            <ToggleGroupItem value="pre">先序</ToggleGroupItem>
-            {block.mode !== 'reconstruct' && <ToggleGroupItem value="in">中序</ToggleGroupItem>}
-            <ToggleGroupItem value="post">后序</ToggleGroupItem>
-          </ToggleGroup>
-        )}
-        {block.mode !== 'reconstruct' && block.mode !== 'expression' && (
-          <Button size="sm" variant="outline" aria-pressed={swapped}
-            onClick={() => { setSwapped(!swapped); setIndex(0) }}>交换根的左右子树</Button>
-        )}
+      <div className="terra-binary-workspace grid gap-3">
+        <div className="min-w-0 space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {canSwitch && (
+              <ToggleGroup type="single" value={order} onValueChange={changeOrder} variant="outline">
+                <ToggleGroupItem value="pre">先序</ToggleGroupItem>
+                {block.mode !== 'reconstruct' && <ToggleGroupItem value="in">中序</ToggleGroupItem>}
+                <ToggleGroupItem value="post">后序</ToggleGroupItem>
+              </ToggleGroup>
+            )}
+            {block.mode !== 'reconstruct' && block.mode !== 'expression' && (
+              <Button size="sm" variant="outline" aria-pressed={swapped}
+                onClick={() => { setSwapped(!swapped); setIndex(0) }}>交换根的左右子树</Button>
+            )}
+          </div>
+          {rebuilt && (
+            <form className="grid gap-2 sm:grid-cols-2" onSubmit={event => { event.preventDefault(); rebuildInput() }}>
+              <label className="space-y-1 text-sm"><span>{order === 'post' ? '后序' : '先序'}（用空格分隔）</span>
+                <Input value={input} onChange={event => setInput(event.target.value)} /></label>
+              <label className="space-y-1 text-sm"><span>中序（用空格分隔）</span>
+                <Input value={middle} onChange={event => setMiddle(event.target.value)} /></label>
+              <div><Button type="submit" size="sm">用这两条序列重建</Button></div>
+            </form>
+          )}
+          {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
+          <StepControls step={activeIndex} length={frames.length} onChange={setIndex} />
+          <div className="space-y-2 rounded-md border p-3 text-sm" aria-live="polite">
+            <p>{frame.action}</p>
+            {frame.pending && (
+              <p>{block.mode === 'queue' ? '队首 → 队尾' : '栈底 → 栈顶'} · {frame.pending.join(' → ') || '空'}</p>
+            )}
+            {frame.lists?.map(list => <p key={list.name}>{list.name} · {list.values.join(' ') || '空'}</p>)}
+            {!height && !rebuilt && <div className="flex flex-wrap items-center gap-1">
+              <span className="mr-1">输出（已记录）</span>
+              {frame.output.length ? frame.output.map((value, i) => <Badge key={i} variant="secondary">{value}</Badge>) : <span>空</span>}
+            </div>}
+          </div>
+        </div>
+        <ReactFlowProvider>
+          <TreeDiagram tree={rebuilt?.tree ?? tree} active={frame.node} labels={block.labels ?? {}} heights={height ? frame.heights : undefined}
+            visible={rebuilt ? new Set(frames.slice(0, activeIndex + 1).map(item => item.node)) : undefined} />
+        </ReactFlowProvider>
       </div>
-      {rebuilt && (
-        <form className="grid gap-2 sm:grid-cols-2" onSubmit={event => { event.preventDefault(); rebuildInput() }}>
-          <label className="space-y-1 text-sm"><span>{order === 'post' ? '后序' : '先序'}（用空格分隔）</span>
-            <Input value={input} onChange={event => setInput(event.target.value)} /></label>
-          <label className="space-y-1 text-sm"><span>中序（用空格分隔）</span>
-            <Input value={middle} onChange={event => setMiddle(event.target.value)} /></label>
-          <div><Button type="submit" size="sm">用这两条序列重建</Button></div>
-        </form>
-      )}
-      {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
-      <StepControls step={activeIndex} length={frames.length} onChange={setIndex} />
-      <div className="space-y-2 rounded-md border p-3 text-sm" aria-live="polite">
-        <p>{frame.action}</p>
-        {frame.pending && (
-          <p>{block.mode === 'queue' ? '队首 → 队尾' : '栈底 → 栈顶'} · {frame.pending.join(' → ') || '空'}</p>
-        )}
-        {frame.lists?.map(list => <p key={list.name}>{list.name} · {list.values.join(' ') || '空'}</p>)}
-        {!height && !rebuilt && <div className="flex flex-wrap items-center gap-1">
-          <span className="mr-1">输出（已记录）</span>
-          {frame.output.length ? frame.output.map((value, i) => <Badge key={i} variant="secondary">{value}</Badge>) : <span>空</span>}
-        </div>}
-      </div>
-      <ReactFlowProvider>
-        <TreeDiagram tree={rebuilt?.tree ?? tree} active={frame.node} labels={block.labels ?? {}} heights={height ? frame.heights : undefined}
-          visible={rebuilt ? new Set(frames.slice(0, activeIndex + 1).map(item => item.node)) : undefined} />
-      </ReactFlowProvider>
     </div>
   )
 }

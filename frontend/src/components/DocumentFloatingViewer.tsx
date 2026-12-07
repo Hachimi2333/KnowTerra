@@ -1,4 +1,4 @@
-import { MessageSquare, X } from 'lucide-react'
+import { Maximize2, MessageSquare, Minimize2, X } from 'lucide-react'
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -41,6 +41,7 @@ export function DocumentFloatingViewer({
   onProgress,
 }: DocumentFloatingViewerProps) {
   const closeButton = useRef<HTMLButtonElement>(null)
+  const [fullscreen, setFullscreen] = useState(false)
   const [building, setBuilding] = useState(false)
   const [generationError, setGenerationError] = useState('')
 
@@ -71,17 +72,20 @@ export function DocumentFloatingViewer({
   useEffect(() => {
     if (!canCloseOnEscape) return
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented) onClose()
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (fullscreen) setFullscreen(false)
+      else onClose()
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [canCloseOnEscape, onClose])
+  }, [canCloseOnEscape, fullscreen, onClose])
 
   return (
     <div
       className="absolute inset-0 z-20 flex items-center justify-center terra-sanctum-backdrop p-3 sm:p-6"
       role="dialog"
       data-tutor-open={tutorVisible || undefined}
+      data-fullscreen={fullscreen || undefined}
       aria-label={node.title}
       onPointerDown={event => {
         if (event.target === event.currentTarget && event.button === 0) onClose()
@@ -89,7 +93,7 @@ export function DocumentFloatingViewer({
     >
       <Card
         className={`terra-sanctum dark flex max-h-full w-full flex-col gap-0 overflow-hidden py-0 ${node.lesson ? 'h-full max-h-[52rem]' : ''}`}
-        style={{ maxWidth: node.lesson ? "76rem" : "48rem" }}
+        style={{ maxWidth: fullscreen ? undefined : node.lesson ? '76rem' : '48rem' }}
       >
         <div className="terra-sanctum-header flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2.5 sm:px-4">
           <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
@@ -113,6 +117,12 @@ export function DocumentFloatingViewer({
             >
               <MessageSquare className="size-3.5" />
               <span className="hidden sm:inline">关联到问答</span>
+            </Button>
+            <Button type="button" variant="ghost" size="icon-sm" aria-pressed={fullscreen}
+              aria-label={fullscreen ? '退出全屏阅读' : '全屏阅读'}
+              title={fullscreen ? '退出全屏阅读' : '全屏阅读'}
+              onClick={() => setFullscreen(open => !open)}>
+              {fullscreen ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
             </Button>
             <Button
               type="button"

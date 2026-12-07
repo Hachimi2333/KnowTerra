@@ -9,6 +9,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import type { Block } from '@/lib/api'
 import { cn } from '@/lib/utils'
+import { LessonText } from './LessonText'
 import { StepControls } from './labs/StepControls'
 
 type StepContent = Extract<Block, { type: 'steps' | 'diagram' }>
@@ -124,7 +125,7 @@ function FlowDiagram({ items }: { items: Array<{ title: string; text: string }> 
           </CardTitle>
         </CardHeader>
         <CardContent aria-live="polite" className="px-4 text-sm leading-relaxed text-muted-foreground">
-          {items[safeIndex].text}
+          <LessonText text={items[safeIndex].text} />
         </CardContent>
       </Card>
 
@@ -178,7 +179,7 @@ function CompareDiagram({ items }: { items: Array<{ title: string; text: string 
             >
               <CardContent className="space-y-1.5 px-4">
                 <div className="text-sm font-semibold">{item.title}</div>
-                <p className="text-sm leading-relaxed text-muted-foreground">{item.text}</p>
+                <LessonText className="text-sm leading-relaxed text-muted-foreground" text={item.text} />
               </CardContent>
             </Card>
           )
@@ -201,7 +202,7 @@ function CompareDiagram({ items }: { items: Array<{ title: string; text: string 
                 className={cn('cursor-pointer', index === safeIndex && 'bg-muted/60 font-medium')}
               >
                 <TableCell className="text-sm font-medium">{item.title}</TableCell>
-                <TableCell className="text-sm text-muted-foreground">{item.text}</TableCell>
+                <TableCell className="text-sm text-muted-foreground"><LessonText text={item.text} /></TableCell>
               </TableRow>
             ))}
           </TableBody>

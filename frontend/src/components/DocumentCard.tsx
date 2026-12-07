@@ -1,5 +1,6 @@
 import { BinaryTraversal } from './BinaryTraversal'
 import { TreeRepresentation } from './TreeRepresentation'
+import { LessonText } from './LessonText'
 import {
   AlertCircle, CheckCircle2, CircleHelp, FileText, FlaskConical, Layers3,
 } from 'lucide-react'
@@ -7,7 +8,7 @@ import { lazy, Suspense, useRef, useState } from 'react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -55,7 +56,7 @@ export function DocumentSection({ block }: { block: Block }) {
               </CardContent>
             </Card>
           )}
-          <p className="whitespace-pre-line text-[15px] leading-7 text-foreground/90">{block.text}</p>
+          <LessonText className="text-[15px] leading-7 text-foreground/90" text={block.text} />
         </div>
       )}
     </section>
@@ -130,7 +131,7 @@ export function DocumentCard({
         </div>
 
         <CardTitle className="text-2xl font-bold tracking-tight">{node.title}</CardTitle>
-        <p className="whitespace-pre-line text-sm leading-7 text-muted-foreground">{node.summary}</p>
+        <LessonText className="text-sm leading-7 text-muted-foreground" text={node.summary} />
       </CardHeader>
 
       <Tabs value={tab} onValueChange={value => {
@@ -228,9 +229,7 @@ export function DocumentCard({
 
             <Card className="bg-muted/20 py-4 shadow-none">
               <CardHeader className="pb-3">
-                <CardDescription className="text-sm font-medium leading-relaxed text-foreground">
-                  {node.quiz.question}
-                </CardDescription>
+                <LessonText className="text-sm font-medium leading-relaxed text-foreground" text={node.quiz.question} />
               </CardHeader>
               <CardContent className="space-y-4">
                 <RadioGroup

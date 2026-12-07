@@ -158,6 +158,7 @@ def recursive_node(order, number, title, rule, worked, reason, visited, print_li
     return node(f"traversal-{order}", title, f"{title}按「{rule}」记录结点。", [
         page("why", "why", "从三个结点开始", "先看一棵只有三个结点的树：A 在最上方，是根。B 是 A 的左孩子，C 是 A 的右孩子。遍历就是按一条规则，把这棵树上的结点依次写成一行。", [number],
              blocks=[
+                 dict(type="text", title="三个结点的树", text="```tree\n  A\n / \\\nB   C\n```"),
                  dict(type="text", title=f"{title}的规则", text=f"{rule}。这里的「左」「右」指整棵左、右子树。走到一个孩子后，把它当成手头这棵小树的根，重复同一规则。"),
                  dict(type="steps", title="亲手写出前三个字母", steps=[
                      dict(title=heading, text=detail) for heading, detail in worked
@@ -182,13 +183,13 @@ def traversal_project():
         "A 的编号是 1。第一次进入这棵树就输出根。", "A B D F E C G H I", 4,
         [question("source", "课件中的先序第一项是什么？", ["A", "D", "E"], 0, "根先于两棵子树输出。", (None, "D 是一直向左到达的第一个结点，先序在下探前就已输出 A、B。", "E 要进入 F 的左子树才会到达。")),
          question("lab", "A 的左子树按先序怎样输出？", ["B D E F", "B D F E", "D B E F"], 1, "F 是 E 的父结点，先序先输出 F。"),
-         question("lab", "根 R 只有右孩子 S，先序是什么？", ["S R", "R", "R S"], 2, "先输出 R，空左树直接返回，再输出 S。")])
+         question("lab", "根 R 只有右孩子 S，先序是什么？\n```tree\nR\n \\\n  S\n```", ["S R", "R", "R S"], 2, "先输出 R，空左树直接返回，再输出 S。")])
     ino = recursive_node("in", 3, "中序遍历", "左 → 根 → 右",
         [('先去左边写 B', '到了 A 先等一等。走到 B，B 没有左孩子，所以先写 B。'), ('回到 A，写 A', '左边已经处理完，现在才把 A 放进列表。'), ('最后处理右边 C', 'C 没有左孩子，直接写 C，得到 B A C。')],
         "A 编号是 5。它左边的四个结点都已输出，右边还未输出。", "D B E F A G H C I", 5,
         [question("lab", "课件里的中序第一个输出是？", ["A", "D", "F"], 1, "从 A 沿左链到 B 再到 D，D 左空，最先输出 D。"),
          question("source", "输出 A 之前，哪一组已经全部输出？", ["G H C I", "B D F E", "D B E F"], 2, "中序左段为 D B E F。", ("这是 A 的右子树，A 输出后才处理。", "这是该子树的先序。请注意打印在左递归之后。", None)),
-         question("lab", "R 只有左孩子 S，中序是什么？", ["S R", "R S", "R"], 0, "S 所在的左树要最先完成。")])
+         question("lab", "R 只有左孩子 S，中序是什么？\n```tree\n  R\n /\nS\n```", ["S R", "R S", "R"], 0, "S 所在的左树要最先完成。")])
     post = recursive_node("post", 4, "后序遍历", "左 → 右 → 根",
         [('先做完左边 B', 'B 没有孩子，马上可以写下 B。回到 A 时，右边还没完成。'), ('再做完右边 C', 'C 没有孩子，写下 C，此时纸上是 B C。'), ('最后写 A', 'A 的两个子树都处理完了，现在写 A，得到 B C A。')],
         "A 编号是 9。两侧都处理完后，根才出现在清单中。", "D E F B H G I C A", 6,
@@ -286,7 +287,7 @@ def traversal_project():
         question("lab", "先序输出的第一项是什么？", ["a", "+", "g"], 1, "先序先输出根运算符 +。"),
     ]])
     ambiguity = node("reconstruction-ambiguity", "重建先判断：哪些遍历序列能唯一确定？", "先序 A B、后序 B A 没有给出 B 在根的哪一侧。", [
-        page("why", "why", "B 在左边还是右边？", "试画两棵只含 A、B 的树。把 B 分别放左与放右，两棵树的先序都是 A B，后序都是 B A。中序在两种情况下不同，能提供方向信息。", [15],
+        page("why", "why", "B 在左边还是右边？", "试画两棵只含 A、B 的树。把 B 分别放左与放右，两棵树的先序都是 A B，后序都是 B A。中序在两种情况下不同，能提供方向信息。左图中 B 在 A 的左下，右图中 B 在 A 的右下。\n```tree\n  A       A\n /         \\\nB           B\n```", [15],
              images=[picture(15, "第 15 页：两棵不一样的树共享同一对先序和后序结果。",
                             ("单左孩子", 37, 59, "A 的左孩子是 B，中序 B A。"),
                             ("单右孩子", 62, 59, "A 的右孩子是 B，中序 A B。"))]),

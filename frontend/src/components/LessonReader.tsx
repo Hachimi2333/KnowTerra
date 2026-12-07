@@ -1,3 +1,4 @@
+import { LessonText } from './LessonText'
 import { useEffect, useRef, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -35,7 +36,7 @@ function ReadingPage({ project, page, onRelated, onSource, experiment, onOpenLab
     <article className="space-y-5">
       {page.stage && <Badge variant="secondary">{stageLabels[page.stage]}</Badge>}
       <h3 className="text-xl font-semibold">{page.title}</h3>
-      <p className="whitespace-pre-line text-base leading-8">{page.introduction}</p>
+      <LessonText className="text-base leading-8" text={page.introduction} />
       {!experiment && page.images.map((slide, index) =>
         <AnnotatedSlide key={index} projectId={project.id} slide={slide} />
       )}
@@ -117,7 +118,7 @@ function PracticeReader({ projectId, nodeId, count, onReview, onProgress, onAsk,
           return (
             <Card key={item.question} className="py-4">
               <CardContent className="space-y-3">
-                <p id={`prompt-${index}`} className="font-medium">{index + 1}. {item.question}</p>
+                <LessonText id={`prompt-${index}`} className="font-medium" text={`${index + 1}. ${item.question}`} />
                 <RadioGroup aria-labelledby={`prompt-${index}`} disabled={busy || Boolean(data.result)}
                   value={choices[index] >= 0 ? String(choices[index]) : ''}
                   onValueChange={value => setChoices(previous => previous.map((choice, i) => i === index ? Number(value) : choice))}>
@@ -130,7 +131,7 @@ function PracticeReader({ projectId, nodeId, count, onReview, onProgress, onAsk,
                 </RadioGroup>
                 {result && <div className="space-y-2 rounded-md bg-muted/60 p-3 text-sm">
                   <p><strong>{result.correct ? '答对了' : '答错了'}</strong> · 正确答案为「{item.options[result.answer_index]}」</p>
-                  <p>{result.explanation}</p>
+                  <LessonText text={result.explanation} />
                   {!result.correct && <>
                     {result.hint && <p className="font-medium">{result.hint}</p>}
                     <div className="flex flex-wrap gap-2">
