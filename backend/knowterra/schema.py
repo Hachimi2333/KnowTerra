@@ -1,12 +1,27 @@
-from typing import Annotated, Literal
+import logging
+from collections import Counter
+from collections.abc import Mapping
+from typing import Annotated, Literal, get_args
 
 from pydantic import BaseModel, Field, StringConstraints, model_validator
+
 from .lab import LabBlock
+
+logger = logging.getLogger(__name__)
 
 Identifier = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,47}$")]
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 BodyText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1800)]
 PageNumber = Annotated[int, Field(ge=1, le=200)]
+LessonPageKind = Literal["hook", "intuition", "formal", "demo", "counter", "transfer", "close"]
+NodeLevel = Literal["domain", "chapter", "section", "leaf"]
+_LESSON_KIND_ORDER = {kind: index for index, kind in enumerate(get_args(LessonPageKind))}
+_LESSON_PAGE_LIMITS: dict[NodeLevel, tuple[int, int]] = {
+    "domain": (3, 5),
+    "chapter": (4, 6),
+    "section": (6, 8),
+    "leaf": (3, 5),
+}
 
 
 class TextBlock(BaseModel):
@@ -192,13 +207,28 @@ class LessonPage(BaseModel):
     id: Identifier
     title: ShortText
     introduction: BodyText
-    stage: Literal["why", "what", "how", "interact", "warning"] | None = None
+    stage: Literal["why", "what", "how", "interact", "warning"] | None = None  # deprecated
+    kind: LessonPageKind | None = None
+    claim: ShortText | None = None
     sources: Annotated[list[SourceRef], Field(max_length=12)] = Field(default_factory=list)
     next_node_id: Identifier | None = None
     images: list[LessonImage] = Field(default_factory=list)
     code: LessonCode | None = None
     blocks: list[Block] = Field(default_factory=list)
     trace: BinarySearchTrace | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def warn_about_formula_in_intuition(cls, value: object) -> object:
+        if isinstance(value, Mapping) and value.get("kind") == "intuition":
+            blocks = value.get("blocks")
+            if "latex" in value or (isinstance(blocks, (list, tuple)) and any(
+                isinstance(block, FormulaBlock)
+                or (isinstance(block, Mapping) and (block.get("type") == "formula" or "latex" in block))
+                for block in blocks
+            )):
+                logger.warning("直觉页 %s 含公式或 LaTeX 字段。", value.get("id", "未命名"))
+        return value
 
     @model_validator(mode="after")
     def valid_traversal_code_lines(self):
@@ -228,6 +258,19 @@ class Lesson(BaseModel):
     practice: list[Annotated[list[LessonQuestion], Field(min_length=1, max_length=20)]] = Field(default_factory=list, max_length=12)
 
     @model_validator(mode="after")
+    def valid_page_kind_sequence(self):
+        kinds = [page.kind for page in self.pages if page.kind is not None]
+        if "close" in kinds and self.pages[-1].kind != "close":
+            raise ValueError("收束页必须是微课的最后一页。")
+        if kinds != sorted(kinds, key=_LESSON_KIND_ORDER.__getitem__):
+            raise ValueError("认知页型必须按规定顺序排列。")
+        for kind, count in Counter(kinds).items():
+            maximum = 2 if kind in {"formal", "demo"} else 1
+            if count > maximum:
+                raise ValueError(f"认知页型 {kind} 最多出现 {maximum} 次。")
+        return self
+
+    @model_validator(mode="after")
     def valid_review_pages(self):
         page_ids = {page.id for page in self.pages}
         if len(page_ids) != len(self.pages):
@@ -248,11 +291,20 @@ class Node(BaseModel):
     id: Identifier
     title: ShortText
     summary: BodyText
+    level: NodeLevel = "leaf"
     source_pages: Annotated[list[PageNumber], Field(max_length=12)] = Field(default_factory=list)
     source_refs: Annotated[list[SourceRef], Field(max_length=12)] = Field(default_factory=list)
     blocks: Annotated[list[Block], Field(max_length=6)] = Field(default_factory=list)
     quiz: Quiz | None = None
     lesson: Lesson | None = None
+
+    @model_validator(mode="after")
+    def valid_lesson_page_count(self):
+        if self.lesson and any(page.kind is not None for page in self.lesson.pages):
+            minimum, maximum = _LESSON_PAGE_LIMITS[self.level]
+            if not minimum <= len(self.lesson.pages) <= maximum:
+                raise ValueError(f"{self.level} 层微课须有 {minimum}–{maximum} 页。")
+        return self
 
     @model_validator(mode="after")
     def valid_sources(self):
