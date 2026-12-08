@@ -19,6 +19,7 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from backend.knowterra import lesson_generation
 from backend.knowterra.main import create_app
 from backend.knowterra.model import ModelError, Settings
+from backend.knowterra.schema import ProjectDefinition
 from backend.knowterra.store import Store
 
 
@@ -141,6 +142,69 @@ class ModelStub(BaseHTTPRequestHandler):
 
 
 class DemoTests(unittest.TestCase):
+    def test_bst_lesson_stays_readable_during_practice_failure_and_checks_answers(self):
+        map_data = make_world([2])
+        map_data["title"] = "4.1 二叉搜索树"
+        map_node = map_data["regions"][0]["nodes"][0]
+        map_node.update(title="删除有两个孩子的结点", blocks=[], quiz=None)
+
+        cases = [
+            {"keys": [41, 30, 50, 45], "target": 41, "options": [30, 45, 50], "answer_index": 1},
+            {"keys": [20, 10, 30, 25], "target": 20, "options": [30, 10, 25], "answer_index": 2},
+            {"keys": [60, 40, 80, 70], "target": 60, "options": [70, 40, 80], "answer_index": 0},
+        ]
+        wrong = [{**cases[0], "answer_index": 0}, *cases[1:]]
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), ModelStub) as provider:
+            provider.requests = []
+            worker = Thread(target=provider.serve_forever, daemon=True)
+            worker.start()
+            settings = Settings(url=f"http://127.0.0.1:{provider.server_port}/v1",
+                                model="mock", database=self.database)
+            try:
+                with TestClient(create_app(settings)) as client:
+                    def mapping(_settings, materials, _title):
+                        map_node["source_refs"] = [{"material_id": materials[0].id, "page": 2}]
+                        return ProjectDefinition.model_validate(map_data)
+
+                    with patch("backend.knowterra.main.generate_project", side_effect=mapping):
+                        created = client.post("/api/projects", files=[("files", ("bst.pptx", pptx_fixture()))])
+                    self.assertEqual(created.status_code, 201, created.text)
+                    base = f"/api/projects/{created.json()['id']}/nodes/binary-tree"
+                    published = client.post(base + "/lesson")
+                    self.assertEqual(published.status_code, 200, published.text)
+                    lesson = published.json()["regions"][0]["nodes"][0]["lesson"]
+                    self.assertTrue(lesson["practice_pending"])
+                    self.assertEqual(lesson["practice_count"], 0)
+                    self.assertTrue(any(block["type"] == "steps" for page in lesson["pages"] for block in page["blocks"]))
+
+                    def start_and_wait(retry=False):
+                        self.assertEqual(client.post(base + "/practice-job", params={"retry": retry}).status_code, 202)
+                        deadline = monotonic() + 5
+                        while monotonic() < deadline:
+                            job = client.get(base + "/practice-job").json()
+                            if job["state"] in {"failed", "ready"}:
+                                return job
+                            sleep(0.025)
+                        self.fail("Practice did not finish")
+
+                    with patch("backend.knowterra.bst.complete", side_effect=ModelError("模拟测验超时", 504)), \
+                            patch.dict("backend.knowterra.lesson_queue.RETRY_DELAYS", {504: 0.02}):
+                        self.assertEqual(start_and_wait()["state"], "failed")
+                    self.assertEqual(client.get(base + "/lesson-job").json()["state"], "ready")
+                    with patch("backend.knowterra.bst.complete", return_value=json.dumps({"cases": wrong})):
+                        self.assertIn("程序复算", start_and_wait(retry=True)["error"])
+                    self.assertEqual(client.get(base + "/practice/0").status_code, 404)
+                    with patch("backend.knowterra.bst.complete", return_value=json.dumps({"cases": cases})):
+                        self.assertEqual(start_and_wait(retry=True)["state"], "ready")
+                    questions = client.get(base + "/practice/0").json()["questions"]
+                    self.assertEqual(len(questions), 3)
+                    result = client.post(base + "/practice/0", json={"options": [1, 2, 0]}).json()["result"]
+                    self.assertTrue(all(answer["correct"] for answer in result))
+            finally:
+                provider.shutdown()
+                worker.join()
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

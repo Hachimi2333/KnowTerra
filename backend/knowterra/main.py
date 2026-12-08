@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
+from .bst import generate_practice, operation_for, walkthrough
 from .course_images import prepare_course_images, remove_course_images, render_missing_pdf_images
 from .documents import MAX_UPLOAD_BYTES, DocumentError, extract_document
 from .example import EXAMPLE_ID
@@ -17,11 +18,13 @@ from .lesson_generation import generate_lesson
 from .lesson_queue import LessonQueue
 from .model import ROOT, ModelError, Settings, generate_project, tutor_answer
 from .schema import (
+    BinaryTraversalBlock,
     ChatTurn,
     CreateSessionRequest,
     ExplorationMap,
     LessonAnswers,
     ProgressRequest,
+    PredictionBlock,
     ProjectDefinition,
     RenameSessionRequest,
     SendMessageRequest,
@@ -30,6 +33,7 @@ from .schema import (
 from .store import MaterialRecord, Store
 
 MAX_FILES_PER_PROJECT = 8
+PRACTICE_JOB_SUFFIX = "#practice"
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -298,9 +302,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def prepare_lesson(project_id: str, node_id: str, report_phase: Callable[[str], None]):
         row = get_project_row(project_id)
         definition = definition_of(row)
-        node, _ = get_node(definition, node_id)
+        node, region = get_node(definition, node_id)
         if node.lesson:
             return
+        operation = operation_for(node.title, f"{definition.title} {region.title}")
         materials = store.list_material_records(project_id)
         if not node.source_refs and materials:
             node.source_refs = [SourceRef(material_id=materials[0].id, page=page) for page in node.source_pages]
@@ -326,9 +331,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             lesson = generate_lesson(
                 settings, project_id, node, materials, neighbors, evidence_store=store, report_phase=report_phase,
+                separate_practice=operation is not None,
             )
         except ModelError as error:
             raise HTTPException(error.status, str(error)) from error
+        if operation:
+            for page in lesson.pages:
+                page.blocks = [block for block in page.blocks if not isinstance(block, (PredictionBlock, BinaryTraversalBlock))]
+            lab = next(page for page in lesson.pages if page.stage == "interact")
+            lab.blocks = walkthrough(operation, node.title) + lab.blocks
         report_phase("saving")
         for _ in range(3):
             latest = get_project_row(project_id)
@@ -346,7 +357,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return
         raise HTTPException(409, "工程正在被修改，请重试。")
 
+    def prepare_practice(project_id: str, node_id: str):
+        definition = definition_of(get_project_row(project_id))
+        node, region = get_node(definition, node_id)
+        if node.lesson is None or not node.lesson.practice_pending:
+            return
+        operation = operation_for(node.title, f"{definition.title} {region.title}")
+        if operation is None:
+            raise HTTPException(422, "这个节点没有可复算的二叉搜索树测验。")
+        review_page = next(page.id for page in node.lesson.pages if page.stage == "interact")
+        try:
+            practice = generate_practice(settings, operation, node.title, review_page)
+        except ModelError as error:
+            raise HTTPException(error.status, str(error)) from error
+        for _ in range(3):
+            row = get_project_row(project_id)
+            updated = definition_of(row)
+            target, _ = get_node(updated, node_id)
+            if target.lesson is None or not target.lesson.practice_pending:
+                return
+            target.lesson.practice = [practice]
+            target.lesson.practice_pending = False
+            checked = ProjectDefinition.model_validate(updated.model_dump())
+            if store.update_definition(project_id, row["definition"], checked):
+                return
+        raise HTTPException(409, "工程正在被修改，请重试测验。")
+
     async def prepare_queued_lesson(project_id: str, node_id: str):
+        if node_id.endswith(PRACTICE_JOB_SUFFIX):
+            await run_in_threadpool(prepare_practice, project_id, node_id.removesuffix(PRACTICE_JOB_SUFFIX))
+            return
         pending_assets = asset_tasks.get(project_id)
         if pending_assets:
             await asyncio.shield(pending_assets)
@@ -435,6 +475,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         revision = node.lesson.first_practice_revision if set_index == 0 else 0
         return node.lesson.practice[set_index], revision
 
+    def practice_job_status(project_id: str, node_id: str, *, request: bool = False, retry: bool = False):
+        row = get_project_row(project_id)
+        node, _ = get_node(definition_of(row), node_id)
+        if node.lesson is None:
+            raise HTTPException(409, "这节讲解还在准备中。")
+        if node.lesson.practice:
+            return {"state": "ready", "error": None, "count": len(node.lesson.practice)}
+        if not node.lesson.practice_pending:
+            raise HTTPException(404, "这节没有测验。")
+        key = (project_id, node_id + PRACTICE_JOB_SUFFIX)
+        if request:
+            if not settings.configured:
+                raise HTTPException(503, "请先配置模型，再生成测验。")
+            return lesson_queue.request(key, retry=retry).payload()
+        job = lesson_queue.jobs.get(key)
+        return job.payload() if job else {"state": "idle", "error": None}
+
+    @app.get("/api/projects/{project_id}/nodes/{node_id}/practice-job")
+    async def get_practice_job(project_id: str, node_id: str):
+        return practice_job_status(project_id, node_id)
+
+    @app.post("/api/projects/{project_id}/nodes/{node_id}/practice-job", status_code=202)
+    async def request_practice_job(project_id: str, node_id: str, retry: bool = False):
+        return practice_job_status(project_id, node_id, request=True, retry=retry)
+
     @app.get("/api/projects/{project_id}/nodes/{node_id}/practice/{set_index}")
     def get_practice(project_id: str, node_id: str, set_index: int):
         questions, revision = lesson_questions(project_id, node_id, set_index)
@@ -465,7 +530,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/projects/{project_id}/nodes/{node_id}/progress")
     def progress(project_id: str, node_id: str, request: ProgressRequest):
         node, _ = get_node(definition_of(get_project_row(project_id)), node_id)
-        has_practice = bool(node.lesson.practice) if node.lesson else node.quiz is not None
+        has_practice = bool(node.lesson.practice or node.lesson.practice_pending) if node.lesson else node.quiz is not None
         if request.action == "mark" and has_practice:
             raise HTTPException(422, "完成这个卡片的测验后即可点亮。")
         if request.action == "mark" and not node.lesson and not node.blocks:

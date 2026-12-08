@@ -109,7 +109,7 @@ export interface KnowledgeNode {
   source_refs: SourceRef[]
   blocks: Block[]
   quiz: { question: string; options: string[] } | null
-  lesson?: { pages: LessonPage[]; practice_count: number; goal?: string | null } | null
+  lesson?: { pages: LessonPage[]; practice_count: number; practice_pending?: boolean; goal?: string | null } | null
 }
 
 export interface Region {
@@ -147,6 +147,7 @@ export interface LessonJob {
   retrying?: boolean
   phase?: 'sources' | 'evidence' | 'composition' | 'saving'
   project?: Project
+  count?: number
 }
 
 export interface ServiceStatus {
@@ -255,6 +256,10 @@ export const api = {
     post<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job?retry=${retry}`),
   lessonJob: (projectId: string, nodeId: string, signal: AbortSignal) =>
     request<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job`, { signal }),
+  requestPractice: (projectId: string, nodeId: string, retry: boolean) =>
+    post<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/practice-job?retry=${retry}`),
+  practiceJob: (projectId: string, nodeId: string, signal: AbortSignal) =>
+    request<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/practice-job`, { signal }),
   lessonReview: (projectId: string, nodeId: string) =>
     request<{ state: 'unseen' | 'learning' | 'review' | 'passed'; page: string | null; hint: string | null }>(
       `/projects/${projectId}/nodes/${nodeId}/lesson-review`,

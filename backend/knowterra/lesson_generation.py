@@ -202,6 +202,7 @@ def generate_lesson(
     *,
     evidence_store: Store | None = None,
     report_phase: Callable[[str], None] | None = None,
+    separate_practice: bool = False,
 ) -> Lesson:
     use_streaming = supports_maas_lesson_streaming(settings)
     extraction_settings = replace(settings, stream=True) if use_streaming else settings
@@ -325,7 +326,10 @@ def generate_lesson(
     ]
     lesson_input = {**task, "课件依据": lesson_sources, "已核对出处的证据": plan.model_dump(mode="json")}
     messages = [
-        {"role": "system", "content": INSTRUCTIONS},
+        {"role": "system", "content": INSTRUCTIONS + (
+            "\n本次只编排讲解。保留 interact 页和相关课件解释，互动预测由程序提供。忽略测验输出要求，根对象 practice 填 []。"
+            if separate_practice else ""
+        )},
         {"role": "user", "content": input_content(lesson_input)},
     ]
     for attempt in range(2):
@@ -342,16 +346,19 @@ def generate_lesson(
             continue
         try:
             composed = decode_object(response)
+            if separate_practice:
+                composed["practice"] = []
+                composed["practice_pending"] = True
             _normalize_page_blocks(composed)
             _resolve_code_lines(composed, snippets)
             lesson = Lesson.model_validate(composed)
             stages = [page.stage for page in lesson.pages]
             stage_order = {"why": 0, "what": 1, "how": 2, "interact": 3, "warning": 4}
             if (None in stages or not {"why", "what", "interact", "warning"} <= set(stages)
-                    or not lesson.practice):
+                    or not (separate_practice or lesson.practice)):
                 raise ValueError("Use the four teaching stages in order and end with a transfer exercise")
             lesson.pages.sort(key=lambda page: stage_order[page.stage])
-            if not any(
+            if not separate_practice and not any(
                 isinstance(block, PredictionBlock) or (isinstance(block, BinaryTraversalBlock) and block.prediction)
                 for page in lesson.pages if page.stage == "interact" for block in page.blocks
             ):

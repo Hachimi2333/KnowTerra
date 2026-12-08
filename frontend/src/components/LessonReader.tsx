@@ -7,7 +7,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
-import { api, errorText, type KnowledgeNode, type LessonPage, type NodeProgress, type Project } from '@/lib/api'
+import { api, errorText, type KnowledgeNode, type LessonJob, type LessonPage, type NodeProgress, type Project } from '@/lib/api'
 import { DocumentSection } from './DocumentCard'
 import { AnnotatedCode, AnnotatedSlide, SearchTrace } from './LessonMedia'
 
@@ -77,6 +77,50 @@ function ReadingPage({ project, page, onRelated, onSource, experiment, onOpenLab
       {related && <Button variant="outline" onClick={() => onRelated(related.id)}>继续探索 · {related.title}</Button>}
     </article>
   )
+}
+
+function PracticeGeneration({ projectId, nodeId, onReady }: {
+  projectId: string; nodeId: string; onReady: (count: number) => void
+}) {
+  const [job, setJob] = useState<LessonJob>({ state: 'queued', error: null })
+  const [retry, setRetry] = useState(0)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let timer: number | undefined
+    function update(next: LessonJob) {
+      if (controller.signal.aborted) return
+      setJob(next)
+      if (next.state === 'ready' && next.count) onReady(next.count)
+      if (next.state === 'queued' || next.state === 'running') {
+        timer = window.setTimeout(() => {
+          void api.practiceJob(projectId, nodeId, controller.signal).then(update).catch(fail)
+        }, 1500)
+      }
+    }
+    function fail(cause: unknown) {
+      if (!controller.signal.aborted) setJob({ state: 'failed', error: errorText(cause) })
+    }
+    void api.requestPractice(projectId, nodeId, retry > 0).then(update).catch(fail)
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+    }
+  }, [projectId, nodeId, retry, onReady])
+
+  if (job.state === 'failed') {
+    return <Alert variant="destructive"><AlertDescription className="flex flex-wrap items-center gap-3">
+      {job.error || '测验暂时无法生成。'}
+      <Button variant="outline" size="sm" onClick={() => {
+        setJob({ state: 'queued', error: null })
+        setRetry(attempt => attempt + 1)
+      }}>重试测验</Button>
+    </AlertDescription></Alert>
+  }
+
+  return <p role="status" className="text-sm text-muted-foreground">
+    {job.retrying ? '模型服务暂时繁忙，测验会自动重试。' : '正在生成并复算测验。你可以继续阅读讲解。'}
+  </p>
 }
 
 function PracticeReader({ projectId, nodeId, count, onReview, onProgress, onAsk, onResult }: {
@@ -189,6 +233,9 @@ export function LessonReader({ project, node, lesson, onProgress, onSource, onRe
   const [labId, setLabId] = useState<string>()
   const [openedLabs, setOpenedLabs] = useState<string[]>([])
   const [practiceOpened, setPracticeOpened] = useState(false)
+  const [generatedPracticeCount, setGeneratedPracticeCount] = useState(0)
+  const practiceCount = lesson.practice_count || generatedPracticeCount
+  const hasPractice = practiceCount > 0 || Boolean(lesson.practice_pending)
   const experimentPages = lesson.pages.filter(hasExperiment)
   const activeLab = labId ?? experimentPages[0]?.id
   const scrollPositions = useRef<Partial<Record<LessonTab, number>>>({})
@@ -271,7 +318,7 @@ export function LessonReader({ project, node, lesson, onProgress, onSource, onRe
         <TabsList className="terra-lesson-tabs w-full sm:w-fit" aria-label="微课内容">
           <TabsTrigger value="reading">基础讲解</TabsTrigger>
           {experimentPages.length > 0 && <TabsTrigger value="lab">交互实验</TabsTrigger>}
-          {lesson.practice_count > 0 && <TabsTrigger value="practice">测验</TabsTrigger>}
+          {hasPractice && <TabsTrigger value="practice">测验</TabsTrigger>}
         </TabsList>
 
         <TabsContent value="reading" forceMount hidden={tab !== 'reading'} className="space-y-5">
@@ -294,7 +341,7 @@ export function LessonReader({ project, node, lesson, onProgress, onSource, onRe
           )}
           <ReadingPage key={page.id} project={project} page={page} onSource={onSource} onRelated={onRelated}
             onOpenLab={() => openLab(page.id)} />
-          {lesson.practice_count === 0 && index === lesson.pages.length - 1 && !project.progress[node.id]?.explored && (
+          {!hasPractice && index === lesson.pages.length - 1 && !project.progress[node.id]?.explored && (
             <Button disabled={marking} onClick={() => void finishReading()}>标记已探索</Button>
           )}
           {markError && <Alert variant="destructive"><AlertDescription>{markError}</AlertDescription></Alert>}
@@ -325,8 +372,10 @@ export function LessonReader({ project, node, lesson, onProgress, onSource, onRe
           ))}
         </TabsContent>}
 
-        {lesson.practice_count > 0 && <TabsContent value="practice" forceMount hidden={tab !== 'practice'}>
-          {practiceOpened && <PracticeReader projectId={project.id} nodeId={node.id} count={lesson.practice_count} onProgress={onProgress}
+        {hasPractice && <TabsContent value="practice" forceMount hidden={tab !== 'practice'}>
+          {practiceOpened && practiceCount === 0 && <PracticeGeneration projectId={project.id} nodeId={node.id}
+            onReady={setGeneratedPracticeCount} />}
+          {practiceOpened && practiceCount > 0 && <PracticeReader projectId={project.id} nodeId={node.id} count={practiceCount} onProgress={onProgress}
             onAsk={onAsk} onResult={results => {
               const wrong = results.find(result => !result.correct)
               setReview(wrong ? { state: 'review', page: wrong.review_page, hint: wrong.hint || wrong.explanation } :
