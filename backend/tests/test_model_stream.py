@@ -50,3 +50,9 @@ class ModelStreamTests(unittest.TestCase):
                     headers={"content-type": "text/event-stream"},
                     text='data: {"choices":[{"delta":{"content":"{}"},"finish_reason":null}]}\n\n' + suffix,
                 ))
+
+    def test_huawei_frozen_resource_is_distinguished_from_other_forbidden_errors(self):
+        with self.assertRaisesRegex(ModelError, "资源已冻结"):
+            self.request(lambda request: httpx.Response(403, json={"error": {"code": "ModelArts.81006"}}))
+        with self.assertRaisesRegex(ModelError, "鉴权失败"):
+            self.request(lambda request: httpx.Response(403, text="unstructured response"))

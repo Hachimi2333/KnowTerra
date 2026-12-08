@@ -111,6 +111,21 @@ def _stream_content(response: httpx.Response, started: float) -> str:
     raise ModelError("模型响应中断，未获得完整内容。", 503)
 
 
+def _authorization_error(response: httpx.Response, url: str) -> ModelError:
+    if response.status_code == 403 and urlsplit(url).hostname == "api.modelarts-maas.com":
+        response.read()
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = None
+        if isinstance(payload, dict):
+            error = payload.get("error")
+            fields = (error, payload) if isinstance(error, dict) else (payload,)
+            if any("ModelArts.81006" in (field.get("code"), field.get("error_code")) for field in fields):
+                return ModelError("华为云 MaaS 模型服务资源已冻结（ModelArts.81006）。请在华为云控制台检查账号及模型服务状态。")
+    return ModelError("模型服务鉴权失败，请检查 API Key 和模型权限。")
+
+
 def complete(settings: Settings, messages: list[dict[str, str | list[dict]]]) -> str:
     if not settings.configured:
         raise ModelError("请先在本地配置模型 URL 和模型名，再重启后端。", 503)
@@ -124,7 +139,7 @@ def complete(settings: Settings, messages: list[dict[str, str | list[dict]]]) ->
         with httpx.Client(timeout=httpx.Timeout(120, connect=12)) as client:
             with client.stream("POST", url, json=payload, headers=headers) as response:
                 if response.status_code in (401, 403):
-                    raise ModelError("模型服务鉴权失败，请检查 API Key 和模型权限。")
+                    raise _authorization_error(response, url)
                 if response.status_code == 429:
                     raise ModelError("模型服务请求过多或额度不足，请稍后重试。", 429)
                 if response.status_code in (408, 504):
