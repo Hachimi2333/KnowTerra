@@ -14,6 +14,8 @@ from .bst import generate_practice, operation_for, walkthrough
 from .course_images import prepare_course_images, remove_course_images, render_missing_pdf_images
 from .documents import MAX_UPLOAD_BYTES, DocumentError, extract_document
 from .example import EXAMPLE_ID
+from .lab import LabBlock
+from .lab_generation import generate_lab, lab_kind
 from .lesson_generation import generate_lesson
 from .lesson_queue import LessonQueue
 from .model import ROOT, ModelError, Settings, generate_project, tutor_answer
@@ -34,6 +36,7 @@ from .store import MaterialRecord, Store
 
 MAX_FILES_PER_PROJECT = 8
 PRACTICE_JOB_SUFFIX = "#practice"
+EXPERIMENT_JOB_SUFFIX = "#experiment"
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -71,6 +74,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     return node, region
         raise HTTPException(404, "找不到这个知识卡片。")
 
+    def blocks_payload(blocks):
+        return [block.public_payload() if isinstance(block, LabBlock) else block.model_dump(mode="json")
+                for block in blocks]
+
     def project_payload(row):
         definition = definition_of(row)
         materials = store.list_materials(row["id"])
@@ -87,15 +94,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     for index, region in enumerate(definition.regions, 1)
                 ],
             ).model_dump(mode="json")
-        for region in data["regions"]:
-            for node in region["nodes"]:
+        for region, region_model in zip(data["regions"], definition.regions, strict=True):
+            for node, node_model in zip(region["nodes"], region_model.nodes, strict=True):
+                node["blocks"] = blocks_payload(node_model.blocks)
                 if not node.get("source_refs") and primary_material_id:
                     node["source_refs"] = [
                         {"material_id": primary_material_id, "page": page}
                         for page in node.get("source_pages", [])
                     ]
-                if node["lesson"]:
+                if node_model.lesson:
                     node["lesson"]["practice_count"] = len(node["lesson"].pop("practice"))
+                    for page, page_model in zip(node["lesson"]["pages"], node_model.lesson.pages, strict=True):
+                        page["blocks"] = blocks_payload(page_model.blocks)
+                    node["can_generate_lab"] = bool(
+                        settings.configured and row["format"] == "custom" and lab_kind(node_model.title)
+                        and any(page.stage == "interact" for page in node_model.lesson.pages)
+                        and not has_generated_experiment(node_model),
+                    )
                 if node["quiz"]:
                     node["quiz"].pop("answer_index")
                     node["quiz"].pop("explanation")
@@ -383,9 +398,48 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return
         raise HTTPException(409, "工程正在被修改，请重试测验。")
 
+    def has_generated_experiment(node):
+        return node.lesson is not None and any(
+            isinstance(block, LabBlock) for page in node.lesson.pages for block in page.blocks
+        )
+
+    def prepare_experiment(project_id: str, node_id: str):
+        row = get_project_row(project_id)
+        node, _ = get_node(definition_of(row), node_id)
+        kind = lab_kind(node.title)
+        if kind is None or node.lesson is None:
+            raise HTTPException(422, "这一节暂不支持生成可执行实验。")
+        if has_generated_experiment(node):
+            return
+        refs = {(ref.material_id, ref.page) for ref in node.source_refs}
+        sources = [f"{material.filename} 第 {page.number} 页\n{page.text[:1200]}"
+                   for material in store.list_material_records(project_id) for page in material.pages
+                   if (material.id, page.number) in refs]
+        try:
+            experiment = generate_lab(settings, node.title, kind, sources[:6])
+        except ModelError as error:
+            raise HTTPException(error.status, str(error)) from error
+        for _ in range(3):
+            latest = get_project_row(project_id)
+            updated = definition_of(latest)
+            target, _ = get_node(updated, node_id)
+            if has_generated_experiment(target):
+                return
+            page = next((page for page in target.lesson.pages if page.stage == "interact"), None) if target.lesson else None
+            if page is None:
+                raise HTTPException(409, "没有可用的交互实验页。")
+            page.blocks.insert(0, experiment)
+            checked = ProjectDefinition.model_validate(updated.model_dump())
+            if store.update_definition(project_id, latest["definition"], checked):
+                return
+        raise HTTPException(409, "工程正在被修改，请重试实验。")
+
     async def prepare_queued_lesson(project_id: str, node_id: str):
         if node_id.endswith(PRACTICE_JOB_SUFFIX):
             await run_in_threadpool(prepare_practice, project_id, node_id.removesuffix(PRACTICE_JOB_SUFFIX))
+            return
+        if node_id.endswith(EXPERIMENT_JOB_SUFFIX):
+            await run_in_threadpool(prepare_experiment, project_id, node_id.removesuffix(EXPERIMENT_JOB_SUFFIX))
             return
         pending_assets = asset_tasks.get(project_id)
         if pending_assets:
@@ -428,7 +482,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return counts
 
     @app.post("/api/projects/{project_id}/nodes/{node_id}/lesson-job", status_code=202)
-    async def request_lesson(project_id: str, node_id: str, retry: bool = False):
+    async def request_lesson(project_id: str, node_id: str, retry: bool = False, experiment: bool = False):
+        if experiment:
+            return experiment_job(project_id, node_id, request=True, retry=retry)
         row = get_project_row(project_id)
         node, _ = get_node(definition_of(row), node_id)
         if node.lesson:
@@ -438,12 +494,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return lesson_queue.request((project_id, node_id), retry=retry).payload()
 
     @app.get("/api/projects/{project_id}/nodes/{node_id}/lesson-job")
-    async def lesson_status(project_id: str, node_id: str):
+    async def lesson_status(project_id: str, node_id: str, experiment: bool = False):
+        if experiment:
+            return experiment_job(project_id, node_id)
         row = get_project_row(project_id)
         node, _ = get_node(definition_of(row), node_id)
         if node.lesson:
             return {"state": "ready", "error": None, "project": project_payload(row)}
         job = lesson_queue.jobs.get((project_id, node_id))
+        return job.payload() if job else {"state": "idle", "error": None}
+
+    def experiment_job(project_id: str, node_id: str, *, request: bool = False, retry: bool = False):
+        row = get_project_row(project_id)
+        node, _ = get_node(definition_of(row), node_id)
+        if has_generated_experiment(node):
+            return {"state": "ready", "error": None, "project": project_payload(row)}
+        if (row["format"] != "custom" or node.lesson is None or lab_kind(node.title) is None
+                or not any(page.stage == "interact" for page in node.lesson.pages)):
+            raise HTTPException(422, "这一节暂不支持生成可执行实验。")
+        key = (project_id, node_id + EXPERIMENT_JOB_SUFFIX)
+        if request:
+            if not settings.configured:
+                raise HTTPException(503, "请先配置模型，再生成实验。")
+            return lesson_queue.request(key, retry=retry).payload()
+        job = lesson_queue.jobs.get(key)
         return job.payload() if job else {"state": "idle", "error": None}
 
     @app.post("/api/projects/{project_id}/nodes/{node_id}/lesson")

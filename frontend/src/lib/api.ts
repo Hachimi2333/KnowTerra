@@ -44,7 +44,27 @@ export interface Prediction {
   explanation: string
 }
 
+export interface LabFrame {
+  id: string
+  text: string
+  nodes: { id: string; label: string }[]
+  links: { source: string; target: string }[]
+  focus: string[]
+  queue: string[]
+  visited: string[]
+  checkpoint: Prediction | null
+}
+
+export interface LabBlock {
+  type: 'lab'
+  title: string
+  view: 'chain-insert' | 'bfs'
+  directed: boolean
+  frames: LabFrame[]
+}
+
 export type Block =
+  | LabBlock
   | ({ type: 'prediction'; title: string } & Prediction)
   | { type: 'binary-traversal'; title: string; root: string; children: Record<string, [string | null, string | null]>;
       mode: 'orders' | 'stack' | 'queue' | 'leaves' | 'height' | 'expression' | 'reconstruct';
@@ -110,6 +130,7 @@ export interface KnowledgeNode {
   blocks: Block[]
   quiz: { question: string; options: string[] } | null
   lesson?: { pages: LessonPage[]; practice_count: number; practice_pending?: boolean; goal?: string | null } | null
+  can_generate_lab?: boolean
 }
 
 export interface Region {
@@ -256,6 +277,10 @@ export const api = {
     post<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job?retry=${retry}`),
   lessonJob: (projectId: string, nodeId: string, signal: AbortSignal) =>
     request<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job`, { signal }),
+  requestExperiment: (projectId: string, nodeId: string, retry: boolean) =>
+    post<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job?experiment=true&retry=${retry}`),
+  experimentJob: (projectId: string, nodeId: string, signal: AbortSignal) =>
+    request<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job?experiment=true`, { signal }),
   requestPractice: (projectId: string, nodeId: string, retry: boolean) =>
     post<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/practice-job?retry=${retry}`),
   practiceJob: (projectId: string, nodeId: string, signal: AbortSignal) =>

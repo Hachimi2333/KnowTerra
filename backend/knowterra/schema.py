@@ -1,6 +1,7 @@
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, StringConstraints, model_validator
+from .lab import LabBlock
 
 Identifier = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,47}$")]
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
@@ -136,7 +137,7 @@ class BinaryTraversalBlock(BaseModel):
 
 
 Block = Annotated[
-    TextBlock | FormulaBlock | StepsBlock | DiagramBlock | TreeRepresentationBlock | BinaryTraversalBlock | PredictionBlock,
+    TextBlock | FormulaBlock | StepsBlock | DiagramBlock | TreeRepresentationBlock | BinaryTraversalBlock | PredictionBlock | LabBlock,
     Field(discriminator="type"),
 ]
 
@@ -233,6 +234,9 @@ class Lesson(BaseModel):
             raise ValueError("Lesson page IDs must be unique")
         if any(question.review_page not in page_ids for group in self.practice for question in group):
             raise ValueError("Practice questions must reference an existing lesson page")
+        lab_pages = [page for page in self.pages for block in page.blocks if isinstance(block, LabBlock)]
+        if len(lab_pages) > 1 or any(page.stage != "interact" for page in lab_pages):
+            raise ValueError("一节微课最多一个通用实验，且实验必须位于交互页。")
         return self
 
 

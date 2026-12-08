@@ -1,5 +1,5 @@
 import { LessonText } from './LessonText'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -16,7 +16,7 @@ type UpdateProgress = (projectId: string, nodeId: string, progress: NodeProgress
 type LessonTab = 'reading' | 'lab' | 'practice'
 
 function isExperiment(block: LessonPage['blocks'][number]) {
-  return block.type === 'binary-traversal' || block.type === 'tree-representation' || block.type === 'prediction'
+  return block.type === 'lab' || block.type === 'binary-traversal' || block.type === 'tree-representation' || block.type === 'prediction'
 }
 
 function hasExperiment(page: LessonPage) {
@@ -77,6 +77,55 @@ function ReadingPage({ project, page, onRelated, onSource, experiment, onOpenLab
       {related && <Button variant="outline" onClick={() => onRelated(related.id)}>继续探索 · {related.title}</Button>}
     </article>
   )
+}
+
+function ExperimentGeneration({ projectId, nodeId, onReady }: {
+  projectId: string; nodeId: string; onReady: (project: Project, nodeId: string) => void
+}) {
+  const [job, setJob] = useState<LessonJob>({ state: 'idle', error: null })
+  const [attempt, setAttempt] = useState(0)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let timer: number | undefined
+    function fail(cause: unknown) {
+      if (!controller.signal.aborted) setJob({ state: 'failed', error: errorText(cause) })
+    }
+    function update(next: LessonJob) {
+      if (controller.signal.aborted) return
+      setJob(next)
+      if (next.state === 'ready' && next.project) onReady(next.project, nodeId)
+      if (next.state === 'queued' || next.state === 'running') {
+        timer = window.setTimeout(() => {
+          void api.experimentJob(projectId, nodeId, controller.signal).then(update).catch(fail)
+        }, 1500)
+      }
+    }
+    const request = attempt > 0
+      ? api.requestExperiment(projectId, nodeId, true)
+      : api.experimentJob(projectId, nodeId, controller.signal)
+    void request.then(update).catch(fail)
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+    }
+  }, [projectId, nodeId, onReady, attempt])
+
+  if (job.state === 'ready') return null
+  if (job.state === 'queued' || job.state === 'running') {
+    return <p role="status" className="text-sm text-muted-foreground">
+      {job.retrying ? '模型服务暂时繁忙，实验会自动重试。' : '正在生成并校验实验，可以继续阅读讲解。'}
+    </p>
+  }
+  return <div className="space-y-2">
+    {job.state === 'failed' && <Alert variant="destructive">
+      <AlertDescription>{job.error || '实验暂时无法生成。'}</AlertDescription>
+    </Alert>}
+    <Button variant="outline" size="sm" onClick={() => {
+      setJob({ state: 'queued', error: null })
+      setAttempt(previous => previous + 1)
+    }}>{job.state === 'failed' ? '重试可执行实验' : '生成可执行实验'}</Button>
+  </div>
 }
 
 function PracticeGeneration({ projectId, nodeId, onReady }: {
@@ -223,10 +272,11 @@ function PracticeReader({ projectId, nodeId, count, onReview, onProgress, onAsk,
   )
 }
 
-export function LessonReader({ project, node, lesson, onProgress, onSource, onRelated, onAsk }: {
+export function LessonReader({ project, node, lesson, onProgress, onSource, onRelated, onAsk, onExperimentReady }: {
   project: Project; node: KnowledgeNode; lesson: NonNullable<KnowledgeNode['lesson']>; onProgress: UpdateProgress
   onSource: (materialId: string, page: number) => void; onRelated: (id: string) => void
   onAsk?: (question: string) => void
+  onExperimentReady: (project: Project, nodeId: string) => void
 }) {
   const [index, setIndex] = useState(0)
   const [tab, setTab] = useState<LessonTab>('reading')
@@ -245,6 +295,16 @@ export function LessonReader({ project, node, lesson, onProgress, onSource, onRe
   const [marking, setMarking] = useState(false)
   const [markError, setMarkError] = useState('')
   const [review, setReview] = useState<Awaited<ReturnType<typeof api.lessonReview>> | null>(null)
+
+  const showExperiment = useCallback((next: Project, nodeId: string) => {
+    const updated = next.regions.flatMap(region => region.nodes).find(item => item.id === nodeId)
+    const generatedPage = updated?.lesson?.pages.find(item => item.blocks.some(block => block.type === 'lab'))
+    if (generatedPage) {
+      setLabId(generatedPage.id)
+      setOpenedLabs(previous => previous.includes(generatedPage.id) ? previous : [...previous, generatedPage.id])
+    }
+    onExperimentReady(next, nodeId)
+  }, [onExperimentReady])
 
   useEffect(() => {
     let live = true
@@ -317,7 +377,7 @@ export function LessonReader({ project, node, lesson, onProgress, onSource, onRe
       <Tabs value={tab} onValueChange={value => switchTab(value as LessonTab)}>
         <TabsList className="terra-lesson-tabs w-full sm:w-fit" aria-label="微课内容">
           <TabsTrigger value="reading">基础讲解</TabsTrigger>
-          {experimentPages.length > 0 && <TabsTrigger value="lab">交互实验</TabsTrigger>}
+          {(experimentPages.length > 0 || node.can_generate_lab) && <TabsTrigger value="lab">交互实验</TabsTrigger>}
           {hasPractice && <TabsTrigger value="practice">测验</TabsTrigger>}
         </TabsList>
 
@@ -354,7 +414,9 @@ export function LessonReader({ project, node, lesson, onProgress, onSource, onRe
           )}
         </TabsContent>
 
-        {experimentPages.length > 0 && <TabsContent value="lab" forceMount hidden={tab !== 'lab'} className="space-y-5">
+        {(experimentPages.length > 0 || node.can_generate_lab) && <TabsContent value="lab" forceMount hidden={tab !== 'lab'} className="space-y-5">
+          {node.can_generate_lab && tab === 'lab' && <ExperimentGeneration projectId={project.id} nodeId={node.id}
+            onReady={showExperiment} />}
           {experimentPages.length > 1 && (
             <nav className="flex flex-wrap gap-2" aria-label="实验目录">
               {experimentPages.map(item => (

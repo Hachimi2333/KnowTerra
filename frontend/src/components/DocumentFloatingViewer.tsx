@@ -199,6 +199,7 @@ export function DocumentFloatingViewer({
             {node.lesson ? (
               <LessonReader key={node.id} project={project} node={node} lesson={node.lesson}
                 onProgress={onProgress} onSource={onSource} onRelated={onRelated}
+                onExperimentReady={onLessonCreated}
                 onAsk={modelConfigured ? question => onAskNode(node, question) : undefined} />
             ) : node.blocks.length === 0 || shouldPrepare ? (
               <section className="space-y-4" aria-label="微课准备状态">

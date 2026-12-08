@@ -22,6 +22,7 @@ import { regionTone } from '@/lib/region-colors'
 import { cn } from '@/lib/utils'
 import { InteractiveBlock } from './InteractiveBlocks'
 import { BuiltInLab, builtInLabs } from './labs/BuiltInLab'
+import { GenericLab } from './labs/GenericLab'
 
 const Formula = lazy(() => import('./Formula'))
 
@@ -45,7 +46,9 @@ export function DocumentSection({ block, onLine, codeText, onPredictionAnswered 
     <section className="space-y-3">
       <h2 className="text-lg font-semibold tracking-tight text-foreground">{block.title}</h2>
 
-      {block.type === 'binary-traversal' ? (
+      {block.type === 'lab' ? (
+        <GenericLab lab={block} />
+      ) : block.type === 'binary-traversal' ? (
         <BinaryTraversal block={block} onLine={onLine} codeText={codeText} />
       ) : block.type === 'prediction' ? (
         <PredictionExercise prediction={block} onAnswered={onPredictionAnswered} />
@@ -82,7 +85,8 @@ export function DocumentCard({
 }: DocumentCardProps) {
   const saved = project.progress[node.id]
   const tone = regionTone(regionIndex)
-  const blocks = node.blocks.filter(block => block.type !== 'text' || block.text.trim() !== node.summary.trim())
+  const blocks = node.blocks.filter(block => block.type !== 'lab' && (block.type !== 'text' || block.text.trim() !== node.summary.trim()))
+  const labs = node.blocks.filter(block => block.type === 'lab')
   const labTitle = project.format === 'example' ? builtInLabs[node.id] : undefined
 
   const [tab, setTab] = useState('reading')
@@ -150,7 +154,7 @@ export function DocumentCard({
       }}>
         <TabsList className="terra-lesson-tabs mx-5 max-w-[calc(100%-2.5rem)]" aria-label="微课内容">
           <TabsTrigger value="reading">基础讲解</TabsTrigger>
-          {labTitle && <TabsTrigger value="lab">交互实验</TabsTrigger>}
+          {(labTitle || labs.length > 0) && <TabsTrigger value="lab">交互实验</TabsTrigger>}
           {node.quiz && <TabsTrigger value="practice">测验</TabsTrigger>}
         </TabsList>
         <TabsContent value="reading" forceMount hidden={tab !== 'reading'} className="space-y-7 px-5 py-4">
@@ -211,9 +215,10 @@ export function DocumentCard({
           </CardFooter>
         </TabsContent>
 
-        {labTitle && (
-          <TabsContent value="lab" forceMount hidden={tab !== 'lab'} className="px-5 py-4">
-            <section className="space-y-3">
+        {(labTitle || labs.length > 0) && (
+          <TabsContent value="lab" forceMount hidden={tab !== 'lab'} className="space-y-6 px-5 py-4">
+            {labOpened && labs.map(lab => <DocumentSection key={lab.title} block={lab} />)}
+            {labTitle && <section className="space-y-3">
               <div className="flex items-center gap-2">
                 <FlaskConical className="size-4 text-primary" />
                 <h2 className="text-lg font-semibold tracking-tight">{labTitle}</h2>
@@ -223,7 +228,7 @@ export function DocumentCard({
                   {labOpened && <BuiltInLab id={node.id} />}
                 </CardContent>
               </Card>
-            </section>
+            </section>}
           </TabsContent>
         )}
 

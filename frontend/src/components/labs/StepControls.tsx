@@ -8,9 +8,11 @@ interface StepControlsProps {
   length: number
   onChange: (step: number) => void
   nextDisabled?: boolean
+  lastReachable?: number
+  onReset?: () => void
 }
 
-export function StepControls({ step, length, onChange, nextDisabled }: StepControlsProps) {
+export function StepControls({ step, length, onChange, nextDisabled, lastReachable, onReset }: StepControlsProps) {
   if (length <= 1) return null
   return (
     <div className="flex items-center gap-2 pt-2">
@@ -19,7 +21,7 @@ export function StepControls({ step, length, onChange, nextDisabled }: StepContr
         size="icon-sm"
         variant="outline"
         aria-label="重置演示"
-        onClick={() => onChange(0)}
+        onClick={onReset ?? (() => onChange(0))}
       >
         <RotateCcw className="size-3.5" />
       </Button>
@@ -30,7 +32,7 @@ export function StepControls({ step, length, onChange, nextDisabled }: StepContr
         max={length - 1}
         step={1}
         value={[step]}
-        onValueChange={([value]) => onChange(value)}
+          onValueChange={([value]) => onChange(Math.min(value, lastReachable ?? length - 1))}
       />
       <Badge variant="secondary" className="min-w-12 justify-center font-mono text-xs tabular-nums">
         {step + 1} / {length}

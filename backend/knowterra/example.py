@@ -43,12 +43,32 @@ TRAVERSAL_STEPS = {
     ],
 }
 
+CHAIN_LAB = {
+    "type": "lab", "title": "断开之前，先接好新节点",
+    "spec": {"version": 1, "program": {
+        "kind": "chain-insert",
+        "nodes": [{"id": key, "label": key.upper()} for key in ("a", "b", "c")],
+        "head": "a", "links": [{"source": "a", "target": "b"}, {"source": "b", "target": "c"}],
+        "after": "a", "inserted": {"id": "x", "label": "X"}, "options": ["b", "x", None],
+    }},
+}
+
+BFS_LAB = {
+    "type": "lab", "title": "预测下一轮的队首",
+    "spec": {"version": 1, "program": {
+        "kind": "bfs",
+        "nodes": [{"id": key, "label": key.upper()} for key in ("s", "a", "b", "c")],
+        "links": [{"source": a, "target": b} for a, b in (("s", "a"), ("s", "b"), ("a", "c"), ("b", "c"))],
+        "directed": True, "start": "s", "predict_after": "s", "options": [["b", "a"], ["a", "b"], ["a", "c"]],
+    }},
+}
+
 
 def example_project() -> ProjectDefinition:
     regions = [
         {"id": "linear", "title": "线性结构", "summary": "从连续存储到按顺序取出的数据结构。", "nodes": [
             node("array", "数组", 1, "数组把元素放在连续位置。知道下标就能计算地址，但中间插入通常要移动其他元素。", quiz=("按下标读取数组元素的时间复杂度是？", ["O(log n)", "O(1)", "O(n)"], 1, "下标可直接换算成存储偏移，一次定位即可。")),
-            node("list", "链表", 2, "链表中的元素由引用连接。已知插入位置的前驱时，修改相邻节点的引用就能插入。"),
+            node("list", "链表", 2, "链表中的元素由引用连接。已知插入位置的前驱时，修改相邻节点的引用就能插入。", extra=(CHAIN_LAB,)),
             node("stack", "栈", 2, "栈只在一端加入和取出元素。最后进入的元素最先取出。", quiz=("依次压入 A、B、C 后，第一次弹出什么？", ["A", "B", "C"], 2, "栈遵循后进先出。C 最后进入，因此先弹出。")),
             node("queue", "队列", 2, "队列从一端加入、从另一端取出，像日常排队一样先到先服务。"),
         ]},
@@ -61,7 +81,7 @@ def example_project() -> ProjectDefinition:
         {"id": "graphs", "title": "图与遍历", "summary": "用顶点和边表示网络，学会在其中寻找路径。", "nodes": [
             node("graph", "图的基本概念", 5, "图由顶点与连接顶点的边组成。如果边带方向，从 A 到 B 的边并不表示也能从 B 到 A。"),
             node("adjacency", "邻接表", 5, "邻接表为每个顶点列出它的邻居。边较少时，只保存存在的边通常更合适。"),
-            node("bfs", "广度优先搜索", 6, "广度优先搜索使用队列，先访问离起点最近的一层，再处理下一层。", quiz=("在无权图中求最少经过几条边，适合用什么？", ["广度优先搜索", "插入排序", "依次按顶点名排序"], 0, "广度优先搜索按边数逐层扩展，第一次到达目标时已经得到最少边数。")),
+            node("bfs", "广度优先搜索", 6, "广度优先搜索使用队列，先访问离起点最近的一层，再处理下一层。", quiz=("在无权图中求最少经过几条边，适合用什么？", ["广度优先搜索", "插入排序", "依次按顶点名排序"], 0, "广度优先搜索按边数逐层扩展，第一次到达目标时已经得到最少边数。"), extra=(BFS_LAB,)),
             node("dfs", "深度优先搜索", 6, "深度优先搜索沿一条路径尽可能深入，遇到无路可走或已访问的节点再回退。"),
         ]},
         {"id": "sorts", "title": "排序算法", "summary": "比较常见的排序过程，以及它们各自适合的输入。", "nodes": [
