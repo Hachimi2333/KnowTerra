@@ -6,7 +6,7 @@ from typing import Annotated, get_args
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
 
 from .model import ModelError, Settings, complete, decode_object, supports_maas_lesson_streaming
-from .schema import LessonPageKind, Node, ShortText, SourceRef
+from .schema import Identifier, LessonPageKind, Node, ShortText, SourceRef, _LESSON_PAGE_LIMITS
 from .store import MaterialRecord
 
 _ACTION_ORDER = get_args(LessonPageKind)
@@ -36,6 +36,7 @@ class Beat(BaseModel):
     purpose: BeatText
     source_refs: Annotated[list[SourceRef], Field(min_length=1, max_length=12)]
     misconception: BeatText | None = None
+    fact_ids: Annotated[list[Identifier], Field(max_length=60)] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def distinct_source_refs(self):
@@ -49,8 +50,9 @@ class LessonScript(BaseModel):
 
     claim: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
     prereq: Annotated[list[ShortText], Field(max_length=4)]
-    beats: Annotated[list[Beat], Field(min_length=3, max_length=7)]
+    beats: Annotated[list[Beat], Field(min_length=3, max_length=8)]
     exit_hook: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+    next_node_id: Identifier | None = None
 
     @model_validator(mode="after")
     def valid_beat_sequence(self):
@@ -66,6 +68,8 @@ class LessonScript(BaseModel):
 
 def generate_script(
     settings: Settings, node: Node, materials: list[MaterialRecord], neighbors: dict[str, str],
+    *,
+    facts: dict[str, tuple[SourceRef, str]] | None = None,
 ) -> LessonScript:
     allowed = {(ref.material_id, ref.page) for ref in node.source_refs}
     if not allowed and materials:
@@ -77,20 +81,56 @@ def generate_script(
     if not sources:
         raise ModelError("没有可用于生成微课脚本的课件出处。", 422)
     supplied = {(source["material_id"], source["page"]) for source in sources}
+    minimum, maximum = (3, 7) if facts is None else _LESSON_PAGE_LIMITS[node.level]
+    prompt = SCRIPT_PROMPT
+    if facts is not None:
+        minimum = max(minimum, 4)
+        prompt += (
+            f"\n成稿必须有 {minimum} 至 {maximum} 拍，此范围取代前面的通用范围，必须包含 hook、formal、demo、close。"
+            "每拍增加 fact_ids。hook、close 填空数组；其余每拍至少认领一条已核对的事实，且该事实的出处必须列入本拍 source_refs。"
+            "全部事实 ID 至少认领一次；需要承接定义与例题时可在不同拍复用同一事实。"
+            "只要要承接相邻节点，就填写根字段 next_node_id，并在 exit_hook 逐字写出对应标题。"
+            "没有合适的下一节点时 next_node_id 填 null，用一句话说明学完能独立做什么。"
+            "有相邻节点也可自然结束。悬念的题面先放到具体情境里，别提前说本节点术语。"
+        )
+    payload: dict = {"节点标题": node.title, "节点摘要": node.summary, "课件出处": sources, "相邻节点": neighbors}
+    if facts is not None:
+        payload["已核对的事实"] = [
+            {"id": fact_id, "source": ref.model_dump(), "detail": detail} for fact_id, (ref, detail) in facts.items()
+        ]
     messages = [
-        {"role": "system", "content": SCRIPT_PROMPT},
-        {"role": "user", "content": json.dumps({
-            "节点标题": node.title, "节点摘要": node.summary, "课件出处": sources, "相邻节点": neighbors,
-        }, ensure_ascii=False)},
+        {"role": "system", "content": prompt},
+        {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
     ]
     config = replace(settings, stream=True, disable_thinking=True) if supports_maas_lesson_streaming(settings) else settings
     for attempt in range(2):
         try:
             script = LessonScript.model_validate(decode_object(complete(config, messages)), strict=True)
+            if not minimum <= len(script.beats) <= maximum:
+                raise ValueError(f"脚本须有 {minimum}–{maximum} 拍，实际为 {len(script.beats)}。")
+            assigned = set()
             for number, beat in enumerate(script.beats, 1):
                 for ref in beat.source_refs:
                     if (ref.material_id, ref.page) not in supplied:
                         raise ValueError(f"第 {number} 拍引用了未提供的出处 {ref.material_id} 第 {ref.page} 页。")
+                if facts is None:
+                    continue
+                needs_facts = beat.action not in {"hook", "close"}
+                if needs_facts != bool(beat.fact_ids) or len(set(beat.fact_ids)) != len(beat.fact_ids):
+                    raise ValueError(f"第 {number} 拍的事实分配不符页型，或出现重复 ID。")
+                for fact_id in beat.fact_ids:
+                    if fact_id not in facts or facts[fact_id][0] not in beat.source_refs:
+                        raise ValueError(f"第 {number} 拍的事实 {fact_id} 缺少已核对的出处。")
+                assigned.update(beat.fact_ids)
+            if facts is not None:
+                if set(facts) != assigned:
+                    raise ValueError(f"脚本遗漏事实：{', '.join(sorted(set(facts) - assigned))}。")
+                if not {"hook", "formal", "demo", "close"} <= {beat.action for beat in script.beats}:
+                    raise ValueError("脚本必须包含悬念、形式、演示和收束。")
+                if script.next_node_id is not None:
+                    title = neighbors.get(script.next_node_id)
+                    if title is None or title not in script.exit_hook:
+                        raise ValueError("收束必须使用相邻节点的有效 ID 和完整标题。")
             return script
         except ValueError as error:
             if attempt:

@@ -33,6 +33,7 @@ class Settings:
     vision: bool = False
     stream: bool = False
     disable_thinking: bool = False
+    scripted_lessons: bool = False
 
     @property
     def configured(self) -> bool:
@@ -48,6 +49,7 @@ class Settings:
             key=os.environ.get("KNOWTERRA_API_KEY", "").strip(),
             database=ROOT / db if not db.is_absolute() else db,
             vision=os.environ.get("KNOWTERRA_MODEL_VISION", "").strip().lower() in {"1", "true", "yes"},
+            scripted_lessons=os.environ.get("KNOWTERRA_SCRIPTED_LESSONS", "").strip().lower() in {"1", "true", "yes"},
         )
 
 

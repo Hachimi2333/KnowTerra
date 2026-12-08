@@ -1,0 +1,109 @@
+import json
+import unittest
+from copy import deepcopy
+from unittest.mock import patch
+
+from backend.knowterra import lesson_generation as generation
+from backend.knowterra.lesson_script import generate_script
+from backend.knowterra.model import ModelError, Settings
+from backend.knowterra.schema import Node, SourcePage
+from backend.knowterra.store import MaterialRecord
+
+
+class ScriptedLessonTests(unittest.TestCase):
+    def setUp(self):
+        self.settings = Settings(url="http://model.invalid/v1", model="mock", scripted_lessons=True)
+        self.src = {"material_id": "definition", "page": 3}
+        self.code = {"material_id": "code", "page": 3}
+        self.node = Node(id="linked", title="二叉链表", summary="理解孩子引用。", source_refs=[self.src, self.code])
+        self.materials = [
+            MaterialRecord("definition", "定义.pdf", "pdf", [SourcePage(number=3, text="结点有左右孩子指针。")]),
+            MaterialRecord("code", "代码.pdf", "pdf", [SourcePage(number=3, text="Node *left;")]),
+        ]
+        self.evidence = {"facts": [
+            {"id": "rule", "kind": "concept", "detail": "左右孩子各有指针。", "source": self.src, "text_lines": [1]},
+            {"id": "code", "kind": "code", "detail": "left 存左孩子的地址。", "source": self.code, "text_lines": [1]},
+        ]}
+        self.script = {
+            "claim": "左右两个指针让我们分别找到两个孩子。", "prereq": ["指针"], "exit_hook": "你现在能从根顺着左引用找到孩子。",
+            "beats": [
+                self.beat("hook", self.src, []),
+                self.beat("formal", self.src, ["rule"]),
+                self.beat("demo", self.code, ["code"]),
+                self.beat("close", self.src, []),
+            ],
+        }
+
+    @staticmethod
+    def beat(action, ref, ids):
+        return {"action": action, "purpose": f"完成 {action} 的目标。", "source_refs": [ref], "fact_ids": ids}
+
+    def test_pages_receive_only_their_sources_and_retry_without_rewriting_other_pages(self):
+        page_calls = []
+
+        def reply(_config, messages):
+            prompt = messages[0]["content"]
+            if prompt == generation.EXTRACTION:
+                return json.dumps(self.evidence)
+            if not prompt.startswith(generation._PAGE_FORMAT):
+                return json.dumps({"practice": [[{
+                    "question": "另一棵树的左引用指向 P，应怎样找到它？",
+                    "options": ["读左引用", "读右引用"], "answer_index": 0,
+                    "explanation": "用保存的左孩子地址定位。", "review_page": "demo-3",
+                    "feedback": {"1": "右引用会走向另一侧。"},
+                }]]})
+            payload = json.loads(messages[1]["content"])
+            action = payload["本拍目标"].split()[1]
+            page_calls.append((action, payload))
+            fact_ids = [fact["id"] for fact in payload["本拍核对事实"]]
+            draft = {"title": "看看孩子怎么找", "introduction": "手里只有起点，下一步该走哪边？",
+                     "claim": f"{action} 的摘要。后一句不应传到下一页。", "fact_ids": fact_ids, "blocks": []}
+            if action == "formal":
+                if len(messages) == 2:
+                    draft["fact_ids"] = []
+                else:
+                    draft["formal"] = {"definition": "孩子引用记录目标结点地址。",
+                                       "reason": "从父节点找到孩子。", "boundary": "该侧为空时停止。"}
+            if action == "demo":
+                draft["blocks"] = [
+                    {"type": "steps", "title": "沿地址走", "steps": [
+                        {"title": "找到起点", "text": "把当前节点作为起点。"},
+                        {"title": "读指针", "text": "跟着左引用走。"},
+                    ]},
+                    {"type": "prediction", "title": "预测哪条边", "question": "左引用为空时还能继续向左吗？",
+                     "options": ["能", "不能"], "answer_index": 1, "explanation": "没有保存任何地址。"},
+                ]
+            return json.dumps(draft)
+
+        with (
+            patch("backend.knowterra.lesson_script.complete", return_value=json.dumps(self.script)),
+            patch("backend.knowterra.lesson_generation.complete", side_effect=reply),
+        ):
+            lesson = generation.generate_lesson(self.settings, "course", self.node, self.materials, {})
+
+        self.assertEqual([action for action, _ in page_calls], ["hook", "formal", "formal", "demo", "close"])
+        self.assertEqual([page.kind for page in lesson.pages], ["hook", "formal", "demo", "close"])
+        self.assertEqual([page.stage for page in lesson.pages], ["why", "what", "interact", "warning"])
+        self.assertEqual(page_calls[3][1]["上一拍一句话"], "formal 的摘要。")
+        self.assertEqual([source["text"] for source in page_calls[3][1]["本拍课件"]], ["Node *left;"])
+        self.assertEqual(lesson.pages[2].code.text, "Node *left;")
+        self.assertEqual(lesson.practice[0][0].review_page, "demo-3")
+        self.assertEqual(lesson.practice[0][0].feedback, [None, "右引用会走向另一侧。"])
+
+    def test_over_budget_or_uncovered_script_is_rejected_before_writing_pages(self):
+        facts = {
+            item["id"]: (self.node.source_refs[index], item["detail"])
+            for index, item in enumerate(self.evidence["facts"])
+        }
+        oversized = deepcopy(self.script)
+        oversized["beats"][1:1] = [self.beat("intuition", self.src, ["rule"])]
+        oversized["beats"].insert(-1, self.beat("counter", self.code, ["code"]))
+        missing = deepcopy(self.script)
+        missing["beats"][2] = self.beat("demo", self.src, ["rule"])
+        with patch("backend.knowterra.lesson_script.complete",
+                   side_effect=[json.dumps(oversized), json.dumps(missing)]) as request:
+            with self.assertRaises(ModelError) as error:
+                generate_script(self.settings, self.node, self.materials, {}, facts=facts)
+        self.assertEqual(request.call_count, 2)
+        self.assertIn("4–5 拍", request.call_args.args[1][-1]["content"])
+        self.assertIn("脚本遗漏事实：code", str(error.exception.__cause__))
