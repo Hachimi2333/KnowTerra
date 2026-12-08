@@ -555,6 +555,28 @@ class DemoTests(unittest.TestCase):
             self.assertEqual(client.get(f"{practice}/lesson-review").json()["page"], "lab")
             self.assertTrue(client.post(f"{practice}/practice/0", json={"options": [1, 1, 2, 0]}).json()["progress"]["explored"])
 
+    def test_builtin_courses_load_open_and_accept_practice(self):
+        with TestClient(create_app(Settings(database=self.database))) as client:
+            cases = [
+                ("data-structures", "array", "/progress", {"action": "answer", "option": 1}),
+                ("tree-representation", "binary-search", "/practice/0", {"options": [0, 2, 0]}),
+                ("binary-tree-traversal", "traversal-pre", "/practice/0", {"options": [0, 1, 2]}),
+            ]
+            for course, node_id, endpoint, responses in cases:
+                with self.subTest(course=course):
+                    response = client.get(f"/api/projects/{course}")
+                    self.assertEqual(response.status_code, 200)
+                    node = next(node for region in response.json()["regions"] for node in region["nodes"]
+                                if node["id"] == node_id)
+                    self.assertNotIn("answer_index", node.get("quiz") or {})
+                    base = f"/api/projects/{course}/nodes/{node_id}"
+                    self.assertEqual(client.post(f"{base}/progress", json={"action": "open"}).status_code, 200)
+                    if endpoint.startswith("/practice"):
+                        questions = client.get(base + endpoint).json()["questions"]
+                        self.assertTrue(all(not {"answer_index", "explanation"} & question.keys()
+                                            for question in questions))
+                    self.assertEqual(client.post(base + endpoint, json=responses).status_code, 200)
+
     def test_offline_example_errors_and_legacy_migration(self):
         with TestClient(create_app(Settings(database=self.database))) as client:
             status = client.get("/api/status").json()

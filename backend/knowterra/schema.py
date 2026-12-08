@@ -255,6 +255,7 @@ class Lesson(BaseModel):
     goal: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)] | None = None
     first_practice_revision: Annotated[int, Field(ge=0)] = 0
     practice_pending: bool = False
+    review_flags: list[str] = Field(default_factory=list)
     practice: list[Annotated[list[LessonQuestion], Field(min_length=1, max_length=20)]] = Field(default_factory=list, max_length=12)
 
     @model_validator(mode="after")

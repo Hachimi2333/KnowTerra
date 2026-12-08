@@ -73,7 +73,7 @@ class ScriptedLessonTests(unittest.TestCase):
                                        "reason": "从父节点找到孩子。", "boundary": "该侧为空时停止。"}
             if action == "demo":
                 draft["blocks"] = [
-                    {"type": "text", "title": "例子定位", "text": "从根的左侧找一个孩子。"},
+                    {"type": "text", "title": "旧定义", "text": "从根的左侧找一个孩子。"},
                     {"type": "steps", "title": "沿地址走", "steps": [
                         {"title": "找到起点", "text": "把当前节点作为起点。"},
                         {"title": "读指针", "text": "跟着左引用走。"},
@@ -99,6 +99,8 @@ class ScriptedLessonTests(unittest.TestCase):
         self.assertEqual(page_calls[3][1]["已用素材"][1]["块"][0]["标题"], "是什么")
         self.assertEqual(lesson.pages[2].code.text, "Node *left;")
         self.assertEqual(lesson.practice[0][0].review_page, "demo-3")
+        self.assertEqual(len(lesson.review_flags), 1)
+        self.assertIn("demo-3：演示页第一块", lesson.review_flags[0])
         self.assertEqual(lesson.practice[0][0].feedback, [None, "右引用会走向另一侧。"])
 
     def test_over_budget_or_uncovered_script_is_rejected_before_writing_pages(self):

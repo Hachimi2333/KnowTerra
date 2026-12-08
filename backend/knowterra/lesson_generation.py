@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator, model_v
 
 from .lesson_quality import (
     EMPTY_SLOT, EMPTY_SLOT_LIMIT, FILL_COMPLETE_TREE, FORMAL_FIELDS, PAGE_BODY_LIMITS, POSITIONAL_STORAGE,
-    page_material, validate_page_quality, validate_quiz_verdicts,
+    log_page_advisories, page_material, validate_page_quality, validate_quiz_verdicts,
 )
 from .lesson_script import Beat, LessonScript, generate_script
 from .model import ModelError, Settings, complete, decode_object, supports_maas_lesson_streaming
@@ -127,30 +127,13 @@ introduction 简短，能在组件里呈现的过程就放在合适组件里。
 不要输出 HTML、脚本或未定义的组件。"""
 
 PAGE_PLAYBOOKS: dict[LessonPageKind, str] = {
-    "hook": """用一个具体场景制造认知冲突：读者用已学的东西试一下，会卡住。
-只描述卡住的瞬间，不给答案，不出现本节要教的概念名。
-不超过 150 字。结尾可以是一个问句，但不能是"让我们来看看"。""",
-    "intuition": """用一个课件之外的生活场景，让读者对"为什么需要这个东西"产生直觉。
-禁止出现公式、符号、代码、以及本节点的专业术语；用日常词替换它们。
-场景要具体到能想象出画面（谁、在哪、做什么、卡在哪）。""",
-    "formal": """必须写全三要素：
-① 是什么：一句话定义，不超过 40 字；
-② 为什么需要它：它解决了上一页那个冲突的哪一步；
-③ 什么时候不成立：边界条件，至少一条。
-符号第一次出现必须当场解释。""",
-    "demo": """给一个最小但非平凡的具体例子，逐步走完。
-每一步写"做了什么 + 为什么这一步可以这么做"。
-必须可单步：用 steps 块或 binary-traversal/trace 块，不要用一段散文。
-例子里的数据要小到能在一屏内看完。""",
-    "counter": """给出一个具体的错误做法（不是"有人可能会……"，要写出错误过程）。
-指出错在第几步、为什么会错、正确的做法差在哪里。
-禁止只写"注意""小心""容易混淆"。""",
-    "transfer": """换一个课件里没有出现过的场景（不是换数字、不是换变量名），
-问：这个机制在新场景里还成立吗？成立/不成立的关键条件是什么？
-必须给出答案与理由，不要只提问。""",
-    "close": """用一句话复述本节的主张（不是目录式罗列）。
-再用一句话说明：接下来要解决的问题是什么，为什么它是自然的下一步。
-必须出现下一节点的名字。""",
+    "hook": "用一个具体场景制造认知冲突——读者用已学的东西试一下，会卡住。只描述卡住的瞬间，不给答案，不出现本节要教的概念名。不超过 150 字。结尾可以是问句，但不能是\"让我们来看看\"。禁止出现本节点标题词，禁止出现\"定义/概念/本节\"。",
+    "intuition": "用一个课件之外的生活场景，让读者对\"为什么需要这个东西\"产生直觉。禁止出现公式、符号、代码、专业术语，用日常词替换。场景要具体到能想象出画面（谁、在哪、做什么、卡在哪）。",
+    "formal": "必须写全三要素——①是什么：一句话定义，不超过 40 字；②为什么需要它：它解决了上一页冲突的哪一步；③什么时候不成立：至少一条边界条件。符号第一次出现当场解释。",
+    "demo": "给一个最小但非平凡的具体例子，逐步走完。每步写\"做了什么 + 为什么这一步可以这么做\"。必须可单步（`steps` / `binary-traversal` / `trace`），不要用散文。例子数据小到一屏能看完。",
+    "counter": "给出一个具体的错误做法（不是\"有人可能会……\"，要写出错误过程），指出错在第几步、为什么错、正确做法差在哪。禁止只写\"注意/小心/容易混淆\"。",
+    "transfer": "换一个课件里没出现过的场景（不是换数字、不是换变量名），问这个机制在新场景还成立吗，成立/不成立的关键条件是什么。必须给答案与理由。",
+    "close": "一句话复述本节主张（不是目录罗列），再用一句话说明下一步要解决什么、为什么是自然的下一步。必须出现下一节点的名字。",
 }
 
 _PAGE_STAGE = {
@@ -329,42 +312,57 @@ def _is_source_quote(quote: str, source: str) -> bool:
     return bool(quote.strip()) and " ".join(quote.split()) in " ".join(source.split())
 
 
-def _prepare_counter(draft: dict, snippets: dict[tuple[str, int], str]) -> None:
-    quotes = draft.get("source_quotes", [])
-    if not isinstance(quotes, list) or any(
-        not isinstance(quote, str) or not any(_is_source_quote(quote, source) for source in snippets.values())
-        for quote in quotes
-    ):
-        raise ValueError("反例中的定义和适用条件必须逐字引用当前课件。")
+def _prepare_counter(draft: dict, snippets: dict[tuple[str, int], str]) -> list[str]:
+    """Conservatively attribute source quotes and return non-blocking review flags."""
+    warnings = []
+    sources = list(snippets.values())
+    raw_quotes = draft.get("source_quotes", [])
+    quotes = [
+        quote for quote in raw_quotes if isinstance(quote, str)
+        and any(_is_source_quote(quote, source) for source in sources)
+    ] if isinstance(raw_quotes, list) else []
+    if not isinstance(raw_quotes, list) or len(quotes) != len(raw_quotes):
+        warnings.append("部分反例引文在课件中找不到原句，未标为课件原文。")
+
     blocks = draft["blocks"]
-    statements = [draft.get("introduction"), draft.get("claim")]
+    prose = [(draft, "introduction"), (draft, "claim")]
     for block in blocks:
         if not isinstance(block, dict):
             continue
-        statements.extend([block.get("title"), block.get("text"), block.get("latex")])
+        prose.extend((block, key) for key in ("title", "text"))
         for step in block.get("steps", []) if isinstance(block.get("steps"), list) else []:
             if isinstance(step, dict):
-                statements.extend([step.get("title"), step.get("text")])
-    statements = [part for part in statements if isinstance(part, str)]
-    for sentence in statements:
-        for match in FILL_COMPLETE_TREE.finditer(sentence):
-            if not any(match.group() in source for source in snippets.values()):
-                raise ValueError(f"课件未写「{match.group()}」。此处改用「补充：{EMPTY_SLOT}」。")
-            if not sentence[match.end():].lstrip("，。；、： \n").startswith(EMPTY_SLOT_LIMIT):
-                raise ValueError(f"引用补成完全二叉树后必须紧跟「{EMPTY_SLOT_LIMIT}」。")
-        if re.search(r"定义为|(?:适用|成立)条件(?:是|为)|(?:该|这套|此)公式只(?:能|对|在)", sentence):
-            if not any(_is_source_quote(sentence, source) for source in snippets.values()):
-                raise ValueError("把反例中的定义或适用条件移入 source_quotes 并逐字引用课件。")
-    if (any(POSITIONAL_STORAGE.search(source) for source in snippets.values())
-            and not any(FILL_COMPLETE_TREE.search(source) for source in snippets.values())
-            and not any(EMPTY_SLOT in sentence for sentence in statements)):
-        raise ValueError(f"此处展示压紧编号导致位置错配的例子，修正步骤写「补充：{EMPTY_SLOT}」。")
+                prose.extend((step, key) for key in ("title", "text"))
+
+    def clarify(text: str) -> str:
+        revised = text
+        for match in reversed(list(FILL_COMPLETE_TREE.finditer(text))):
+            if not any(_is_source_quote(match.group(), source) for source in sources):
+                phrase = f"补充：{EMPTY_SLOT}"
+                warnings.append("反例用语可能把空槽当成真实结点，已改为保留空槽。")
+            elif not text[match.end():].lstrip("，。；、： \n").startswith(EMPTY_SLOT_LIMIT):
+                phrase = f"{match.group()}。{EMPTY_SLOT_LIMIT}。"
+                warnings.append("课件原措辞已保留，并补充空槽不改变原树的限定。")
+            else:
+                continue
+            revised = revised[:match.start()] + phrase + revised[match.end():].lstrip("。")
+        return revised
+
+    for owner, key in prose:
+        text = owner.get(key)
+        if not isinstance(text, str):
+            continue
+        if re.search(r"定义为|(?:适用|成立)条件(?:是|为)|(?:该|这套|此)公式只(?:能|对|在)", text):
+            if not any(_is_source_quote(text, source) for source in sources):
+                warnings.append("反例中的定义或适用条件与课件措辞不同，请复核语义。")
+        owner[key] = clarify(text)
+    if (any(POSITIONAL_STORAGE.search(source) for source in sources)
+            and not any(FILL_COMPLETE_TREE.search(source) for source in sources)
+            and not any(EMPTY_SLOT in str(owner.get(key, "")) for owner, key in prose)):
+        warnings.append("反例未交代为缺失位置保留空槽，请复核修正步骤。")
     if quotes:
-        annotated = [
-            f"{quote.rstrip('。')}。{EMPTY_SLOT_LIMIT}。" if FILL_COMPLETE_TREE.search(quote) else quote
-            for quote in quotes
-        ]
-        blocks.append({"type": "text", "title": "课件原文", "text": "\n".join(annotated)})
+        blocks.append({"type": "text", "title": "课件原文", "text": "\n".join(map(clarify, quotes))})
+    return list(dict.fromkeys(warnings))
 
 
 def generate_page(
@@ -377,10 +375,11 @@ def generate_page(
     images: dict[tuple[str, int], str],
     neighbors: dict[str, str],
     prior: list[LessonPage],
+    review_flags: list[str],
 ) -> LessonPage:
     prompt = _PAGE_FORMAT + "\n" + PAGE_PLAYBOOKS[beat.action]
     if limit := PAGE_BODY_LIMITS.get(beat.action):
-        prompt += f"\n正文最多 {limit} 字，尽量留 20% 余量。"
+        prompt += f"\n建议正文控制在 {limit} 字以内，给读者留出消化空间。"
     if beat.action == "hook":
         prompt += (
             "\n只用 title 和 introduction 展示题面，blocks 填空数组。标题最多 14 字，开场最多 100 字。"
@@ -485,15 +484,18 @@ def generate_page(
                     {"type": "text", "title": "学习结论", "text": draft.get("claim")},
                     {"type": "text", "title": "探索指引", "text": guide},
                 ]
-            if beat.action == "counter":
-                _prepare_counter(draft, snippets)
+            warnings = _prepare_counter(draft, snippets) if beat.action == "counter" else []
             wrapper = {"pages": [draft]}
             _normalize_page_blocks(wrapper)
             _resolve_code_lines(wrapper, snippets)
             page = LessonPage.model_validate(draft)
             _validate_page_action(page, node)
-            validate_page_quality(page, prior, script.claim, neighbors.get(page.next_node_id))
+            warnings.extend(validate_page_quality(page, prior, script.claim, neighbors.get(page.next_node_id)))
             _validate_page_media(page, snippets, images, neighbors, lock_to_page=True)
+            for warning in warnings:
+                flag = f"{page.id}：{warning}"
+                review_flags.append(flag)
+                logger.warning("微课待复核 %s", flag)
             return page
         except ModelError as error:
             if attempt == 2 or error.status not in {503, 504}:
@@ -541,7 +543,7 @@ def _read_practice_question(draft: object, allowed_pages: dict[str, str]) -> Les
     return question
 
 
-def _audit_question(settings: Settings, question: LessonQuestion) -> None:
+def verify_single_answer(settings: Settings, question: LessonQuestion) -> None:
     response = decode_object(complete(settings, [
         {"role": "system", "content": _QUIZ_AUDIT},
         {"role": "user", "content": json.dumps(
@@ -574,7 +576,7 @@ def _repair_practice_question(
                 ]))
                 draft = response
             question = _read_practice_question(draft, allowed_pages)
-            _audit_question(settings, question)
+            verify_single_answer(settings, question)
             return question
         except ValueError as error:
             last_reason = str(error)[:400]
@@ -586,7 +588,8 @@ def _repair_practice_question(
     raise ModelError(f"迁移测验补题后仍未通过唯一解校验：{last_reason}")
 
 
-def _generate_scripted_practice(settings: Settings, script: LessonScript, pages: list[LessonPage]) -> Lesson:
+def _generate_scripted_practice(settings: Settings, script: LessonScript, lesson: Lesson) -> Lesson:
+    pages = lesson.pages
     allowed_pages = {page.id: f"{page.title}。{page.claim}" for page in pages if page.kind not in {"hook", "close"}}
     messages = [
         {"role": "system", "content": "为已经写完的微课生成 2 组迁移测验，每组 2 题。"
@@ -615,7 +618,7 @@ def _generate_scripted_practice(settings: Settings, script: LessonScript, pages:
         ]
         validated = iter(future.result() for future in futures)
         groups = [[next(validated) for _ in range(size)] for size in group_sizes]
-    lesson = Lesson(goal=script.claim, pages=pages, practice=groups)
+    lesson = Lesson.model_validate({**lesson.model_dump(), "practice": groups})
     _validate_practice(lesson)
     return lesson
 
@@ -632,6 +635,7 @@ def _generate_scripted_lesson(
                              counter_focus="顺序存储中压紧缺失位置会让父子位置错配，演示留空槽如何保留原树位置。"
                              if any(POSITIONAL_STORAGE.search(source) for source in snippets.values()) else None)
     pages = []
+    review_flags = []
     coverage = {}
     previous_summary = None
     for number, beat in enumerate(script.beats, 1):
@@ -641,14 +645,15 @@ def _generate_scripted_lesson(
             sources=[source for source in evidence if (source["material_id"], source["page"]) in refs],
             facts=[facts[fact_id] for fact_id in beat.fact_ids],
             snippets={key: snippets[key] for key in refs}, images={key: value for key, value in images.items() if key in refs},
-            neighbors=neighbors, prior=pages,
+            neighbors=neighbors, prior=pages, review_flags=review_flags,
         )
         pages.append(page)
         for fact_id in beat.fact_ids:
             coverage.setdefault(fact_id, page.id)
         previous_summary = re.split(r"(?<=[。！？!?])\s*", page.claim, maxsplit=1)[0] if page.claim else None
     try:
-        draft = Lesson(goal=script.claim, pages=pages, practice_pending=separate_practice)
+        draft = Lesson(goal=script.claim, pages=pages, practice_pending=separate_practice,
+                       review_flags=review_flags)
         _validate_fact_coverage(draft, coverage, plan, snippets, images)
         for index, page in enumerate(draft.pages):
             try:
@@ -662,7 +667,8 @@ def _generate_scripted_lesson(
         Node.model_validate(node_data)
     except ValueError as error:
         raise ModelError(f"逐拍微课未通过整节校验：{str(error)[:500]}") from error
-    return draft if separate_practice else _generate_scripted_practice(settings, script, draft.pages)
+    log_page_advisories(draft.pages)
+    return draft if separate_practice else _generate_scripted_practice(settings, script, draft)
 
 
 def generate_lesson(
