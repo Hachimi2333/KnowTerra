@@ -18,7 +18,7 @@ from .lesson_quality import (
     EMPTY_SLOT, EMPTY_SLOT_LIMIT, FILL_COMPLETE_TREE, FORMAL_FIELDS, PAGE_BODY_LIMITS, POSITIONAL_STORAGE,
     log_page_advisories, page_material, validate_page_quality, validate_quiz_verdicts,
 )
-from .lesson_recovery import PAGE_STAGES, page_block_reason, placeholder_page, record_block, recover_page, unavailable_lesson
+from .lesson_recovery import PAGE_STAGES, page_block_reason, placeholder_page, record_assembly_retry, record_block, recover_page, unavailable_lesson
 from .lesson_script import Beat, LessonScript, generate_script
 from .model import ModelError, Settings, complete, decode_object, supports_maas_lesson_streaming
 from .schema import (
@@ -294,8 +294,6 @@ def _validate_page_action(page: LessonPage, node: Node) -> None:
         if any(not isinstance(block, TextBlock) for block in page.blocks):
             raise ValueError("悬念页只提供题面文字。")
         text = " ".join([page.title, page.introduction, *(f"{block.title} {block.text}" for block in page.blocks)])
-        if len(text) > 150:
-            raise ValueError(f"悬念页可见文字最多 150 字，当前为 {len(text)} 字。")
         forbidden = [word for word in (node.title, "定义", "概念", "本节") if word in f"{text} {page.claim}"]
         if forbidden:
             raise ValueError(f"请删掉悬念页里的禁用词：{'、'.join(forbidden)}。")
@@ -385,7 +383,7 @@ def generate_page(
         prompt += f"\n建议正文控制在 {limit} 字以内，给读者留出消化空间。"
     if beat.action == "hook":
         prompt += (
-            "\n只用 title 和 introduction 展示题面，blocks 填空数组。标题最多 14 字，开场最多 100 字。"
+            "\nintroduction 必须独立写成 90–115 字的完整题面，至少 80 字。写出谁在什么地方尝试什么、在哪里卡住，不要提前给答案。blocks 可留空，不能代替题面。标题建议不超过 14 字。"
             "claim 用最多 30 字陈述读者卡住的原因，不要写成问句。三个字段都避开禁用词，别复述整节主张。"
         )
     formal_quotes = {}
@@ -459,8 +457,7 @@ def generate_page(
         _validate_page_media(page, snippets, images, neighbors, lock_to_page=True)
 
     for attempt in range(3):
-        stats.attempts += 1
-        stats.retries += int(attempt > 0)
+        stats.page_retries += int(attempt > 0)
         try:
             draft = decode_object(complete(settings, messages))
             if not isinstance(draft.get("blocks", []), list) or draft.get("fact_ids") is None:
@@ -484,8 +481,6 @@ def generate_page(
                     {"type": "text", "title": heading, "text": parts[key]}
                     for key, heading, _ in FORMAL_FIELDS
                 ] + draft.get("blocks", [])
-            if beat.action == "hook":
-                draft["blocks"] = []
             if beat.action in {"hook", "close"}:
                 draft.update(images=[], code=None, trace=None)
             if beat.action == "close":
@@ -523,9 +518,10 @@ def generate_page(
             record_block(stats, reason)
             if attempt < 2:
                 messages.append({"role": "user", "content": f"只修正当前页：{str(error)[:900]}"})
-    page = recover_page(reversed(candidates), prior, script.claim, check)
+    page = recover_page(reversed(candidates), script.claim, check)
     if page is None:
-        page = placeholder_page(beat.action, number, beat.source_refs, reason)
+        page = placeholder_page(beat.action, number, beat.source_refs, reason, node,
+                                [fact.excerpt or fact.detail for fact in facts], from_facts=bool(facts))
     else:
         page.review_flags.insert(0, f"本页已降级：{reason}")
         introduction = page.introduction
@@ -595,6 +591,8 @@ def _repair_practice_question(
     for attempt in range(5):
         try:
             if attempt:
+                if stats is not None:
+                    record_assembly_retry(stats)
                 action = "重写此题" if attempt <= 2 else "丢弃此题，补一道不同的新题"
                 response = decode_object(complete(settings, [
                     {"role": "system", "content": f"{action}，只返回单题 JSON 对象。{_PRACTICE_FORMAT}"},
@@ -635,6 +633,8 @@ def _generate_scripted_practice(
         }, ensure_ascii=False)},
     ]
     for attempt in range(2):
+        if attempt:
+            record_assembly_retry(stats)
         try:
             practice = decode_object(complete(settings, messages)).get("practice")
             if not isinstance(practice, list) or not 1 <= len(practice) <= 12 or any(
@@ -660,39 +660,6 @@ def _generate_scripted_practice(
     return lesson
 
 
-def _script_from_verified_facts(node: Node, plan: EvidencePlan, neighbors: dict[str, str]) -> LessonScript:
-    """Keep generating from verified evidence when the model cannot format a script."""
-    first = plan.facts[0]
-    groups = {
-        "formal": [fact for fact in plan.facts if fact.kind in {"concept", "boundary"}],
-        "demo": [fact for fact in plan.facts if fact.kind in {"figure", "example", "code"}],
-        "counter": [fact for fact in plan.facts if fact.kind == "boundary"],
-    }
-    actions = ["hook", "formal", "demo", "close"]
-    if groups["counter"] or node.level == "section":
-        actions.insert(-1, "counter")
-    if node.level == "section":
-        actions.insert(1, "intuition")
-    purposes = {
-        "hook": "让学生在具体场景中发现原来的方法在哪里卡住。",
-        "intuition": "用日常物件说明为什么需要这种表示。",
-        "formal": "利用课件解释概念、原因与适用条件，保留例题需要的公式。",
-        "demo": "用图、代码或一个具体例子单步演示，设置预测。",
-        "counter": "把已核对的边界变成一个有具体步骤的反例。",
-        "close": "用一句话说明学生现在可以独立做什么。",
-    }
-    beats = []
-    for action in actions:
-        selected = [] if action in {"hook", "close"} else groups.get(action) or [first]
-        refs = {(fact.source.material_id, fact.source.page): fact.source for fact in selected}
-        beats.append(Beat(action=action, purpose=purposes[action],
-                          source_refs=list(refs.values()) or [first.source],
-                          fact_ids=[fact.id for fact in selected]))
-    next_id = next(iter(neighbors), None)
-    return LessonScript(claim=node.summary[:160], prereq=[], beats=beats, next_node_id=next_id,
-                        exit_hook=neighbors[next_id] if next_id else "换一个课件例子，独立检验这个方法。")
-
-
 def _generate_scripted_lesson(
     settings: Settings, node: Node, materials: list[MaterialRecord], neighbors: dict[str, str],
     plan: EvidencePlan, evidence: list[dict], snippets: dict[tuple[str, int], str], images: dict[tuple[str, int], str],
@@ -700,6 +667,10 @@ def _generate_scripted_lesson(
 ) -> Lesson:
     facts = {fact.id: fact for fact in plan.facts}
     review_flags = []
+
+    def script_attempt() -> None:
+        stats.script_attempts += 1
+
     try:
         script = generate_script(
             settings, node, materials, neighbors,
@@ -707,13 +678,18 @@ def _generate_scripted_lesson(
             require_counter=any(fact.kind == "boundary" for fact in facts.values()),
             counter_focus="顺序存储中压紧缺失位置会让父子位置错配，演示留空槽如何保留原树位置。"
             if any(POSITIONAL_STORAGE.search(source) for source in snippets.values()) else None,
-            on_block=lambda: record_block(stats, "微课脚本结构"),
+            on_block=lambda: record_block(stats, "微课脚本结构"), on_attempt=script_attempt,
         )
     except ModelError as error:
         if error.status != 502:
-            raise
-        script = _script_from_verified_facts(node, plan, neighbors)
-        review_flags.append("微课脚本未通过校验，已用核对过的课件事实编排页面。")
+            record_block(stats, "微课脚本服务")
+        lesson = unavailable_lesson(node, "微课脚本未通过，保留经核对的课件事实。",
+                                    excerpts=[fact.excerpt or fact.detail for fact in plan.facts], from_facts=True)
+        for fact in plan.facts:
+            key = fact.source.material_id, fact.source.page
+            if fact.kind == "figure" and key in images and not any(image.source == fact.source for image in lesson.pages[1].images):
+                lesson.pages[1].images.append(LessonImage(source=fact.source, caption=fact.detail))
+        return lesson
     pages = []
     coverage = {}
     previous_summary = None
@@ -789,8 +765,16 @@ def generate_lesson(
         record_block(stats, "课件证据、脚本或整节组装")
         reason = str(error) if isinstance(error, ModelError) else "课件证据或讲解未能组装。"
         logger.warning("微课 %s/%s 已返回占位：%s", project_id, node.id, reason)
-        lesson = unavailable_lesson(node, reason)
-    stats.degraded_pages = sum(page.degraded for page in lesson.pages)
+        allowed = {(ref.material_id, ref.page) for ref in node.source_refs}
+        excerpts = [part for material in materials for page in material.pages if (material.id, page.number) in allowed
+                    for start in range(0, len(page.text), 1800)
+                    if (part := page.text[start:start + 1800]).strip()]
+        lesson = unavailable_lesson(node, reason, excerpts=excerpts)
+    stats.degraded_pages = sum(page.degraded and not page.placeholder for page in lesson.pages)
+    stats.partial_lessons = int(lesson.status == LessonStatus.partial)
+    stats.status = lesson.status
+    stats.page_count = len(lesson.pages)
+    lesson.source = "scripted"
     stats.elapsed_ms = int((monotonic() - started) * 1000)
     lesson.generation_stats = stats
     return lesson

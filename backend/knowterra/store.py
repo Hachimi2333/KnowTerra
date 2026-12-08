@@ -14,6 +14,14 @@ from .tree_course import TREE_ID, TREE_MATERIAL_ID, TREE_PAGES, tree_project
 from .schema import CitationRef, Lesson, ProjectDefinition, SourcePage
 
 
+def _builtin_project(definition: ProjectDefinition) -> ProjectDefinition:
+    for region in definition.regions:
+        for node in region.nodes:
+            if node.lesson:
+                node.lesson.source = "builtin"
+    return definition
+
+
 @dataclass(frozen=True)
 class MaterialRecord:
     id: str
@@ -130,7 +138,7 @@ class Store:
             if "retry_at" not in job_columns:
                 db.execute("ALTER TABLE lesson_jobs ADD COLUMN retry_at REAL NOT NULL DEFAULT 0")
             self._import_legacy_rows(db)
-            example = example_project()
+            example = _builtin_project(example_project())
             seeded = self._insert_project(
                 db,
                 EXAMPLE_ID,
@@ -159,9 +167,9 @@ class Store:
                 ])
 
             for project_id, definition, material in (
-                (TREE_ID, tree_project(), MaterialRecord(
+                (TREE_ID, _builtin_project(tree_project()), MaterialRecord(
                     TREE_MATERIAL_ID, "3.1 树与树的表示（逐页导读）", "pdf", TREE_PAGES)),
-                (TRAVERSAL_ID, traversal_project(), MaterialRecord(
+                (TRAVERSAL_ID, _builtin_project(traversal_project()), MaterialRecord(
                     TRAVERSAL_MATERIAL_ID, TRAVERSAL_FILENAME, "pdf", TRAVERSAL_PAGES)),
             ):
                 seeded_lesson = self._insert_project(db, project_id, definition, "example", [material], seed=True)

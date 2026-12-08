@@ -459,7 +459,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def persist_quality(project_id: str, node_id: str):
         row = get_project_row(project_id)
         node, _ = get_node(definition_of(row), node_id)
-        if node.lesson is None or node.lesson.quality or node.lesson.status != LessonStatus.ready:
+        if (node.lesson is None or node.lesson.source != "scripted" or not settings.scripted_lessons
+                or node.lesson.quality or node.lesson.status != LessonStatus.ready):
             return
         original = node.lesson.model_dump_json()
         try:
@@ -607,9 +608,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         node, _ = get_node(definition_of(row), node_id)
         if node.lesson is None:
             raise HTTPException(404, "这个节点还没有生成讲解。")
-        if node.lesson.quality is None and node.lesson.status == LessonStatus.ready and settings.configured:
+        if (node.lesson.quality is None and node.lesson.status == LessonStatus.ready and settings.configured
+                and settings.scripted_lessons and node.lesson.source == "scripted"):
             schedule_quality(project_id, node_id)
-        return {"status": node.lesson.status, "quality": node.lesson.quality, "review_flags": node.lesson.review_flags}
+        score = node.lesson.quality
+        return {"status": node.lesson.status, "source": node.lesson.source,
+                "quality": score if score and score.source == node.lesson.source else None,
+                "review_flags": node.lesson.review_flags}
 
     @app.post("/api/projects/{project_id}/nodes/{node_id}/lesson/pages/{page_id}/regenerate")
     async def rewrite_lesson_page(project_id: str, node_id: str, page_id: str):

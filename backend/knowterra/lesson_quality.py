@@ -107,9 +107,14 @@ def validate_page_quality(
     """Raise for BLOCK checks and return WARN findings for an otherwise usable page."""
     warnings = []
     if page.placeholder:
-        if not page.degraded or page.blocks or not page.review_flags:
-            raise ValueError("占位页必须明确标记且不包含讲解块。")
+        if not page.degraded or not page.blocks or not page.review_flags:
+            raise ValueError("降级页必须明确标记并保留可阅读内容。")
         return warnings
+    if page.kind == "hook":
+        if len("".join(page.introduction.split())) < 80:
+            raise ValueError("悬念页引言至少需要 80 字。")
+    elif page.kind is not None and not page.blocks:
+        raise ValueError("讲解页至少需要一个有内容的块。")
     fallback_claim = page.degraded and page.claim == goal[:40]
     if not fallback_claim and (not page.claim or re.search(r"[？?][」”）)]*$", page.claim.rstrip())):
         raise ValueError("本页 claim 必须是一句陈述，不能是问句。")

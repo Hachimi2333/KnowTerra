@@ -1,12 +1,9 @@
 """Deterministic recovery for scripted pages that exhausted their model attempts."""
 
-import re
 from collections.abc import Callable, Iterable
 from threading import Lock
 
-from .lesson_quality import FORMAL_FIELDS, latex_fingerprint, normalized_text, normalized_title
-from .schema import FormulaBlock, GenerationStats, Lesson, LessonPage, LessonPageKind, LessonStatus, Node, SourceRef
-from .schema import _LESSON_PAGE_LIMITS
+from .schema import GenerationStats, Lesson, LessonPage, LessonPageKind, LessonStatus, Node, SourceRef
 
 PAGE_STAGES = {
     "hook": "why", "intuition": "what", "formal": "what", "demo": "interact",
@@ -21,6 +18,11 @@ def record_block(stats: GenerationStats, reason: str) -> None:
         stats.blocked_reasons[reason] = stats.blocked_reasons.get(reason, 0) + 1
 
 
+def record_assembly_retry(stats: GenerationStats) -> None:
+    with _STATS_LOCK:
+        stats.assembly_retries += 1
+
+
 def page_block_reason(error: Exception) -> str:
     message = str(error)
     groups = (
@@ -32,50 +34,44 @@ def page_block_reason(error: Exception) -> str:
     return next((label for token, label in groups if token in message), "讲解页结构")
 
 
-def placeholder_page(kind: LessonPageKind, number: int, refs: list[SourceRef], reason: str) -> LessonPage:
+def placeholder_page(
+    kind: LessonPageKind, number: int, refs: list[SourceRef], reason: str, node: Node,
+    excerpts: Iterable[str] = (), *, from_facts: bool = False,
+) -> LessonPage:
     labels = {"hook": "学习动机", "intuition": "建立直觉", "formal": "定义与条件", "demo": "逐步演示",
               "counter": "反例", "transfer": "迁移", "close": "学习结论"}
+    blocks = [dict(type="text", title="学习目标", text=node.summary)]
+    blocks.extend(dict(type="text", title=f"核对材料 {index}", text=excerpt)
+                  for index, excerpt in enumerate(dict.fromkeys(excerpts), 1) if excerpt.strip())
+    introduction = (
+        "复习时，先想一个你可能遇到的场景：你拿到了老师给的示意图、定义或例题，却暂时说不清"
+        "该从哪一条规则开始。先看下面的学习目标，回到课件找出给定条件、要回答的问题，以及自己卡住的那一步，再继续核对。"
+        if kind == "hook" else "这一节部分内容待完善。先用本页的学习目标和课件材料复习。"
+    )
     return LessonPage(
-        id=f"{kind}-{number}", stage=PAGE_STAGES[kind], kind=kind, title=f"{labels[kind]}待补充",
-        introduction="这一节部分内容待完善。此页生成未完成，可重试生成。",
-        sources=refs, degraded=True, placeholder=True, review_flags=[f"{_PENDING}：{reason}"],
+        id=f"{kind}-{number}", stage=PAGE_STAGES[kind], kind=kind, title=f"{labels[kind]}复习提纲",
+        introduction=introduction, sources=refs, blocks=blocks, degraded=True, placeholder=True,
+        review_flags=[("由事实直接拼装" if from_facts else "使用可核对的原文或节点摘要"), f"{_PENDING}：{reason}"],
     )
 
 
-def unavailable_lesson(node: Node, reason: str) -> Lesson:
-    kinds: list[LessonPageKind] = ["hook", "formal", "demo", "close"]
-    if _LESSON_PAGE_LIMITS[node.level][0] >= 6:
-        kinds[1:1] = ["intuition"]
-        kinds.insert(-1, "counter")
-    pages = [placeholder_page(kind, index, node.source_refs, reason) for index, kind in enumerate(kinds, 1)]
+def unavailable_lesson(
+    node: Node, reason: str, *, excerpts: Iterable[str] = (), from_facts: bool = False,
+) -> Lesson:
+    pages = [placeholder_page(kind, index, node.source_refs, reason, node,
+                              excerpts if kind == "formal" else (), from_facts=from_facts)
+             for index, kind in enumerate(("hook", "formal", "close"), 1)]
     return Lesson(pages=pages, goal=node.summary[:160], status=LessonStatus.partial,
                   review_flags=[f"这一节部分内容待完善：{reason}"])
 
 
 def recover_page(
-    drafts: Iterable[LessonPage], prior: list[LessonPage], goal: str,
+    drafts: Iterable[LessonPage], goal: str,
     validate: Callable[[LessonPage], None],
 ) -> LessonPage | None:
-    earlier_formulas = {latex_fingerprint(block.latex)
-                        for page in prior for block in page.blocks if isinstance(block, FormulaBlock)}
     for draft in drafts:
         page = draft.model_copy(deep=True)
         flags = []
-        titles = set()
-        formulas = set(earlier_formulas)
-        blocks = []
-        for block in page.blocks:
-            title = normalized_title(block.title)
-            digest = latex_fingerprint(block.latex) if isinstance(block, FormulaBlock) else None
-            boundary = page.kind == "formal" and bool(re.search(FORMAL_FIELDS[2][2], normalized_text(block.title)))
-            if (page.kind == "formal" and title in titles) or (digest and digest in formulas and not boundary):
-                flags.append("删除了重复块。")
-                continue
-            titles.add(title)
-            if digest:
-                formulas.add(digest)
-            blocks.append(block)
-        page.blocks = blocks
         page.degraded = True
         try:
             validate(page)

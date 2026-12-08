@@ -260,16 +260,28 @@ class LessonStatus(str, Enum):
     failed = "failed"
 
 
+LessonSource = Literal["scripted", "legacy", "builtin"]
+
+
 class GenerationStats(BaseModel):
-    attempts: int = Field(default=0, ge=0)
-    retries: int = Field(default=0, ge=0)
+    # Script counts the first model request and any retries. Page and assembly count only extra requests.
+    # Assembly includes retries to build or repair the exercise set, never evidence or page generation.
+    script_attempts: int = Field(default=0, ge=0)
+    page_retries: int = Field(default=0, ge=0)
+    assembly_retries: int = Field(default=0, ge=0)
+    # Only stage-2 local repairs count here. Fact-built replacement pages do not.
     degraded_pages: int = Field(default=0, ge=0)
+    partial_lessons: int = Field(default=0, ge=0, le=1)
+    status: LessonStatus | None = None
+    page_count: int = Field(default=0, ge=0)
     blocked_reasons: dict[str, int] = Field(default_factory=dict)
+    # Wall-clock time for lesson generation, from evidence through assembly. Scoring is separate.
     elapsed_ms: int = Field(default=0, ge=0)
 
 
 class LessonQuality(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+    source: LessonSource = "legacy"
     restate: int = Field(ge=1, le=5)
     exemplify: int = Field(ge=1, le=5)
     distinguish: int = Field(ge=1, le=5)
@@ -291,6 +303,7 @@ class LessonQuality(BaseModel):
 class Lesson(BaseModel):
     pages: Annotated[list[LessonPage], Field(min_length=1, max_length=12)]
     status: LessonStatus = LessonStatus.ready
+    source: LessonSource = "legacy"
     generation_stats: GenerationStats = Field(default_factory=GenerationStats)
     quality: LessonQuality | None = None
     goal: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)] | None = None
@@ -344,7 +357,12 @@ class Node(BaseModel):
     def valid_lesson_page_count(self):
         if self.lesson and any(page.kind is not None for page in self.lesson.pages):
             minimum, maximum = _LESSON_PAGE_LIMITS[self.level]
-            if not minimum <= len(self.lesson.pages) <= maximum:
+            fact_edition = (
+                self.lesson.status == LessonStatus.partial
+                and [page.kind for page in self.lesson.pages] == ["hook", "formal", "close"]
+                and all(page.placeholder and page.blocks and page.review_flags for page in self.lesson.pages)
+            )
+            if not fact_edition and not minimum <= len(self.lesson.pages) <= maximum:
                 raise ValueError(f"{self.level} 层微课须有 {minimum}–{maximum} 页。")
         return self
 

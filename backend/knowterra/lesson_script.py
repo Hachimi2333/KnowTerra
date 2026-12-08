@@ -74,6 +74,7 @@ def generate_script(
     require_counter: bool = False,
     counter_focus: str | None = None,
     on_block: Callable[[], None] | None = None,
+    on_attempt: Callable[[], None] | None = None,
 ) -> LessonScript:
     allowed = {(ref.material_id, ref.page) for ref in node.source_refs}
     if not allowed and materials:
@@ -113,7 +114,9 @@ def generate_script(
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
     ]
     config = replace(settings, stream=True, disable_thinking=True) if supports_maas_lesson_streaming(settings) else settings
-    for attempt in range(2):
+    for attempt in range(3 if facts is not None else 2):
+        if on_attempt:
+            on_attempt()
         try:
             script = LessonScript.model_validate(decode_object(complete(config, messages)), strict=True)
             if not minimum <= len(script.beats) <= maximum:
@@ -147,7 +150,7 @@ def generate_script(
         except ValueError as error:
             if on_block:
                 on_block()
-            if attempt:
+            if attempt == (2 if facts is not None else 1):
                 raise ModelError("微课脚本未通过结构或出处校验。") from error
             if isinstance(error, ValidationError):
                 details = [

@@ -32,7 +32,12 @@ def _without_answers(value):
     return value
 
 
-def score_lesson(settings: Settings, lesson: Lesson) -> LessonQuality:
+def score_lesson(settings: Settings, lesson: Lesson, *, comparison: bool = False) -> LessonQuality:
+    if lesson.source == "scripted":
+        if not settings.scripted_lessons:
+            raise ModelError("请启用脚本生成链路后再评估该节。", 422)
+    elif not comparison:
+        raise ModelError("内置或旧链路课程只能作为独立对照评分。", 422)
     payload = _without_answers({
         "学习目标": lesson.goal,
         "页面": [page.model_dump(mode="json", exclude_none=True) for page in lesson.pages],
@@ -44,7 +49,7 @@ def score_lesson(settings: Settings, lesson: Lesson) -> LessonQuality:
             {"role": "system", "content": SCORE_PROMPT},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
         ])
-        result = LessonQuality.model_validate(decode_object(response))
+        result = LessonQuality.model_validate({**decode_object(response), "source": lesson.source})
         if set(result.weak_pages) - {page.id for page in lesson.pages}:
             raise ValueError("评分引用了不存在的页。")
         return result

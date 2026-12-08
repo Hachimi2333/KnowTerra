@@ -52,7 +52,7 @@ class LessonRecoveryTests(unittest.TestCase):
                            for action in CLAIMS
                        ]}
 
-    def generate(self, fault):
+    def generate(self, fault, *, script_replies=None):
         def complete(_settings, messages):
             prompt = messages[0]["content"]
             if prompt == generation.EXTRACTION:
@@ -64,7 +64,7 @@ class LessonRecoveryTests(unittest.TestCase):
             if not prompt.startswith(generation._PAGE_FORMAT):
                 return json.dumps({"practice": [[QUIZ]]} if "2 组" in prompt else QUIZ)
             action = json.loads(messages[1]["content"])["本拍目标"]
-            draft = {"title": "跟着这棵树", "introduction": "看三格位置。", "claim": CLAIMS[action], "blocks": [],
+            draft = {"title": "跟着这棵树", "introduction": "下课后你在自习室拿出老师发的图，准备把几张写着字母的纸条放进一排空格。你把纸条依次填好，再回头找其中一张的后续位置。纸条在桌面上挨得很近，却没有一个记号告诉你下一步该看哪一格。你试着从头再读一遍，依然找不到可靠的线索。" if action == "hook" else "看三格位置。", "claim": CLAIMS[action], "blocks": [],
                      "fact_ids": [] if action in {"hook", "close"} else ["index"]}
             if action == "formal":
                 draft["formal"] = {"definition": "按层给结点编号。", "reason": "先有位置才有关系。", "boundary": "缺位保留空槽。"}
@@ -81,13 +81,14 @@ class LessonRecoveryTests(unittest.TestCase):
             return json.dumps(draft)
 
         with (patch.object(generation, "complete", side_effect=complete),
-              patch("backend.knowterra.lesson_script.complete", return_value=json.dumps(self.script))):
+              patch("backend.knowterra.lesson_script.complete", return_value=json.dumps(self.script),
+                    side_effect=script_replies)):
             return generation.generate_lesson(self.settings, "course", self.node, self.materials, {})
 
     def test_five_bad_outputs_keep_a_displayable_lesson(self):
         cases = [
             ("missing-prediction", "demo-3", "ready", "缺少演示互动"),
-            ("duplicate-formula", "formal-2", "ready", "公式指纹重复"),
+            ("duplicate-formula", "formal-2", "partial", "公式指纹重复"),
             ("thin-close", "close-4", "partial", "收束结构"),
             ("question-claim", "hook-1", "ready", "页面判断不合规"),
             ("two-correct", None, "partial", "练习唯一解或反馈"),
@@ -99,36 +100,53 @@ class LessonRecoveryTests(unittest.TestCase):
                 self.assertEqual(lesson.status.value, status)
                 self.assertGreaterEqual(lesson.generation_stats.blocked_reasons[reason], 1)
                 self.assertTrue(lesson.review_flags)
+                self.assertTrue(all(page.blocks or (page.kind == "hook" and len(page.introduction) >= 80)
+                                    for page in lesson.pages))
+                self.assertEqual(lesson.generation_stats.partial_lessons, int(status == "partial"))
+                self.assertEqual(lesson.generation_stats.assembly_retries, 4 if fault == "two-correct" else 0)
+                self.assertEqual(lesson.generation_stats.degraded_pages, int(status == "ready"))
                 self.assertEqual(len(lesson.practice), int(status == "ready"))
                 if page_id:
                     target = next(page for page in lesson.pages if page.id == page_id)
                     self.assertTrue(target.degraded)
                     self.assertTrue(target.review_flags)
-                    self.assertEqual(lesson.generation_stats.retries, 2)
+                    self.assertEqual(lesson.generation_stats.page_retries, 2)
                     if fault == "missing-prediction":
                         self.assertTrue(any(block.type == "steps" for block in target.blocks))
                     elif fault == "duplicate-formula":
-                        self.assertEqual(sum(b.type == "formula" for b in target.blocks), 1)
+                        self.assertTrue(target.placeholder)
+                        self.assertIn("结点按层编号。", [b.text for b in target.blocks])
                     elif fault == "question-claim":
                         self.assertEqual(target.claim, self.script["claim"][:40])
                     else:
                         self.assertTrue(target.placeholder)
-                        self.assertEqual(target.blocks, [])
+                        self.assertTrue(target.blocks)
 
     def test_legal_model_outputs_have_no_degraded_pages(self):
         lesson = self.generate(None)
         self.assertEqual(lesson.status.value, "ready")
-        self.assertEqual(lesson.generation_stats.attempts, 4)
+        self.assertEqual(lesson.generation_stats.script_attempts, 1)
+        self.assertEqual(lesson.generation_stats.page_retries, 0)
+        self.assertEqual(lesson.generation_stats.assembly_retries, 0)
         self.assertEqual(lesson.generation_stats.degraded_pages, 0)
         self.assertTrue(lesson.practice)
+
+    def test_script_retry_reaches_a_ready_lesson_without_counting_as_page_retry(self):
+        lesson = self.generate(None, script_replies=["无效脚本", json.dumps(self.script)])
+        self.assertEqual(lesson.status.value, "ready")
+        self.assertEqual(lesson.generation_stats.script_attempts, 2)
+        self.assertEqual(lesson.generation_stats.page_retries, 0)
+        self.assertEqual(lesson.generation_stats.assembly_retries, 0)
+        self.assertEqual(lesson.generation_stats.blocked_reasons, {"微课脚本结构": 1})
 
     def test_unavailable_evidence_keeps_an_entire_placeholder_lesson(self):
         with patch.object(generation, "complete", side_effect=ModelError("请求超时", 504)):
             lesson = generation.generate_lesson(self.settings, "course", self.node, self.materials, {})
         self.assertEqual(lesson.status.value, "partial")
         self.assertGreaterEqual(len(lesson.pages), 2)
-        self.assertEqual(lesson.generation_stats.degraded_pages, len(lesson.pages))
-        self.assertTrue(all(page.placeholder and not page.blocks and page.sources for page in lesson.pages))
+        self.assertEqual(lesson.generation_stats.degraded_pages, 0)
+        self.assertEqual(lesson.generation_stats.partial_lessons, 1)
+        self.assertTrue(all(page.placeholder and page.blocks and page.sources for page in lesson.pages))
         Node.model_validate({**self.node.model_dump(), "lesson": lesson})
 
     def test_score_is_strict_and_does_not_include_answer_fields(self):
@@ -168,27 +186,62 @@ class LessonRecoveryTests(unittest.TestCase):
             store.record_generation("course", "positions", self.generate(None))
             store.record_generation("course", "positions", self.generate("thin-close"))
             report = generation_report(path)
-        for expected in ("50.0%", "12.5%（1/8）", "收束结构 | 3", "重试次数（每次生成） | 1.00"):
+        for expected in ("50.0%（1/2）", "positions | ready | 1 | 0 | 0 | 0 | 0 | 0",
+                         "positions | partial | 1 | 0 | 2 | 0 | 0 | 1", "收束结构 ×3"):
             self.assertIn(expected, report)
 
 
-    def test_budgeted_script_fallback_still_allocates_all_verified_facts(self):
-        facts = [
-            generation.EvidenceFact(id=kind, kind=kind, detail="课件依据。", source=REF, text_lines=[1])
-            for kind in ("concept", "code", "boundary", "figure")
-        ]
-        plan = generation.EvidencePlan(facts=facts)
-        node = self.node.model_copy(update={"level": "section"})
-        script = generation._script_from_verified_facts(node, plan, {})
-        self.assertEqual(len(script.beats), 6)
-        self.assertEqual({key for beat in script.beats for key in beat.fact_ids}, {fact.id for fact in facts})
-        self.assertEqual([b.action for b in script.beats if not b.fact_ids], ["hook", "close"])
+    def test_three_failed_script_attempts_return_a_grounded_lesson_for_any_level(self):
+        evidence = {"facts": [{"id": "p", "kind": "concept", "detail": "结点按层编号。",
+                              "source": REF, "text_lines": [1]}]}
+        for level in ("leaf", "section"):
+            with (
+                self.subTest(level=level),
+                patch.object(generation, "complete", return_value=json.dumps(evidence)) as page_provider,
+                patch("backend.knowterra.lesson_script.complete", return_value="坏 JSON") as script_provider,
+            ):
+                node = self.node.model_copy(update={"level": level})
+                lesson = generation.generate_lesson(self.settings, "course", node, self.materials, {})
+                self.assertEqual(script_provider.call_count, 3)
+                self.assertEqual(page_provider.call_count, 1)
+                self.assertEqual([page.kind for page in lesson.pages], ["hook", "formal", "close"])
+                self.assertTrue(all(page.blocks and "由事实直接拼装" in page.review_flags for page in lesson.pages))
+                self.assertIn("结点按层编号。", [block.text for block in lesson.pages[1].blocks])
+                self.assertGreaterEqual(len(lesson.pages[0].introduction), 80)
+                self.assertEqual(lesson.generation_stats.script_attempts, 3)
+                self.assertEqual(lesson.generation_stats.partial_lessons, 1)
+                self.assertEqual(lesson.generation_stats.degraded_pages, 0)
+                self.assertEqual(lesson.generation_stats.blocked_reasons["微课脚本结构"], 3)
+                Node.model_validate({**node.model_dump(), "lesson": lesson})
+
+    def test_score_provenance_is_assigned_by_application_and_comparisons_are_opt_in(self):
+        lesson = self.generate(None)
+        verdict = LessonQuality(restate=3, exemplify=3, distinguish=3, predict=3, transfer=3,
+                                total=15, weak_pages=[], reason="给出三分。", source="legacy")
+        with patch.object(quality, "complete", return_value=verdict.model_dump_json()) as provider:
+            for source in ("builtin", "legacy"):
+                with self.assertRaises(ModelError):
+                    quality.score_lesson(self.settings, lesson.model_copy(update={"source": source}))
+            provider.assert_not_called()
+            result = quality.score_lesson(self.settings, lesson)
+            self.assertEqual(result.source, "scripted")
+            result = quality.score_lesson(self.settings, lesson.model_copy(update={"source": "builtin"}), comparison=True)
+            self.assertEqual(result.source, "builtin")
+
+    def test_builtin_course_has_provenance_in_persisted_data(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(Path(directory) / "builtin.sqlite3")
+            store.initialize()
+            course = ProjectDefinition.model_validate_json(store.get_project("tree-representation")["definition"])
+            lessons = [node.lesson for region in course.regions for node in region.nodes if node.lesson]
+            self.assertTrue(lessons)
+            self.assertEqual({lesson.source for lesson in lessons}, {"builtin"})
 
     def test_partial_lesson_is_persisted_and_retry_can_finish_it(self):
         partial = self.generate("thin-close")
         ready = self.generate(None)
         rating = LessonQuality(restate=3, exemplify=3, distinguish=3, predict=3, transfer=3,
-                               total=15, weak_pages=[], reason="形式明确。")
+                               total=15, weak_pages=[], reason="形式明确。", source="scripted")
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "course.sqlite3"
             store = Store(database)

@@ -63,7 +63,7 @@ class ScriptedLessonTests(unittest.TestCase):
             action = payload["本拍目标"].split()[1]
             page_calls.append((action, payload))
             fact_ids = [fact["id"] for fact in payload["本拍核对事实"]]
-            draft = {"title": "看看孩子怎么找", "introduction": "手里只有起点，下一步该走哪边？",
+            draft = {"title": "看看孩子怎么找", "introduction": "下课后你在自习室拿出老师发的图，准备把几张写着字母的纸条放进一排空格。你把纸条依次填好，再回头找其中一张的后续位置。纸条在桌面上挨得很近，却没有一个记号告诉你下一步该看哪一格。你试着从头再读一遍，依然找不到可靠的线索。",
                      "claim": f"{action} 的摘要。后一句不应传到下一页。", "fact_ids": fact_ids, "blocks": []}
             if action == "formal":
                 if len(messages) == 2:
@@ -114,9 +114,9 @@ class ScriptedLessonTests(unittest.TestCase):
         missing = deepcopy(self.script)
         missing["beats"][2] = self.beat("demo", self.src, ["rule"])
         with patch("backend.knowterra.lesson_script.complete",
-                   side_effect=[json.dumps(oversized), json.dumps(missing)]) as request:
+                   side_effect=[json.dumps(oversized), json.dumps(missing), json.dumps(missing)]) as request:
             with self.assertRaises(ModelError) as error:
                 generate_script(self.settings, self.node, self.materials, {}, facts=facts)
-        self.assertEqual(request.call_count, 2)
-        self.assertIn("4–5 拍", request.call_args.args[1][-1]["content"])
+        self.assertEqual(request.call_count, 3)
+        self.assertIn("4–5 拍", request.call_args.args[1][-2]["content"])
         self.assertIn("脚本遗漏事实：code", str(error.exception.__cause__))

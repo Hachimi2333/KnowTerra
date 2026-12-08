@@ -17,7 +17,8 @@ def text(title, content="示例正文。"):
 
 def page(kind, blocks, claim="按编号找到目标结点。", **kwargs):
     return LessonPage.model_validate({
-        "id": kind, "kind": kind, "title": "讲解示例", "introduction": "从三个格子开始。",
+        "id": kind, "kind": kind, "title": "讲解示例",
+        "introduction": "下课后你在自习室拿出老师发的图，准备把几张写着字母的纸条放进一排空格。你把纸条依次填好，再回头找其中一张的后续位置。纸条在桌面上挨得很近，却没有一个记号告诉你下一步该看哪一格。你试着从头再读一遍，依然找不到可靠的线索。" if kind == "hook" else "从三个格子开始。",
         "claim": claim, "blocks": blocks, **kwargs,
     })
 
@@ -73,11 +74,11 @@ class LessonQualityTests(unittest.TestCase):
     def test_claim_must_be_a_different_declarative_judgment(self):
         with self.assertRaisesRegex(ValueError, "不能是问句"):
             self.check_page(page("hook", [], "怎么定位？"))
-        first = page("formal", [], "位置编号即结点序号，父子关系由下标算出。")
+        first = page("formal", [text("规则")], "位置编号即结点序号，父子关系由下标算出。")
         claim = "位置编号即结点序号，父子关系由下标算出！"
         self.assertEqual(claim_similarity(first.claim, claim), 1.0)
         with self.assertRaisesRegex(ValueError, "与上一页过于相似"):
-            self.check_page(page("demo", [], claim), [first])
+            self.check_page(page("demo", [text("例子定位")], claim), [first])
 
     def test_close_requires_the_claim_and_named_destination_in_separate_blocks(self):
         claim = "位置编号保存了结点位置。"
@@ -206,3 +207,18 @@ class LessonQualityTests(unittest.TestCase):
             "feedback": ["检查起始位置。", None, "这是右侧的位置。"],
         })
         validate_quiz_verdicts(question, verdicts(False, True, False))
+
+    def test_page_content_lower_bounds_accept_long_valid_material(self):
+        hook = page("hook", [], introduction=(
+            "在自习室里，小林把几张写着字母的纸条依次放进盒子，试图从其中一张找到它旁边对应的那一张。"
+            "他做了一个编号表，又回头对照老师画的连线：表格只能告诉他纸条在哪个格子，还是不能告诉他应该往哪边走。"
+            "现在，请先找到在表格与连线之间，缺少的究竟是哪一步。"
+        ))
+        self.assertGreaterEqual(len(hook.introduction), 80)
+        self.assertEqual(self.check_page(hook), [])
+        demo = page("demo", [text("例子定位", "先把结点的编号写在纸上，每次定位时保留图的原顺序。" * 20)])
+        self.assertEqual(self.check_page(demo), [])
+        with self.assertRaisesRegex(ValueError, "至少需要 80 字"):
+            self.check_page(page("hook", [text("情境补充")], introduction="你在找什么？"))
+        with self.assertRaisesRegex(ValueError, "至少需要一个"):
+            self.check_page(page("demo", []))
