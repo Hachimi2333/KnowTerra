@@ -61,6 +61,24 @@ class LessonQueueTests(IsolatedAsyncioTestCase):
         self.assertEqual(retried.state, "ready")
         self.assertEqual(attempts, 2)
 
+    async def test_background_keeps_advancing_while_foreground_runs(self):
+        started = asyncio.Queue()
+        releases = {node: asyncio.Event() for node in ("clicked", "first", "second")}
+
+        async def prepare(_project, node):
+            await started.put(node)
+            await releases[node].wait()
+
+        queue = LessonQueue(prepare)
+        self.addAsyncCleanup(queue.close)
+        foreground = queue.request(("course", "clicked"), retry=False)
+        self.assertEqual(await asyncio.wait_for(started.get(), 2), "clicked")
+        queue.enqueue([("course", "first"), ("course", "second")])
+        self.assertEqual(await asyncio.wait_for(started.get(), 2), "first")
+        releases["first"].set()
+        self.assertEqual(await asyncio.wait_for(started.get(), 2), "second")
+        self.assertEqual(foreground.state, "running")
+
 
 class VisualSourceTests(TestCase):
     def test_vector_only_pdf_page_is_indexed_without_the_blank_page(self):

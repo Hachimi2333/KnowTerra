@@ -63,20 +63,20 @@ class TreeRepresentationBlock(BaseModel):
         return self
 
 
-class Prediction(BaseModel):
+class Quiz(BaseModel):
     question: BodyText
-    options: tuple[ShortText, ShortText]
-    answer_index: Literal[0, 1]
+    options: Annotated[list[ShortText], Field(min_length=2, max_length=5)]
+    answer_index: Annotated[int, Field(ge=0)]
     explanation: BodyText
 
     @model_validator(mode="after")
-    def distinct_options(self):
-        if self.options[0] == self.options[1]:
-            raise ValueError("Prediction options must be distinct")
+    def valid_answer(self):
+        if self.answer_index >= len(self.options) or len(set(self.options)) != len(self.options):
+            raise ValueError("Quiz must have a valid answer and distinct options")
         return self
 
 
-class PredictionBlock(Prediction):
+class PredictionBlock(Quiz):
     type: Literal["prediction"]
     title: ShortText
 
@@ -93,7 +93,7 @@ TRAVERSAL_PHASES = {
 }
 
 
-class TraversalPrediction(Prediction):
+class TraversalPrediction(Quiz):
     node: ShortText
     phase: TraversalPhase = "after_left"
 
@@ -139,19 +139,6 @@ Block = Annotated[
     TextBlock | FormulaBlock | StepsBlock | DiagramBlock | TreeRepresentationBlock | BinaryTraversalBlock | PredictionBlock,
     Field(discriminator="type"),
 ]
-
-
-class Quiz(BaseModel):
-    question: BodyText
-    options: Annotated[list[ShortText], Field(min_length=2, max_length=5)]
-    answer_index: Annotated[int, Field(ge=0)]
-    explanation: BodyText
-
-    @model_validator(mode="after")
-    def valid_answer(self):
-        if self.answer_index >= len(self.options) or len(set(self.options)) != len(self.options):
-            raise ValueError("Quiz must have a valid answer and distinct options")
-        return self
 
 
 class SourceRef(BaseModel):

@@ -344,6 +344,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             queue_project(project_id, definition_of(row))
         return {"accepted": True}
 
+    @app.get("/api/projects/{project_id}/lesson-prefetch")
+    async def lesson_prefetch_status(project_id: str):
+        definition = definition_of(get_project_row(project_id))
+        counts = dict.fromkeys(("idle", "queued", "running", "ready", "failed"), 0)
+        for region in definition.regions:
+            for node in region.nodes:
+                job = lesson_queue.jobs.get((project_id, node.id))
+                if node.lesson or node.blocks:
+                    counts["ready"] += 1
+                else:
+                    counts[job.state if job else "idle"] += 1
+        return counts
+
     @app.post("/api/projects/{project_id}/nodes/{node_id}/lesson-job", status_code=202)
     async def request_lesson(project_id: str, node_id: str, retry: bool = False):
         row = get_project_row(project_id)

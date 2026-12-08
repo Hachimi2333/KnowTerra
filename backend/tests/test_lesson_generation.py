@@ -1,7 +1,7 @@
 import unittest
 
 from backend.knowterra.lesson_generation import EvidenceFact, EvidencePlan, _attach_evidence_code, _resolve_code_lines
-from backend.knowterra.schema import LessonCode, LessonPage, SourceRef
+from backend.knowterra.schema import LessonCode, LessonPage, PredictionBlock, SourceRef
 
 
 class LessonSourceCodeTests(unittest.TestCase):
@@ -39,3 +39,12 @@ class LessonSourceCodeTests(unittest.TestCase):
         self.assertIsNotNone(page.code)
         self.assertEqual(page.code.text, "typedef struct TreeNode *BinTree;\ntypedef BinTree Position;")
         self.assertEqual([note.line for note in page.code.notes], [1, 2])
+
+    def test_prediction_keeps_three_options_and_the_correct_index(self):
+        prediction = PredictionBlock(
+            type="prediction", title="Next step", question="Which node replaces the root?",
+            options=["the left child", "the right child", "the minimum of the right subtree"],
+            answer_index=2, explanation="Choose the in-order successor.",
+        )
+        self.assertEqual(prediction.model_dump()["answer_index"], 2)
+        self.assertEqual(len(prediction.options), 3)

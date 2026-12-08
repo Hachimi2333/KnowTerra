@@ -89,6 +89,10 @@ function KnowTerraShell() {
   const [materialError, setMaterialError] = useState('')
   const [error, setError] = useState('')
   const [loadingProject, setLoadingProject] = useState(true)
+  const [prefetch, setPrefetch] = useState<{
+    projectId: string
+    counts: Awaited<ReturnType<typeof api.lessonPrefetchStatus>>
+  } | null>(null)
 
   const latestProject = useRef(0)
   const sourceRequest = useRef(0)
@@ -262,8 +266,28 @@ function KnowTerraShell() {
 
   const prefetchProjectId = project?.format === 'custom' && service?.model_configured ? project.id : null
   useEffect(() => {
-    if (prefetchProjectId) void api.prefetchLessons(prefetchProjectId).catch(() => {})
+    if (!prefetchProjectId) return
+    const projectId = prefetchProjectId
+    const controller = new AbortController()
+    let timer: number
+    async function update() {
+      try {
+        const counts = await api.lessonPrefetchStatus(projectId, controller.signal)
+        if (!controller.signal.aborted) setPrefetch({ projectId, counts })
+      } catch {
+        // Keep polling when the local server is temporarily unavailable.
+      }
+      if (!controller.signal.aborted) timer = window.setTimeout(() => void update(), 5000)
+    }
+    void api.prefetchLessons(projectId).catch(() => {}).then(() => {
+      if (!controller.signal.aborted) void update()
+    })
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+    }
   }, [prefetchProjectId])
+  const generation = prefetch?.projectId === prefetchProjectId ? prefetch?.counts : undefined
 
   const mergeLesson = useCallback((next: Project, nodeId: string) => {
     const generated = next.regions.flatMap(region => region.nodes).find(node => node.id === nodeId)
@@ -444,6 +468,20 @@ function KnowTerraShell() {
               </TooltipContent>
             </Tooltip>
 
+            {generation && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="text-xs text-muted-foreground tabular-nums" role="status">
+                    微课 {generation.ready}/{allNodes.length}
+                    {generation.running > 0 && <span className="hidden sm:inline"> · {generation.running} 节生成中</span>}
+                    {generation.failed > 0 && <span className="hidden sm:inline"> · {generation.failed} 节失败</span>}
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {generation.ready} 节就绪 · {generation.running} 节生成中 · {generation.idle + generation.queued} 节等待 · {generation.failed} 节失败
+                </TooltipContent>
+              </Tooltip>
+            )}
             <div className="flex items-center gap-1.5">
               <Badge variant={service?.model_configured ? 'secondary' : 'outline'} className="hidden font-normal lg:inline-flex">
                 {service?.model_configured ? '已配置模型' : '本地'}

@@ -39,8 +39,8 @@ export interface NodeProgress {
 
 export interface Prediction {
   question: string
-  options: [string, string]
-  answer_index: 0 | 1
+  options: string[]
+  answer_index: number
   explanation: string
 }
 
@@ -238,6 +238,8 @@ function post<T>(path: string, data?: object) {
 
 export const api = {
   prefetchLessons: (projectId: string) => post<{ accepted: boolean }>(`/projects/${projectId}/lesson-prefetch`),
+  lessonPrefetchStatus: (projectId: string, signal: AbortSignal) =>
+    request<Record<LessonJob['state'], number>>(`/projects/${projectId}/lesson-prefetch`, { signal }),
   requestLesson: (projectId: string, nodeId: string, retry: boolean) =>
     post<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job?retry=${retry}`),
   lessonJob: (projectId: string, nodeId: string, signal: AbortSignal) =>

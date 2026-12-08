@@ -62,8 +62,10 @@ class LessonQueue:
             next_foreground = next(((key, job) for key, job in reversed(pending) if job.foreground), None)
             if next_foreground:
                 self._start(*next_foreground)
-            elif not self.active and pending:
-                self._start(*pending[0])
+        if not any(not foreground for foreground, _ in self.active.values()):
+            next_background = next(((key, job) for key, job in pending if not job.foreground), None)
+            if next_background:
+                self._start(*next_background)
 
     def _start(self, key: LessonKey, job: LessonJob):
         job.state = "running"

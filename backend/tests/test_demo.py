@@ -78,6 +78,9 @@ class ModelStub(BaseHTTPRequestHandler):
                 "text_lines": [len(source["lines"]) + 1 if getattr(self.server, "invent_line", False) else 1]
             }
             content = {"facts": [{"id": "children", "detail": "根据直接相连的边判断孩子。", "source": ref, **anchor}]}
+            if "text_lines" in anchor:
+                fact = content["facts"][0]
+                fact["source"] = {**ref, "text_lines": fact.pop("text_lines")}
             if isinstance(entry, list):
                 content["facts"].append({"id": "figure", "kind": "figure", "detail": "原图中的孩子位置。",
                                          "source": ref, "excerpt": " "})

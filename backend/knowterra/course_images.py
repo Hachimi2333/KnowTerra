@@ -21,6 +21,7 @@ def prepare_course_images(
 ):
     renderer = shutil.which("pdftoppm")
     if renderer is None:
+        logger.warning("Cannot prepare PDF page images: pdftoppm is not on the server PATH")
         return
     selected: dict[str, set[int]] = {}
     for region in definition.regions:
@@ -48,6 +49,8 @@ def prepare_course_images(
                     png = prefix.with_suffix(".png")
                     if result.returncode == 0 and png.is_file():
                         shutil.move(png, destination / png.name)
+                    else:
+                        logger.warning("Could not render page %d for material %s (exit %d)", page, material.id, result.returncode)
         except (OSError, subprocess.TimeoutExpired):
             logger.warning("Could not render PDF pages for material %s", material.id)
 
