@@ -12,6 +12,38 @@ from .store import MaterialRecord
 logger = logging.getLogger(__name__)
 
 
+def render_missing_pdf_images(destination: Path, data: bytes, pages: set[int]) -> set[int]:
+    missing = {page for page in pages if not (destination / f"{page}.png").is_file()}
+    if not missing:
+        return set()
+    renderer = shutil.which("pdftoppm")
+    if renderer is None:
+        logger.warning("Cannot prepare PDF page images: pdftoppm is not on the server PATH")
+        return missing
+    try:
+        destination.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=destination) as temp:
+            workspace = Path(temp)
+            (workspace / "course.pdf").write_bytes(data)
+            for page in sorted(missing):
+                try:
+                    result = subprocess.run(
+                        [renderer, "-f", str(page), "-l", str(page), "-singlefile",
+                         "-scale-to", "1200", "-png", "course.pdf", str(page)],
+                        cwd=workspace, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12,
+                    )
+                    png = workspace / f"{page}.png"
+                    if result.returncode == 0 and png.is_file():
+                        png.replace(destination / png.name)
+                    else:
+                        logger.warning("Could not render page %d (exit %d)", page, result.returncode)
+                except (OSError, subprocess.TimeoutExpired):
+                    logger.warning("Could not render page %d", page)
+    except OSError:
+        logger.warning("Could not open the PDF rendering workspace")
+    return {page for page in missing if not (destination / f"{page}.png").is_file()}
+
+
 def prepare_course_images(
     database: Path,
     project_id: str,
@@ -19,10 +51,6 @@ def prepare_course_images(
     materials: list[MaterialRecord],
     uploads: list[tuple[str, bytes]],
 ):
-    renderer = shutil.which("pdftoppm")
-    if renderer is None:
-        logger.warning("Cannot prepare PDF page images: pdftoppm is not on the server PATH")
-        return
     selected: dict[str, set[int]] = {}
     for region in definition.regions:
         for node in region.nodes:
@@ -33,26 +61,7 @@ def prepare_course_images(
     for material, (_, data) in zip(materials, uploads, strict=True):
         if material.format != "pdf" or material.id not in selected:
             continue
-        destination = asset_root / material.id
-        try:
-            with TemporaryDirectory() as temp:
-                source = Path(temp) / "course.pdf"
-                source.write_bytes(data)
-                destination.mkdir(parents=True, exist_ok=True)
-                for page in sorted(selected[material.id]):
-                    prefix = Path(temp) / str(page)
-                    result = subprocess.run(
-                        [renderer, "-f", str(page), "-l", str(page), "-singlefile",
-                         "-scale-to", "1200", "-png", str(source), str(prefix)],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12,
-                    )
-                    png = prefix.with_suffix(".png")
-                    if result.returncode == 0 and png.is_file():
-                        shutil.move(png, destination / png.name)
-                    else:
-                        logger.warning("Could not render page %d for material %s (exit %d)", page, material.id, result.returncode)
-        except (OSError, subprocess.TimeoutExpired):
-            logger.warning("Could not render PDF pages for material %s", material.id)
+        render_missing_pdf_images(asset_root / material.id, data, selected[material.id])
 
 
 def remove_course_images(database: Path, project_id: str):

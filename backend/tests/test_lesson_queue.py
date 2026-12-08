@@ -1,13 +1,18 @@
 import asyncio
 from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import patch
 
 from fastapi import HTTPException
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, NameObject
 
 from backend.knowterra.documents import extract_document
+from backend.knowterra.example import example_project
 from backend.knowterra.lesson_queue import LessonQueue
+from backend.knowterra.store import Store
 
 
 class LessonQueueTests(IsolatedAsyncioTestCase):
@@ -48,13 +53,13 @@ class LessonQueueTests(IsolatedAsyncioTestCase):
             nonlocal attempts
             attempts += 1
             if attempts == 1:
-                raise HTTPException(504, "模拟超时")
+                raise HTTPException(422, "模拟校验失败")
 
         queue = LessonQueue(prepare)
         self.addAsyncCleanup(queue.close)
         failed = queue.request(("course", "x"), retry=False)
         await asyncio.wait_for(failed.done.wait(), 2)
-        self.assertEqual(failed.payload(), {"state": "failed", "error": "模拟超时"})
+        self.assertEqual(failed.payload(), {"state": "failed", "error": "模拟校验失败"})
         self.assertIs(queue.request(("course", "x"), retry=False), failed)
         retried = queue.request(("course", "x"), retry=True)
         await asyncio.wait_for(retried.done.wait(), 2)
@@ -78,6 +83,60 @@ class LessonQueueTests(IsolatedAsyncioTestCase):
         releases["first"].set()
         self.assertEqual(await asyncio.wait_for(started.get(), 2), "second")
         self.assertEqual(foreground.state, "running")
+
+    async def test_interrupted_and_waiting_jobs_resume_from_sqlite(self):
+        started = asyncio.Event()
+
+        async def interrupted(_project, _node):
+            started.set()
+            await asyncio.Event().wait()
+
+        with TemporaryDirectory() as temp:
+            store = Store(Path(temp) / "course.sqlite3")
+            store.initialize()
+            project = store.create_project(example_project(), [])
+            queue = LessonQueue(interrupted, store)
+            try:
+                queue.enqueue([(project, "first"), (project, "second")])
+                await asyncio.wait_for(started.wait(), 2)
+            finally:
+                await queue.close()
+            self.assertEqual([row["node_id"] for row in store.load_lesson_jobs()], ["first", "second"])
+            with store.connection() as db:
+                db.execute("ALTER TABLE lesson_jobs DROP COLUMN retries")
+                db.execute("ALTER TABLE lesson_jobs DROP COLUMN retry_at")
+            store.initialize()
+
+            processed = []
+
+            async def finish(_project, node):
+                processed.append(node)
+
+            restored = LessonQueue(finish, store)
+            try:
+                restored.restore()
+                await asyncio.wait_for(restored.jobs[project, "second"].done.wait(), 2)
+                self.assertEqual(processed, ["first", "second"])
+                self.assertEqual(store.load_lesson_jobs(), [])
+            finally:
+                await restored.close()
+
+    async def test_temporary_error_retries_once_and_releases_background_slot(self):
+        calls = []
+
+        async def prepare(_project, node):
+            calls.append(node)
+            if node == "slow" and calls.count(node) == 1:
+                raise HTTPException(504, "模拟超时")
+
+        queue = LessonQueue(prepare)
+        self.addAsyncCleanup(queue.close)
+        with patch.dict("backend.knowterra.lesson_queue.RETRY_DELAYS", {504: 0.02}):
+            queue.enqueue([("course", "slow"), ("course", "next")])
+            first = queue.jobs["course", "slow"]
+            await asyncio.wait_for(first.done.wait(), 2)
+            self.assertEqual(calls, ["slow", "next", "slow"])
+            self.assertEqual(first.state, "ready")
 
 
 class VisualSourceTests(TestCase):

@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
 from threading import Event, Thread
+from time import monotonic, sleep
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
@@ -18,6 +19,7 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from backend.knowterra import lesson_generation
 from backend.knowterra.main import create_app
 from backend.knowterra.model import ModelError, Settings
+from backend.knowterra.store import Store
 
 
 def pdf_fixture(with_text=True):
@@ -326,6 +328,42 @@ class DemoTests(unittest.TestCase):
                 provider.shutdown()
                 worker.join()
 
+    def test_restart_resumes_queued_lesson_using_saved_evidence(self):
+        with ThreadingHTTPServer(("127.0.0.1", 0), ModelStub) as provider:
+            provider.requests = []
+            thread = Thread(target=provider.serve_forever, daemon=True)
+            thread.start()
+            try:
+                settings = Settings(url=f"http://127.0.0.1:{provider.server_port}/v1",
+                                    model="mock", database=self.database)
+                with TestClient(create_app(settings)) as client:
+                    response = client.post("/api/projects", files=[("files", ("trees.pptx", pptx_fixture()))])
+                    self.assertEqual(response.status_code, 201, response.text)
+                    project = response.json()
+                    path = f"/api/projects/{project['id']}/nodes/binary-tree"
+                    provider.omit_coverage = True
+                    self.assertEqual(client.post(path + "/lesson").status_code, 502)
+
+                provider.omit_coverage = False
+                # Queue a retry without letting its original process dispatch it.
+                Store(self.database).save_lesson_job(project["id"], "binary-tree", True, None, 502, 0, 0)
+                before_restart = len(provider.requests)
+                with TestClient(create_app(settings)) as client:
+                    deadline = monotonic() + 5
+                    while monotonic() < deadline:
+                        job = client.get(path + "/lesson-job").json()
+                        if job["state"] in {"ready", "failed"}:
+                            break
+                        sleep(0.025)
+                    self.assertEqual(job["state"], "ready", job)
+                resumed = provider.requests[before_restart:]
+                self.assertTrue(resumed)
+                self.assertTrue(all(body["messages"][0]["content"] == lesson_generation.INSTRUCTIONS
+                                    for _, _, body in resumed))
+            finally:
+                provider.shutdown()
+                thread.join()
+
     def test_model_compose_lesson_uses_grounded_components_and_persists_feedback(self):
         with ThreadingHTTPServer(("127.0.0.1", 0), ModelStub) as provider:
             provider.requests = []
@@ -357,6 +395,7 @@ class DemoTests(unittest.TestCase):
                     input_modes = []
 
                     def timeout_multimodal_composition(config, messages):
+                        self.assertNotEqual(messages[0]["content"], lesson_generation.EXTRACTION)
                         if messages[0]["content"] == lesson_generation.INSTRUCTIONS:
                             has_image_payload = isinstance(messages[1]["content"], list)
                             input_modes.append(has_image_payload)
@@ -375,7 +414,10 @@ class DemoTests(unittest.TestCase):
                     self.assertNotIn("practice", lesson)
                     request = provider.requests[-1][2]
                     self.assertIsInstance(request["messages"][1]["content"], str)
-                    extraction = provider.requests[-2][2]
+                    extraction = next(
+                        body for _, _, body in reversed(provider.requests)
+                        if body["messages"][0]["content"] == lesson_generation.EXTRACTION
+                    )
                     self.assertIn("先提取微课证据", extraction["messages"][0]["content"])
                     self.assertEqual(extraction["messages"][1]["content"][-1]["type"], "image_url")
                     fact = json.loads(request["messages"][1]["content"])["已核对出处的证据"]["facts"][0]

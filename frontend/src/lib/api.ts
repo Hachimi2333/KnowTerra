@@ -144,6 +144,8 @@ export interface Project {
 export interface LessonJob {
   state: 'idle' | 'queued' | 'running' | 'ready' | 'failed'
   error: string | null
+  retrying?: boolean
+  phase?: 'sources' | 'evidence' | 'composition' | 'saving'
   project?: Project
 }
 
@@ -214,16 +216,25 @@ export type ProjectStreamEvent =
   | { stage: 'done'; percent: number; project: Project }
   | { stage: 'error'; detail: string }
 
+export class ApiError extends Error {
+  constructor(message: string, readonly status?: number) {
+    super(message)
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response
   try {
     response = await fetch(`/api${path}`, init)
   } catch {
-    throw new Error('无法连接本地服务，请检查后端是否已启动。')
+    throw new ApiError('无法连接本地服务，请检查后端是否已启动。')
   }
   const data = await response.json().catch(() => null)
   if (!response.ok || data === null) {
-    throw new Error(typeof data?.detail === 'string' ? data.detail : '本地服务暂时无法处理请求，请重试。')
+    throw new ApiError(
+      typeof data?.detail === 'string' ? data.detail : '本地服务暂时无法处理请求，请重试。',
+      response.ok ? undefined : response.status,
+    )
   }
   return data as T
 }

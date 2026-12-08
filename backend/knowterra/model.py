@@ -108,7 +108,7 @@ def _stream_content(response: httpx.Response, started: float) -> str:
             if reason in {"length", "content_filter"}:
                 raise ModelError("模型提前结束输出，未获得完整内容。")
             parts.append(_text_content((choice.get("delta") or {}).get("content")))
-    raise ModelError("模型响应中断，未获得完整内容。")
+    raise ModelError("模型响应中断，未获得完整内容。", 503)
 
 
 def complete(settings: Settings, messages: list[dict[str, str | list[dict]]]) -> str:
@@ -129,6 +129,8 @@ def complete(settings: Settings, messages: list[dict[str, str | list[dict]]]) ->
                     raise ModelError("模型服务请求过多或额度不足，请稍后重试。", 429)
                 if response.status_code in (408, 504):
                     raise ModelError("模型服务超时，请稍后重试。", 504)
+                if response.status_code in (500, 502, 503):
+                    raise ModelError(f"模型服务暂时不可用（HTTP {response.status_code}）。", 503)
                 if not response.is_success:
                     raise ModelError(f"模型服务返回 HTTP {response.status_code}，请核对地址和模型名。")
                 if response.headers.get("content-type", "").split(";", 1)[0].strip().lower() == "text/event-stream":
@@ -142,7 +144,7 @@ def complete(settings: Settings, messages: list[dict[str, str | list[dict]]]) ->
     except httpx.TimeoutException as error:
         raise ModelError("模型服务超时，请稍后重试。", 504) from error
     except httpx.RequestError as error:
-        raise ModelError("无法连接模型服务，请检查本地 URL 和网络连接。") from error
+        raise ModelError("无法连接模型服务，请检查本地 URL 和网络连接。", 503) from error
     except (ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
         raise ModelError("模型没有返回可读的文本，请确认所选模型支持对话接口。") from error
 

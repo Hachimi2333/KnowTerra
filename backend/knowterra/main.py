@@ -1,5 +1,6 @@
 import asyncio
 import json
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import uuid4
@@ -9,7 +10,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from .course_images import prepare_course_images, remove_course_images
+from .course_images import prepare_course_images, remove_course_images, render_missing_pdf_images
 from .documents import MAX_UPLOAD_BYTES, DocumentError, extract_document
 from .example import EXAMPLE_ID
 from .lesson_generation import generate_lesson
@@ -39,6 +40,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app):
         await run_in_threadpool(store.initialize)
+        if settings.configured:
+            lesson_queue.restore()
         try:
             yield
         finally:
@@ -178,7 +181,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(422, str(error)) from error
         except ModelError as error:
             raise HTTPException(error.status, str(error)) from error
-        project_id = await run_in_threadpool(store.create_project, definition, material_records)
+        project_id = await run_in_threadpool(store.create_project, definition, material_records, raw_files)
         if settings.vision:
             await run_in_threadpool(
                 prepare_course_images, settings.database, project_id, definition, material_records, raw_files
@@ -215,7 +218,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 definition = await run_in_threadpool(generate_project, settings, material_records, clean_title)
 
                 yield event({"stage": "saving", "percent": 90})
-                project_id = await run_in_threadpool(store.create_project, definition, material_records)
+                project_id = await run_in_threadpool(
+                    store.create_project, definition, material_records, raw_files, schedule_lessons=True,
+                )
                 if settings.vision:
                     async def prepare_assets():
                         try:
@@ -290,7 +295,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(404, "这个课件页的原图未导入。")
         return FileResponse(path, media_type="image/png")
 
-    def prepare_lesson(project_id: str, node_id: str):
+    def prepare_lesson(project_id: str, node_id: str, report_phase: Callable[[str], None]):
         row = get_project_row(project_id)
         definition = definition_of(row)
         node, _ = get_node(definition, node_id)
@@ -299,13 +304,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         materials = store.list_material_records(project_id)
         if not node.source_refs and materials:
             node.source_refs = [SourceRef(material_id=materials[0].id, page=page) for page in node.source_pages]
+        if settings.vision and row["format"] == "custom":
+            asset_root = settings.database.parent / "course-assets" / project_id
+            for material in materials:
+                if material.format != "pdf":
+                    continue
+                destination = asset_root / material.id
+                missing = {ref.page for ref in node.source_refs
+                           if ref.material_id == material.id and not (destination / f"{ref.page}.png").is_file()}
+                if missing:
+                    data = store.pdf_upload(material.id)
+                    if data is not None:
+                        missing = render_missing_pdf_images(destination, data, missing)
+                    if missing:
+                        pages = "、".join(map(str, sorted(missing)))
+                        detail = "请重试，若仍失败请检查 PDF 渲染服务。" if data is not None else "请重新导入原 PDF，旧工程没有保存原文件。"
+                        raise HTTPException(424, f"缺少「{material.filename}」第 {pages} 页的原图。{detail}")
         linked = {edge.target for edge in definition.edges if edge.source == node_id}
         linked.update(edge.source for edge in definition.edges if edge.target == node_id)
         neighbors = {item.id: item.title for region in definition.regions for item in region.nodes if item.id in linked}
         try:
-            lesson = generate_lesson(settings, project_id, node, materials, neighbors)
+            lesson = generate_lesson(
+                settings, project_id, node, materials, neighbors, evidence_store=store, report_phase=report_phase,
+            )
         except ModelError as error:
             raise HTTPException(error.status, str(error)) from error
+        report_phase("saving")
         for _ in range(3):
             latest = get_project_row(project_id)
             updated = definition_of(latest)
@@ -326,9 +350,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         pending_assets = asset_tasks.get(project_id)
         if pending_assets:
             await asyncio.shield(pending_assets)
-        await run_in_threadpool(prepare_lesson, project_id, node_id)
+        job = lesson_queue.jobs[project_id, node_id]
+        loop = asyncio.get_running_loop()
 
-    lesson_queue = LessonQueue(prepare_queued_lesson)
+        def report_phase(phase: str):
+            loop.call_soon_threadsafe(setattr, job, "phase", phase)
+
+        await run_in_threadpool(prepare_lesson, project_id, node_id, report_phase)
+
+    lesson_queue = LessonQueue(prepare_queued_lesson, store)
 
     def queue_project(project_id: str, definition: ProjectDefinition):
         if settings.configured:

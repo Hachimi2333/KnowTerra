@@ -3,9 +3,16 @@ import { useEffect, useRef, useState, type RefObject } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
-import { api, errorText, type KnowledgeNode, type LessonJob, type NodeProgress, type Project, type Region } from '@/lib/api'
+import { api, ApiError, errorText, type KnowledgeNode, type LessonJob, type NodeProgress, type Project, type Region } from '@/lib/api'
 import { LessonReader } from './LessonReader'
 import { DocumentCard } from './DocumentCard'
+
+const generationStatus: Record<NonNullable<LessonJob['phase']>, string> = {
+  sources: '正在准备课件原图和文字。',
+  evidence: '正在核对课件出处和关键知识。',
+  composition: '正在编排这一节的讲解、实验和测验。',
+  saving: '正在保存微课。',
+}
 
 interface DocumentFloatingViewerProps {
   project: Project
@@ -45,6 +52,7 @@ export function DocumentFloatingViewer({
   const [retry, setRetry] = useState(0)
   const [requested, setRequested] = useState(false)
   const [job, setJob] = useState<LessonJob>({ state: 'queued', error: null })
+  const [reconnecting, setReconnecting] = useState(false)
   const shouldPrepare = !node.lesson && modelConfigured &&
     (requested || (project.format === 'custom' && node.blocks.length === 0))
 
@@ -52,28 +60,39 @@ export function DocumentFloatingViewer({
     if (!shouldPrepare) return
     const controller = new AbortController()
     let timer: number | undefined
+    let connectionFailures = 0
 
-    function fail(cause: unknown) {
-      if (!controller.signal.aborted) setJob({ state: 'failed', error: errorText(cause) })
+    function recover(cause: unknown, again: () => Promise<void>) {
+      if (controller.signal.aborted) return
+      if (cause instanceof ApiError && (cause.status === undefined || [502, 503, 504].includes(cause.status))) {
+        setReconnecting(true)
+        connectionFailures += 1
+        timer = window.setTimeout(() => void again(), Math.min(5000, 1500 * connectionFailures))
+      } else {
+        setReconnecting(false)
+        setJob({ state: 'failed', error: errorText(cause) })
+      }
     }
 
     async function poll() {
       try {
         const next = await api.lessonJob(project.id, node.id, controller.signal)
         if (controller.signal.aborted) return
+        connectionFailures = 0
+        setReconnecting(false)
         if (next.state === 'ready' && next.project) {
           onLessonCreated(next.project, node.id)
           return
         }
         if (next.state === 'idle') {
-          // A restarted service may have lost an in-flight job while keeping the project.
+          // The request may have been interrupted before the server accepted it.
           await submit(false)
           return
         }
         setJob(next)
         if (next.state !== 'failed') timer = window.setTimeout(() => void poll(), 1500)
       } catch (cause) {
-        fail(cause)
+        recover(cause, poll)
       }
     }
 
@@ -81,10 +100,12 @@ export function DocumentFloatingViewer({
       try {
         const next = await api.requestLesson(project.id, node.id, retryFailed)
         if (controller.signal.aborted) return
+        connectionFailures = 0
+        setReconnecting(false)
         setJob(next)
         if (next.state !== 'failed') await poll()
       } catch (cause) {
-        fail(cause)
+        recover(cause, () => submit(retryFailed))
       }
     }
 
@@ -196,7 +217,10 @@ export function DocumentFloatingViewer({
                 ) : (
                   <p role="status" className="flex items-center gap-2 text-sm">
                     <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                    {job.state === 'queued' ? '本节已优先排队，你可以继续探索地图。' : '正在为你准备这一节的讲解、实验和测验。'}
+                    {reconnecting ? '本地服务暂时断开，正在恢复连接。'
+                      : job.retrying ? '模型服务暂时繁忙，本节会自动重试。'
+                        : job.state === 'queued' ? '本节已优先排队，你可以继续探索地图。'
+                          : generationStatus[job.phase ?? 'composition']}
                   </p>
                 ) : <p className="text-sm text-muted-foreground">配置模型后即可生成这一节的微课。</p>}
                 <div className="flex flex-wrap gap-2" aria-label="课件依据">

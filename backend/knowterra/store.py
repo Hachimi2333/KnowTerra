@@ -69,6 +69,27 @@ class Store:
                     selected_option INTEGER,
                     PRIMARY KEY (project_id, node_id)
                 );
+                CREATE TABLE IF NOT EXISTS material_uploads (
+                    material_id TEXT PRIMARY KEY REFERENCES materials(id) ON DELETE CASCADE,
+                    contents BLOB NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS lesson_jobs (
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    node_id TEXT NOT NULL,
+                    foreground INTEGER NOT NULL DEFAULT 0,
+                    error TEXT,
+                    error_status INTEGER NOT NULL DEFAULT 502,
+                    retries INTEGER NOT NULL DEFAULT 0,
+                    retry_at REAL NOT NULL DEFAULT 0,
+                    PRIMARY KEY (project_id, node_id)
+                );
+                CREATE TABLE IF NOT EXISTS lesson_evidence (
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    node_id TEXT NOT NULL,
+                    input_signature TEXT NOT NULL,
+                    plan TEXT NOT NULL,
+                    PRIMARY KEY (project_id, node_id)
+                );
                 CREATE TABLE IF NOT EXISTS lesson_attempts (
                     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
                     node_id TEXT NOT NULL,
@@ -94,6 +115,11 @@ class Store:
                     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
             """)
+            job_columns = {row["name"] for row in db.execute("PRAGMA table_info(lesson_jobs)")}
+            if "retries" not in job_columns:
+                db.execute("ALTER TABLE lesson_jobs ADD COLUMN retries INTEGER NOT NULL DEFAULT 0")
+            if "retry_at" not in job_columns:
+                db.execute("ALTER TABLE lesson_jobs ADD COLUMN retry_at REAL NOT NULL DEFAULT 0")
             self._import_legacy_rows(db)
             example = example_project()
             seeded = self._insert_project(
@@ -220,11 +246,73 @@ class Store:
             )
         return True
 
-    def create_project(self, definition: ProjectDefinition, materials: list[MaterialRecord]) -> str:
+    def create_project(
+        self,
+        definition: ProjectDefinition,
+        materials: list[MaterialRecord],
+        uploads: list[tuple[str, bytes]] | None = None,
+        *,
+        schedule_lessons: bool = False,
+    ) -> str:
         project_id = uuid4().hex
         with self.connection() as db:
             self._insert_project(db, project_id, definition, "custom", materials)
+            if uploads is not None:
+                db.executemany(
+                    "INSERT INTO material_uploads (material_id, contents) VALUES (?, ?)",
+                    [(material.id, data) for material, (_, data) in zip(materials, uploads, strict=True)
+                     if material.format == "pdf"],
+                )
+            if schedule_lessons:
+                db.executemany(
+                    "INSERT INTO lesson_jobs (project_id, node_id) VALUES (?, ?)",
+                    [(project_id, node.id) for region in definition.regions for node in region.nodes
+                     if not node.lesson and not node.blocks],
+                )
         return project_id
+
+    def pdf_upload(self, material_id: str) -> bytes | None:
+        with self.connection() as db:
+            row = db.execute("SELECT contents FROM material_uploads WHERE material_id = ?", (material_id,)).fetchone()
+            return row["contents"] if row else None
+
+    def load_lesson_jobs(self):
+        with self.connection() as db:
+            return db.execute("SELECT * FROM lesson_jobs ORDER BY rowid").fetchall()
+
+    def save_lesson_job(
+        self, project_id: str, node_id: str, foreground: bool, error: str | None, error_status: int,
+        retries: int, retry_at: float,
+    ):
+        with self.connection() as db:
+            db.execute("""
+                INSERT INTO lesson_jobs (project_id, node_id, foreground, error, error_status, retries, retry_at)
+                SELECT id, ?, ?, ?, ?, ?, ? FROM projects WHERE id = ?
+                ON CONFLICT(project_id, node_id) DO UPDATE SET
+                    foreground = excluded.foreground, error = excluded.error, error_status = excluded.error_status,
+                    retries = excluded.retries, retry_at = excluded.retry_at
+            """, (node_id, foreground, error, error_status, retries, retry_at, project_id))
+
+    def complete_lesson_job(self, project_id: str, node_id: str):
+        with self.connection() as db:
+            db.execute("DELETE FROM lesson_jobs WHERE project_id = ? AND node_id = ?", (project_id, node_id))
+            db.execute("DELETE FROM lesson_evidence WHERE project_id = ? AND node_id = ?", (project_id, node_id))
+
+    def lesson_evidence(self, project_id: str, node_id: str, signature: str) -> str | None:
+        with self.connection() as db:
+            row = db.execute("""
+                SELECT plan FROM lesson_evidence WHERE project_id = ? AND node_id = ? AND input_signature = ?
+            """, (project_id, node_id, signature)).fetchone()
+            return row["plan"] if row else None
+
+    def save_lesson_evidence(self, project_id: str, node_id: str, signature: str, plan: str):
+        with self.connection() as db:
+            db.execute("""
+                INSERT INTO lesson_evidence (project_id, node_id, input_signature, plan)
+                SELECT id, ?, ?, ? FROM projects WHERE id = ?
+                ON CONFLICT(project_id, node_id) DO UPDATE SET
+                    input_signature = excluded.input_signature, plan = excluded.plan
+            """, (node_id, signature, plan, project_id))
 
     def delete_project(self, project_id: str) -> bool:
         with self.connection() as db:
