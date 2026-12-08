@@ -70,6 +70,8 @@ def generate_script(
     settings: Settings, node: Node, materials: list[MaterialRecord], neighbors: dict[str, str],
     *,
     facts: dict[str, tuple[SourceRef, str]] | None = None,
+    require_counter: bool = False,
+    counter_focus: str | None = None,
 ) -> LessonScript:
     allowed = {(ref.material_id, ref.page) for ref in node.source_refs}
     if not allowed and materials:
@@ -84,7 +86,7 @@ def generate_script(
     minimum, maximum = (3, 7) if facts is None else _LESSON_PAGE_LIMITS[node.level]
     prompt = SCRIPT_PROMPT
     if facts is not None:
-        minimum = max(minimum, 4)
+        minimum = max(minimum, 5 if require_counter else 4)
         prompt += (
             f"\n成稿必须有 {minimum} 至 {maximum} 拍，此范围取代前面的通用范围，必须包含 hook、formal、demo、close。"
             "每拍增加 fact_ids。hook、close 填空数组；其余每拍至少认领一条已核对的事实，且该事实的出处必须列入本拍 source_refs。"
@@ -93,6 +95,11 @@ def generate_script(
             "没有合适的下一节点时 next_node_id 填 null，用一句话说明学完能独立做什么。"
             "有相邻节点也可自然结束。悬念的题面先放到具体情境里，别提前说本节点术语。"
         )
+        if require_counter:
+            prompt += ("\n已有明确边界事实，必须安排 counter，用一个具体反例让学生看到错法。"
+                       "叶子节点使用恰好五拍 hook、formal、demo、counter、close，优先把公式系统性安排到一个形式页。")
+        if counter_focus:
+            prompt += f"\n反例拍的教学目标：{counter_focus}"
     payload: dict = {"节点标题": node.title, "节点摘要": node.summary, "课件出处": sources, "相邻节点": neighbors}
     if facts is not None:
         payload["已核对的事实"] = [
@@ -127,6 +134,8 @@ def generate_script(
                     raise ValueError(f"脚本遗漏事实：{', '.join(sorted(set(facts) - assigned))}。")
                 if not {"hook", "formal", "demo", "close"} <= {beat.action for beat in script.beats}:
                     raise ValueError("脚本必须包含悬念、形式、演示和收束。")
+                if require_counter and not any(beat.action == "counter" for beat in script.beats):
+                    raise ValueError("本节课件有适用边界，脚本必须安排一拍反例。")
                 if script.next_node_id is not None:
                     title = neighbors.get(script.next_node_id)
                     if title is None or title not in script.exit_hook:

@@ -21,7 +21,8 @@ class ScriptedLessonTests(unittest.TestCase):
             MaterialRecord("code", "代码.pdf", "pdf", [SourcePage(number=3, text="Node *left;")]),
         ]
         self.evidence = {"facts": [
-            {"id": "rule", "kind": "concept", "detail": "左右孩子各有指针。", "source": self.src, "text_lines": [1]},
+            {"id": "rule", "kind": "concept", "detail": "左右孩子各有指针。", "source": self.src, "text_lines": [1],
+             "formal_quotes": {"definition": "结点有左右孩子指针。"}},
             {"id": "code", "kind": "code", "detail": "left 存左孩子的地址。", "source": self.code, "text_lines": [1]},
         ]}
         self.script = {
@@ -45,6 +46,12 @@ class ScriptedLessonTests(unittest.TestCase):
             prompt = messages[0]["content"]
             if prompt == generation.EXTRACTION:
                 return json.dumps(self.evidence)
+            if prompt == generation._QUIZ_AUDIT:
+                self.assertNotIn("answer_index", messages[1]["content"])
+                return json.dumps({"verdicts": [
+                    {"correct": True, "basis": "左引用保存左侧结点。"},
+                    {"correct": False, "basis": "右引用保存另一侧结点。"},
+                ]})
             if not prompt.startswith(generation._PAGE_FORMAT):
                 return json.dumps({"practice": [[{
                     "question": "另一棵树的左引用指向 P，应怎样找到它？",
@@ -66,6 +73,7 @@ class ScriptedLessonTests(unittest.TestCase):
                                        "reason": "从父节点找到孩子。", "boundary": "该侧为空时停止。"}
             if action == "demo":
                 draft["blocks"] = [
+                    {"type": "text", "title": "例子定位", "text": "从根的左侧找一个孩子。"},
                     {"type": "steps", "title": "沿地址走", "steps": [
                         {"title": "找到起点", "text": "把当前节点作为起点。"},
                         {"title": "读指针", "text": "跟着左引用走。"},
@@ -86,6 +94,9 @@ class ScriptedLessonTests(unittest.TestCase):
         self.assertEqual([page.stage for page in lesson.pages], ["why", "what", "interact", "warning"])
         self.assertEqual(page_calls[3][1]["上一拍一句话"], "formal 的摘要。")
         self.assertEqual([source["text"] for source in page_calls[3][1]["本拍课件"]], ["Node *left;"])
+        self.assertEqual(lesson.pages[1].blocks[0].text, "结点有左右孩子指针。")
+        self.assertEqual(page_calls[1][1]["已核对模板"], {"definition": "结点有左右孩子指针。"})
+        self.assertEqual(page_calls[3][1]["已用素材"][1]["块"][0]["标题"], "是什么")
         self.assertEqual(lesson.pages[2].code.text, "Node *left;")
         self.assertEqual(lesson.practice[0][0].review_page, "demo-3")
         self.assertEqual(lesson.practice[0][0].feedback, [None, "右引用会走向另一侧。"])
