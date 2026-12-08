@@ -106,11 +106,16 @@ def validate_page_quality(
 ) -> list[str]:
     """Raise for BLOCK checks and return WARN findings for an otherwise usable page."""
     warnings = []
-    if not page.claim or re.search(r"[？?][」”）)]*$", page.claim.rstrip()):
+    if page.placeholder:
+        if not page.degraded or page.blocks or not page.review_flags:
+            raise ValueError("占位页必须明确标记且不包含讲解块。")
+        return warnings
+    fallback_claim = page.degraded and page.claim == goal[:40]
+    if not fallback_claim and (not page.claim or re.search(r"[？?][」”）)]*$", page.claim.rstrip())):
         raise ValueError("本页 claim 必须是一句陈述，不能是问句。")
-    if normalized_text(page.claim) == normalized_text(goal):
+    if not fallback_claim and normalized_text(page.claim) == normalized_text(goal):
         raise ValueError("本页 claim 必须是当前页的判断，不能照抄全节主张。")
-    if prior:
+    if prior and not fallback_claim and not prior[-1].degraded:
         similarity = claim_similarity(prior[-1].claim or "", page.claim)
         if similarity > 0.9:
             raise ValueError("本页 claim 与上一页过于相似，请写出本页独有的判断。")

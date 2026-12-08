@@ -19,12 +19,14 @@ from .lab_generation import generate_lab, lab_kind
 from .lesson_generation import generate_lesson
 from .lesson_queue import LessonQueue
 from .model import ROOT, ModelError, Settings, generate_project, tutor_answer
+from .quality import regenerate_page, score_lesson
 from .schema import (
     BinaryTraversalBlock,
     ChatTurn,
     CreateSessionRequest,
     ExplorationMap,
     LessonAnswers,
+    LessonStatus,
     ProgressRequest,
     PredictionBlock,
     ProjectDefinition,
@@ -43,6 +45,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_environment()
     store = Store(settings.database)
     asset_tasks: dict[str, asyncio.Task] = {}
+    quality_tasks: dict[tuple[str, str], asyncio.Task] = {}
+    quality_running: set[tuple[str, str]] = set()
+    quality_lane = asyncio.Semaphore(1)
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -53,6 +58,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             yield
         finally:
             await lesson_queue.close()
+            for key, task in quality_tasks.items():
+                if key not in quality_running:
+                    task.cancel()
+            await asyncio.gather(*quality_tasks.values(), return_exceptions=True)
             if asset_tasks:
                 await asyncio.gather(*asset_tasks.values(), return_exceptions=True)
 
@@ -314,12 +323,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(404, "这个课件页的原图未导入。")
         return FileResponse(path, media_type="image/png")
 
+    def related_titles(definition: ProjectDefinition, node_id: str) -> dict[str, str]:
+        linked = {edge.target for edge in definition.edges if edge.source == node_id}
+        linked.update(edge.source for edge in definition.edges if edge.target == node_id)
+        return {item.id: item.title for region in definition.regions for item in region.nodes if item.id in linked}
+
     def prepare_lesson(project_id: str, node_id: str, report_phase: Callable[[str], None]):
         row = get_project_row(project_id)
         definition = definition_of(row)
         node, region = get_node(definition, node_id)
-        if node.lesson:
+        if node.lesson and (not settings.scripted_lessons or node.lesson.status == LessonStatus.ready):
             return
+        previous_lesson = node.lesson.model_dump_json() if node.lesson else None
         operation = operation_for(node.title, f"{definition.title} {region.title}")
         materials = store.list_material_records(project_id)
         if not node.source_refs and materials:
@@ -336,13 +351,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     data = store.pdf_upload(material.id)
                     if data is not None:
                         missing = render_missing_pdf_images(destination, data, missing)
-                    if missing:
+                    if missing and not settings.scripted_lessons:
                         pages = "、".join(map(str, sorted(missing)))
                         detail = "请重试，若仍失败请检查 PDF 渲染服务。" if data is not None else "请重新导入原 PDF，旧工程没有保存原文件。"
                         raise HTTPException(424, f"缺少「{material.filename}」第 {pages} 页的原图。{detail}")
-        linked = {edge.target for edge in definition.edges if edge.source == node_id}
-        linked.update(edge.source for edge in definition.edges if edge.target == node_id)
-        neighbors = {item.id: item.title for region in definition.regions for item in region.nodes if item.id in linked}
+        neighbors = related_titles(definition, node_id)
         try:
             lesson = generate_lesson(
                 settings, project_id, node, materials, neighbors, evidence_store=store, report_phase=report_phase,
@@ -353,22 +366,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if operation:
             for page in lesson.pages:
                 page.blocks = [block for block in page.blocks if not isinstance(block, (PredictionBlock, BinaryTraversalBlock))]
-            lab = next(page for page in lesson.pages if page.stage == "interact")
-            lab.blocks = walkthrough(operation, node.title) + lab.blocks
+            lab = next((page for page in lesson.pages if page.stage == "interact" and not page.placeholder), None)
+            if lab:
+                lab.blocks = walkthrough(operation, node.title) + lab.blocks
         report_phase("saving")
         for _ in range(3):
             latest = get_project_row(project_id)
             updated = definition_of(latest)
             target, _ = get_node(updated, node_id)
-            if target.lesson:
+            current_lesson = target.lesson.model_dump_json() if target.lesson else None
+            if current_lesson != previous_lesson:
                 return
+            if target.lesson and lesson.status == LessonStatus.partial:
+                previous_pages = sum(not page.placeholder for page in target.lesson.pages)
+                candidate_pages = sum(not page.placeholder for page in lesson.pages)
+                if candidate_pages <= previous_pages:
+                    store.record_generation(project_id, node_id, lesson)
+                    return
             target.source_refs = node.source_refs
             target.lesson = lesson
             try:
                 updated = ProjectDefinition.model_validate(updated.model_dump())
             except ValueError as error:
                 raise HTTPException(502, "微课未通过工程校验，请重试。") from error
-            if store.update_definition(project_id, latest["definition"], updated):
+            generation = (node_id, lesson) if settings.scripted_lessons else None
+            if store.update_definition(project_id, latest["definition"], updated, generation=generation):
                 return
         raise HTTPException(409, "工程正在被修改，请重试。")
 
@@ -434,6 +456,49 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return
         raise HTTPException(409, "工程正在被修改，请重试实验。")
 
+    def persist_quality(project_id: str, node_id: str):
+        row = get_project_row(project_id)
+        node, _ = get_node(definition_of(row), node_id)
+        if node.lesson is None or node.lesson.quality or node.lesson.status != LessonStatus.ready:
+            return
+        original = node.lesson.model_dump_json()
+        try:
+            score = score_lesson(settings, node.lesson)
+        except ModelError:
+            score = None
+        for _ in range(3):
+            row = get_project_row(project_id)
+            definition = definition_of(row)
+            target, _ = get_node(definition, node_id)
+            if target.lesson is None or target.lesson.model_dump_json() != original:
+                return
+            if score is None:
+                note = "五维评分未通过校验，可重新请求评分。"
+                if note not in target.lesson.review_flags:
+                    target.lesson.review_flags.append(note)
+            else:
+                target.lesson.quality = score
+            if store.update_definition(project_id, row["definition"], definition):
+                return
+
+    def schedule_quality(project_id: str, node_id: str) -> None:
+        key = project_id, node_id
+        if key in quality_tasks:
+            return
+
+        async def run():
+            try:
+                async with quality_lane:
+                    quality_running.add(key)
+                    await run_in_threadpool(persist_quality, project_id, node_id)
+            except HTTPException:
+                pass
+            finally:
+                quality_running.discard(key)
+                quality_tasks.pop(key, None)
+
+        quality_tasks[key] = asyncio.create_task(run())
+
     async def prepare_queued_lesson(project_id: str, node_id: str):
         if node_id.endswith(PRACTICE_JOB_SUFFIX):
             await run_in_threadpool(prepare_practice, project_id, node_id.removesuffix(PRACTICE_JOB_SUFFIX))
@@ -451,6 +516,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             loop.call_soon_threadsafe(setattr, job, "phase", phase)
 
         await run_in_threadpool(prepare_lesson, project_id, node_id, report_phase)
+        if settings.scripted_lessons:
+            schedule_quality(project_id, node_id)
 
     lesson_queue = LessonQueue(prepare_queued_lesson, store)
 
@@ -487,11 +554,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return experiment_job(project_id, node_id, request=True, retry=retry)
         row = get_project_row(project_id)
         node, _ = get_node(definition_of(row), node_id)
-        if node.lesson:
-            return {"state": "ready", "error": None}
+        partial = node.lesson is not None and node.lesson.status != LessonStatus.ready
+        if node.lesson and (not retry or not partial):
+            return {"state": "ready", "error": None, "lesson_status": node.lesson.status}
         if not settings.configured:
             raise HTTPException(503, "请先配置模型，再生成微课。")
-        return lesson_queue.request((project_id, node_id), retry=retry).payload()
+        return lesson_queue.request((project_id, node_id), retry=retry, partial=partial).payload()
 
     @app.get("/api/projects/{project_id}/nodes/{node_id}/lesson-job")
     async def lesson_status(project_id: str, node_id: str, experiment: bool = False):
@@ -499,9 +567,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return experiment_job(project_id, node_id)
         row = get_project_row(project_id)
         node, _ = get_node(definition_of(row), node_id)
-        if node.lesson:
-            return {"state": "ready", "error": None, "project": project_payload(row)}
         job = lesson_queue.jobs.get((project_id, node_id))
+        if job and job.state in {"queued", "running"}:
+            return job.payload()
+        if node.lesson:
+            return {"state": "ready", "error": None, "lesson_status": node.lesson.status,
+                    "project": project_payload(row)}
         return job.payload() if job else {"state": "idle", "error": None}
 
     def experiment_job(project_id: str, node_id: str, *, request: bool = False, retry: bool = False):
@@ -528,6 +599,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await job.done.wait()
             if job.state == "failed":
                 raise HTTPException(job.error_status, job.error)
+        return project_payload(get_project_row(project_id))
+
+    @app.get("/api/projects/{project_id}/nodes/{node_id}/lesson-quality")
+    async def lesson_quality(project_id: str, node_id: str):
+        row = get_project_row(project_id)
+        node, _ = get_node(definition_of(row), node_id)
+        if node.lesson is None:
+            raise HTTPException(404, "这个节点还没有生成讲解。")
+        if node.lesson.quality is None and node.lesson.status == LessonStatus.ready and settings.configured:
+            schedule_quality(project_id, node_id)
+        return {"status": node.lesson.status, "quality": node.lesson.quality, "review_flags": node.lesson.review_flags}
+
+    @app.post("/api/projects/{project_id}/nodes/{node_id}/lesson/pages/{page_id}/regenerate")
+    async def rewrite_lesson_page(project_id: str, node_id: str, page_id: str):
+        row = get_project_row(project_id)
+        definition = definition_of(row)
+        node, _ = get_node(definition, node_id)
+        if row["format"] != "custom" or node.lesson is None:
+            raise HTTPException(422, "这个节点没有可重写的自定义讲解。")
+        if not settings.configured:
+            raise HTTPException(503, "请先配置模型，再重写讲解页。")
+        materials = store.list_material_records(project_id)
+        try:
+            lesson = await run_in_threadpool(regenerate_page, settings, node.lesson, page_id,
+                                            node=node, materials=materials, neighbors=related_titles(definition, node_id))
+        except ModelError as error:
+            raise HTTPException(error.status, str(error)) from error
+        node.lesson = lesson
+        if not store.update_definition(project_id, row["definition"], definition):
+            raise HTTPException(409, "工程已更新，原页已保留，请重试重写。")
+        schedule_quality(project_id, node_id)
         return project_payload(get_project_row(project_id))
 
     @app.get("/api/projects/{project_id}/nodes/{node_id}/lesson-review")

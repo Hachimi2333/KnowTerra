@@ -1,5 +1,6 @@
 import json
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Annotated, get_args
 
@@ -72,6 +73,7 @@ def generate_script(
     facts: dict[str, tuple[SourceRef, str]] | None = None,
     require_counter: bool = False,
     counter_focus: str | None = None,
+    on_block: Callable[[], None] | None = None,
 ) -> LessonScript:
     allowed = {(ref.material_id, ref.page) for ref in node.source_refs}
     if not allowed and materials:
@@ -94,6 +96,7 @@ def generate_script(
             "只要要承接相邻节点，就填写根字段 next_node_id，并在 exit_hook 逐字写出对应标题。"
             "没有合适的下一节点时 next_node_id 填 null，用一句话说明学完能独立做什么。"
             "有相邻节点也可自然结束。悬念的题面先放到具体情境里，别提前说本节点术语。"
+            "只输出单个 JSON 对象。禁止添加说明、围栏或 XML 标签。"
         )
         if require_counter:
             prompt += ("\n已有明确边界事实，必须安排 counter，用一个具体反例让学生看到错法。"
@@ -142,6 +145,8 @@ def generate_script(
                         raise ValueError("收束必须使用相邻节点的有效 ID 和完整标题。")
             return script
         except ValueError as error:
+            if on_block:
+                on_block()
             if attempt:
                 raise ModelError("微课脚本未通过结构或出处校验。") from error
             if isinstance(error, ValidationError):

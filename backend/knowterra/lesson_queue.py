@@ -72,9 +72,9 @@ class LessonQueue:
                 self.jobs[key] = job
         self._dispatch()
 
-    def request(self, key: LessonKey, *, retry: bool) -> LessonJob:
+    def request(self, key: LessonKey, *, retry: bool, partial: bool = False) -> LessonJob:
         job = self.jobs.get(key)
-        if job is None or (retry and job.state == "failed"):
+        if job is None or (retry and (job.state == "failed" or (partial and job.state == "ready"))):
             job = self.jobs[key] = LessonJob()
         if job.state == "queued":
             job.foreground = True

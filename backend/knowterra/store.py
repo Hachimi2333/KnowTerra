@@ -11,7 +11,7 @@ from .traversal_course import (
     TRAVERSAL_ID, TRAVERSAL_MATERIAL_ID, traversal_project,
 )
 from .tree_course import TREE_ID, TREE_MATERIAL_ID, TREE_PAGES, tree_project
-from .schema import CitationRef, ProjectDefinition, SourcePage
+from .schema import CitationRef, Lesson, ProjectDefinition, SourcePage
 
 
 @dataclass(frozen=True)
@@ -89,6 +89,15 @@ class Store:
                     input_signature TEXT NOT NULL,
                     plan TEXT NOT NULL,
                     PRIMARY KEY (project_id, node_id)
+                );
+                CREATE TABLE IF NOT EXISTS lesson_generation_runs (
+                    id INTEGER PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    node_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    page_count INTEGER NOT NULL,
+                    stats TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
                 CREATE TABLE IF NOT EXISTS lesson_attempts (
                     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -352,12 +361,29 @@ class Store:
         with self.connection() as db:
             return db.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
 
-    def update_definition(self, project_id: str, previous: str, updated: ProjectDefinition):
+    def update_definition(
+        self, project_id: str, previous: str, updated: ProjectDefinition, *,
+        generation: tuple[str, Lesson] | None = None,
+    ):
         with self.connection() as db:
-            return bool(db.execute(
+            changed = bool(db.execute(
                 "UPDATE projects SET definition = ? WHERE id = ? AND definition = ?",
                 (updated.model_dump_json(), project_id, previous),
             ).rowcount)
+            if changed and generation:
+                self._record_generation(db, project_id, *generation)
+            return changed
+
+    @staticmethod
+    def _record_generation(db: sqlite3.Connection, project_id: str, node_id: str, lesson: Lesson):
+        db.execute(
+            "INSERT INTO lesson_generation_runs (project_id, node_id, status, page_count, stats) VALUES (?, ?, ?, ?, ?)",
+            (project_id, node_id, lesson.status.value, len(lesson.pages), lesson.generation_stats.model_dump_json()),
+        )
+
+    def record_generation(self, project_id: str, node_id: str, lesson: Lesson) -> None:
+        with self.connection() as db:
+            self._record_generation(db, project_id, node_id, lesson)
 
     def list_materials(self, project_id: str):
         with self.connection() as db:

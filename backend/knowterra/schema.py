@@ -1,9 +1,10 @@
 import logging
 from collections import Counter
 from collections.abc import Mapping
+from enum import Enum
 from typing import Annotated, Literal, get_args
 
-from pydantic import BaseModel, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from .lab import LabBlock
 
@@ -216,6 +217,9 @@ class LessonPage(BaseModel):
     code: LessonCode | None = None
     blocks: list[Block] = Field(default_factory=list)
     trace: BinarySearchTrace | None = None
+    degraded: bool = False
+    placeholder: bool = False
+    review_flags: list[str] = Field(default_factory=list)
 
     @model_validator(mode="before")
     @classmethod
@@ -250,8 +254,45 @@ class LessonQuestion(Quiz):
         return self
 
 
+class LessonStatus(str, Enum):
+    ready = "ready"
+    partial = "partial"
+    failed = "failed"
+
+
+class GenerationStats(BaseModel):
+    attempts: int = Field(default=0, ge=0)
+    retries: int = Field(default=0, ge=0)
+    degraded_pages: int = Field(default=0, ge=0)
+    blocked_reasons: dict[str, int] = Field(default_factory=dict)
+    elapsed_ms: int = Field(default=0, ge=0)
+
+
+class LessonQuality(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    restate: int = Field(ge=1, le=5)
+    exemplify: int = Field(ge=1, le=5)
+    distinguish: int = Field(ge=1, le=5)
+    predict: int = Field(ge=1, le=5)
+    transfer: int = Field(ge=1, le=5)
+    total: int = Field(ge=5, le=25)
+    weak_pages: list[Identifier]
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+
+    @model_validator(mode="after")
+    def valid_total(self):
+        if self.total != self.restate + self.exemplify + self.distinguish + self.predict + self.transfer:
+            raise ValueError("总分必须等于五维分数之和。")
+        if len(set(self.weak_pages)) != len(self.weak_pages):
+            raise ValueError("薄弱页 ID 不可重复。")
+        return self
+
+
 class Lesson(BaseModel):
     pages: Annotated[list[LessonPage], Field(min_length=1, max_length=12)]
+    status: LessonStatus = LessonStatus.ready
+    generation_stats: GenerationStats = Field(default_factory=GenerationStats)
+    quality: LessonQuality | None = None
     goal: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)] | None = None
     first_practice_revision: Annotated[int, Field(ge=0)] = 0
     practice_pending: bool = False
