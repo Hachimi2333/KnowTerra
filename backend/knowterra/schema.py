@@ -279,22 +279,35 @@ class GenerationStats(BaseModel):
     elapsed_ms: int = Field(default=0, ge=0)
 
 
+QualityDimension = Literal["restate", "exemplify", "distinguish", "predict", "transfer"]
+QUALITY_DIMENSIONS = get_args(QualityDimension)
+
+
+class QualityQuote(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    page_id: Identifier
+    quote: Annotated[str, StringConstraints(strip_whitespace=True, min_length=8, max_length=300)]
+
+
 class LessonQuality(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     source: LessonSource = "legacy"
-    restate: int = Field(ge=1, le=5)
-    exemplify: int = Field(ge=1, le=5)
-    distinguish: int = Field(ge=1, le=5)
-    predict: int = Field(ge=1, le=5)
-    transfer: int = Field(ge=1, le=5)
-    total: int = Field(ge=5, le=25)
+    restate: int | None = Field(ge=1, le=5)
+    exemplify: int | None = Field(ge=1, le=5)
+    distinguish: int | None = Field(ge=1, le=5)
+    predict: int | None = Field(ge=1, le=5)
+    transfer: int | None = Field(ge=1, le=5)
+    total: int | None = Field(ge=5, le=25)
+    evidence: dict[QualityDimension, list[QualityQuote]] = Field(default_factory=dict)
     weak_pages: list[Identifier]
     reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
 
     @model_validator(mode="after")
     def valid_total(self):
-        if self.total != self.restate + self.exemplify + self.distinguish + self.predict + self.transfer:
-            raise ValueError("总分必须等于五维分数之和。")
+        scores = [getattr(self, dimension) for dimension in QUALITY_DIMENSIONS]
+        expected = sum(score for score in scores if score is not None) if all(score is not None for score in scores) else None
+        if self.total != expected:
+            raise ValueError("五维证据齐全才计算总分，总分为五维之和。")
         if len(set(self.weak_pages)) != len(self.weak_pages):
             raise ValueError("薄弱页 ID 不可重复。")
         return self
@@ -360,7 +373,8 @@ class Node(BaseModel):
             fact_edition = (
                 self.lesson.status == LessonStatus.partial
                 and [page.kind for page in self.lesson.pages] == ["hook", "formal", "close"]
-                and all(page.placeholder and page.blocks and page.review_flags for page in self.lesson.pages)
+                and all(page.placeholder and page.review_flags and (page.blocks or page.kind == "hook")
+                        for page in self.lesson.pages)
             )
             if not fact_edition and not minimum <= len(self.lesson.pages) <= maximum:
                 raise ValueError(f"{self.level} 层微课须有 {minimum}–{maximum} 页。")

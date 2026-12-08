@@ -1,5 +1,8 @@
 """Deterministic recovery for scripted pages that exhausted their model attempts."""
 
+import re
+import unicodedata
+from collections import defaultdict
 from collections.abc import Callable, Iterable
 from threading import Lock
 
@@ -34,33 +37,118 @@ def page_block_reason(error: Exception) -> str:
     return next((label for token, label in groups if token in message), "讲解页结构")
 
 
+def _clean_excerpt(value: str) -> str:
+    value = value.translate(str.maketrans({"\uf070": "", "\uf0eb": "⌊", "\uf0fb": "⌋", "\ufffd": ""}))
+    lines = []
+    for line in value.splitlines():
+        line = "".join(char for char in line if unicodedata.category(char) != "Co").strip()
+        line = re.sub(r"^[■□◆●•]+\s*|^是(?=非根结点[（(])", "", line)
+        if line:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def _fact_blocks(summary: str, excerpts: Iterable[str]) -> list[dict]:
+    groups = defaultdict(list)
+    labels = ("概念与存储规则", "计算关系与成立条件", "例子与图中对应关系", "代码与执行步骤")
+    groups[labels[0]].append(summary.strip())
+    for excerpt in dict.fromkeys(_clean_excerpt(raw) for raw in excerpts):
+        if not excerpt:
+            continue
+        if re.search(r"\b(?:typedef|struct|return)\b|[{};]\s*(?://|$)", excerpt) and not re.search(r"[\u4e00-\u9fff]", excerpt):
+            label = labels[3]
+        elif re.search(r"图中|例如|举例|示例|^结点\s+[A-Z]", excerpt):
+            label = labels[2]
+        elif re.search(r"父子关系|父结点|左右孩子|(?:左|右)孩子|若|条件|≤|>=|<=", excerpt):
+            label = labels[1]
+        else:
+            label = labels[0]
+        if excerpt not in groups[label]:
+            groups[label].append(excerpt)
+    blocks = []
+    for label in labels:
+        body = "\n".join(groups[label])
+        if not body:
+            continue
+        if len(body) <= 1800:
+            blocks.append(dict(type="text", title=label, text=body))
+            continue
+        # An unusually large source stays accessible through its original reference.
+        chunks = [body[i:i + 1700].strip() for i in range(0, min(len(body), 13600), 1700)]
+        if len(body) > 13600:
+            chunks[-1] += "\n其余原文见本页的课件出处。"
+        blocks.append(dict(type="steps", title=label, steps=[
+            {"title": label, "text": item} for item in chunks
+        ]))
+    return blocks
+
+
+def validate_recovery_page(page: LessonPage, prior: Iterable[LessonPage] = ()) -> None:
+    if not page.placeholder or not page.degraded or not page.review_flags:
+        raise ValueError("降级页必须明确标记。")
+    if page.kind == "hook":
+        if not 80 <= len(page.introduction) <= 120 or page.blocks or "学习目标" in page.introduction:
+            raise ValueError("降级开场只写 80–120 字的具体卡点。")
+    elif not page.blocks:
+        raise ValueError("降级讲解页必须保留可阅读内容。")
+    if page.kind == "formal" and (len(page.blocks) > 4 or any(re.fullmatch(r"核对材料\s*\d+", block.title) for block in page.blocks)):
+        raise ValueError("降级形式页须按含义归组，不超过四块。")
+    if page.kind == "close":
+        conclusion = next((block.text for block in page.blocks
+                           if block.type == "text" and block.title == "这一节的结论"), "")
+        if len(conclusion) < 60 or not conclusion.startswith("结论"):
+            raise ValueError("降级收束页需要不少于 60 字的明确结论。")
+        if any(conclusion == earlier.introduction or page.introduction == earlier.introduction
+               for earlier in prior if earlier.kind == "hook"):
+            raise ValueError("降级收束不能复用开场。")
+
+
 def placeholder_page(
     kind: LessonPageKind, number: int, refs: list[SourceRef], reason: str, node: Node,
     excerpts: Iterable[str] = (), *, from_facts: bool = False,
 ) -> LessonPage:
-    labels = {"hook": "学习动机", "intuition": "建立直觉", "formal": "定义与条件", "demo": "逐步演示",
-              "counter": "反例", "transfer": "迁移", "close": "学习结论"}
-    blocks = [dict(type="text", title="学习目标", text=node.summary)]
-    blocks.extend(dict(type="text", title=f"核对材料 {index}", text=excerpt)
-                  for index, excerpt in enumerate(dict.fromkeys(excerpts), 1) if excerpt.strip())
-    introduction = (
-        "复习时，先想一个你可能遇到的场景：你拿到了老师给的示意图、定义或例题，却暂时说不清"
-        "该从哪一条规则开始。先看下面的学习目标，回到课件找出给定条件、要回答的问题，以及自己卡住的那一步，再继续核对。"
-        if kind == "hook" else "这一节部分内容待完善。先用本页的学习目标和课件材料复习。"
-    )
-    return LessonPage(
-        id=f"{kind}-{number}", stage=PAGE_STAGES[kind], kind=kind, title=f"{labels[kind]}复习提纲",
+    labels = {"hook": "从一个具体卡点开始", "intuition": "理解课件中的直观关系", "formal": "核对规则、条件与例子",
+              "demo": "对照原课件走一遍", "counter": "检查哪些条件容易漏掉", "transfer": "换一个输入核对",
+              "close": "收束结论与适用范围"}
+    if kind == "hook":
+        introduction = (
+            "自习时，你翻到老师给的示意图或例题，想不看答案把它做一遍。你在纸上抄好了题目和已有条件，"
+            "却不知道该先用哪条规则，也说不准什么时候该停下来核对。先记下自己卡住的是识别条件、选择规则，还是检查结果。"
+        )
+        blocks = []
+    elif kind == "close":
+        introduction = "收束时，核对课件给出的规则在什么条件下适用。"
+        statements = [
+            line.strip("；;。") for raw in excerpts for line in _clean_excerpt(raw).splitlines()
+            if re.search(r"按.+(?:存储|编号|访问|遍历)|指向|仅当|当且仅当", line) and len(line) <= 100
+        ]
+        main = statements[0] if statements else node.summary.strip().rstrip("。")
+        conclusion = (
+            f"结论：{main}。应用到新题时，先把题目的已知条件与课件逐项对照，"
+            "再决定能用哪条规则；必要条件缺失时，先解释缺了什么，别直接沿用原例题的结果。"
+        )
+        blocks = [dict(type="text", title="这一节的结论", text=conclusion[:1800])]
+    else:
+        introduction = "这一节部分内容待完善。可以先对照课件，按下面的顺序复习。"
+        blocks = _fact_blocks(node.summary, excerpts)
+    page = LessonPage(
+        id=f"{kind}-{number}", stage=PAGE_STAGES[kind], kind=kind, title=labels[kind],
         introduction=introduction, sources=refs, blocks=blocks, degraded=True, placeholder=True,
         review_flags=[("由事实直接拼装" if from_facts else "使用可核对的原文或节点摘要"), f"{_PENDING}：{reason}"],
     )
+    validate_recovery_page(page)
+    return page
 
 
 def unavailable_lesson(
     node: Node, reason: str, *, excerpts: Iterable[str] = (), from_facts: bool = False,
 ) -> Lesson:
+    facts = list(excerpts)
     pages = [placeholder_page(kind, index, node.source_refs, reason, node,
-                              excerpts if kind == "formal" else (), from_facts=from_facts)
+                              facts if kind in {"formal", "close"} else (), from_facts=from_facts)
              for index, kind in enumerate(("hook", "formal", "close"), 1)]
+    for index, page in enumerate(pages):
+        validate_recovery_page(page, pages[:index])
     return Lesson(pages=pages, goal=node.summary[:160], status=LessonStatus.partial,
                   review_flags=[f"这一节部分内容待完善：{reason}"])
 

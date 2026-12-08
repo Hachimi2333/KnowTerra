@@ -9,6 +9,7 @@ from hashlib import sha256
 
 from pydantic import BaseModel, ConfigDict, StrictBool, TypeAdapter
 
+from .lesson_recovery import validate_recovery_page
 from .schema import FormulaBlock, LessonPage, LessonQuestion, ShortText, TextBlock
 
 logger = logging.getLogger(__name__)
@@ -107,8 +108,7 @@ def validate_page_quality(
     """Raise for BLOCK checks and return WARN findings for an otherwise usable page."""
     warnings = []
     if page.placeholder:
-        if not page.degraded or not page.blocks or not page.review_flags:
-            raise ValueError("降级页必须明确标记并保留可阅读内容。")
+        validate_recovery_page(page, prior)
         return warnings
     if page.kind == "hook":
         if len("".join(page.introduction.split())) < 80:
