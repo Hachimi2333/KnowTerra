@@ -23,6 +23,7 @@ RAW_MATH = re.compile(r"<=|>=|[⌊⌈]")
 RAW_SPACE = re.compile(r"(?<=\d)[ \t]+(?=[a-zA-Z])")
 LATEX_SPAN = re.compile(r"\$\$[\s\S]*?\$\$|(?<!\\)\$[^$\n]+\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]")
 PAGE_REFERENCE = re.compile(r"(?:课件\s*)?第\s*\d+\s*页")
+HOOK_CONDITION = re.compile(r"\d|[<>=≤≥≠]|若[^。！？；]+(?:则|就|便)|如果[^。！？；]+(?:那么|则|就|便)")
 BROKEN_QUESTION = re.compile(r"改为\s*\d+\s*不变")
 
 
@@ -153,7 +154,10 @@ def page_issues(page, prior=(), *, node_title=None, next_title=None, next_claim=
         if size < MINIMUMS[kind]:
             yield "P0", "R2", pid, f"正文 {size} 字，少于 {MINIMUMS[kind]} 字"
         for block in texts:
-            if count_chars(block["text"]) < 40:
+            if kind == "hook":
+                if not HOOK_CONDITION.search(block["text"]):
+                    yield "P0", "题面条件", pid, f"「{block['title']}」题面需要具体数值、比较符或可判定的条件"
+            elif count_chars(block["text"]) < 40:
                 yield "P0", "R2", pid, f"「{block['title']}」请把定义写完整，而不是只写短语（{count_chars(block['text'])} 字）"
     for one, two in combinations(texts, 2):
         if claim_similarity(one["text"], two["text"]) > .75:

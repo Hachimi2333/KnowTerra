@@ -313,7 +313,6 @@ class Store:
     def complete_lesson_job(self, project_id: str, node_id: str):
         with self.connection() as db:
             db.execute("DELETE FROM lesson_jobs WHERE project_id = ? AND node_id = ?", (project_id, node_id))
-            db.execute("DELETE FROM lesson_evidence WHERE project_id = ? AND node_id = ?", (project_id, node_id))
 
     def lesson_evidence(self, project_id: str, node_id: str, signature: str) -> str | None:
         with self.connection() as db:

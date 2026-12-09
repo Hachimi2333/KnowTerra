@@ -10,8 +10,8 @@ from fastapi.testclient import TestClient
 from backend.tests.content_fixtures import CLOSE_BLOCKS, DEMO_INTRO, EXAMPLE_TEXT, FORMAL_BLOCKS, FORMAL_INTRO, HOOK, question_variants
 from backend.knowterra import lesson_generation as generation, quality
 from backend.knowterra.main import create_app
-from backend.knowterra.model import ModelError, Settings
-from backend.knowterra.schema import LessonQuality, Node, ProjectDefinition, SourcePage
+from backend.knowterra.model import ModelError, Settings, StreamDeadlineError
+from backend.knowterra.schema import Lesson, LessonPage, LessonQuality, Node, ProjectDefinition, SourcePage
 from backend.knowterra.store import MaterialRecord, Store
 from scripts.generation_report import generation_report
 
@@ -71,6 +71,8 @@ class LessonRecoveryTests(unittest.TestCase):
                 draft.update(introduction=FORMAL_INTRO, blocks=list(FORMAL_BLOCKS))
                 if fault == "duplicate-formula":
                     draft["blocks"] += [FORMULA, {**FORMULA, "title": "另一个算式"}]
+            if action == "demo" and fault == "stream-deadline":
+                raise StreamDeadlineError()
             if action == "demo":
                 draft.update(introduction=DEMO_INTRO, blocks=[text("例子定位", EXAMPLE_TEXT), STEPS, PREDICTION])
                 if fault == "missing-prediction":
@@ -143,15 +145,115 @@ class LessonRecoveryTests(unittest.TestCase):
         self.assertEqual(lesson.generation_stats.assembly_retries, 0)
         self.assertEqual(lesson.generation_stats.blocked_reasons, {"微课脚本结构": 1})
 
-    def test_unavailable_evidence_keeps_an_entire_placeholder_lesson(self):
+    def test_unavailable_model_with_readable_sources_retains_a_source_review_page(self):
         with patch.object(generation, "complete", side_effect=ModelError("请求超时", 504)):
             lesson = generation.generate_lesson(self.settings, "course", self.node, self.materials, {})
         self.assertEqual(lesson.status.value, "partial")
         self.assertGreaterEqual(len(lesson.pages), 2)
-        self.assertEqual(lesson.generation_stats.degraded_pages, 0)
+        self.assertEqual(lesson.generation_stats.degraded_pages, 1)
         self.assertEqual(lesson.generation_stats.partial_lessons, 1)
-        self.assertTrue(all(page.placeholder and (page.blocks or page.kind == "hook") and page.sources for page in lesson.pages))
+        self.assertEqual([page.kind for page in lesson.pages if not page.placeholder], ["formal"])
+        self.assertTrue(all((page.blocks or page.kind == "hook") and page.sources for page in lesson.pages))
         Node.model_validate({**self.node.model_dump(), "lesson": lesson})
+
+    def test_stream_deadline_in_evidence_keeps_source_and_is_not_cached(self):
+        with patch.object(generation, "complete", side_effect=StreamDeadlineError()):
+            lesson = generation.generate_lesson(self.settings, "course", self.node, self.materials, {})
+        self.assertEqual(lesson.status.value, "partial")
+        self.assertIn("证据流式读取超时", lesson.generation_stats.blocked_reasons)
+        self.assertTrue(any(not page.placeholder and page.sources for page in lesson.pages))
+        self.assertTrue(any("结点按层编号。" in getattr(block, "text", "")
+                            for page in lesson.pages for block in page.blocks))
+
+    def test_stream_deadline_on_one_page_preserves_the_other_pages(self):
+        baseline = self.generate(None)
+        lesson = self.generate("stream-deadline")
+        self.assertEqual(lesson.status.value, "partial")
+        self.assertIn("本页流式读取超时", lesson.generation_stats.blocked_reasons)
+        self.assertEqual([page.id for page in lesson.pages if page.placeholder], ["demo-3"])
+        self.assertEqual([page for page in lesson.pages if page.id != "demo-3"],
+                         [page for page in baseline.pages if page.id != "demo-3"])
+
+    def test_no_material_keeps_the_full_placeholder(self):
+        lesson = generation.generate_lesson(self.settings, "course", self.node, [], {})
+        self.assertTrue(all(page.placeholder for page in lesson.pages))
+        self.assertEqual(lesson.generation_stats.degraded_pages, 0)
+
+    def test_assembly_media_gaps_only_degrade_the_owning_page(self):
+        claims = {**CLAIMS, "counter": "挪动空位会使真实位置改变。"}
+        drafts = [
+            LessonPage.model_validate({
+                "id": f"{kind}-{number}", "kind": kind, "stage": generation.PAGE_STAGES[kind],
+                "title": "用一组新输入核对", "introduction": intro, "claim": claims[kind],
+                "blocks": blocks, "sources": [REF],
+            })
+            for number, (kind, intro, blocks) in enumerate([
+                ("hook", HOOK, []),
+                ("formal", FORMAL_INTRO, FORMAL_BLOCKS),
+                ("demo", DEMO_INTRO, [text("例子输入", EXAMPLE_TEXT), STEPS, PREDICTION]),
+                ("counter", DEMO_INTRO, [STEPS]),
+                ("close", "现在把这趟路线收到一条规则里。", CLOSE_BLOCKS),
+            ], 1)
+        ]
+        node = self.node.model_copy(update={"id": "traversal-leaves"})
+        for kind in ("code", "figure"):
+            with self.subTest(missing=kind):
+                plan = generation.EvidencePlan.model_validate({"facts": [{
+                    "id": "fact-2", "kind": kind, "source": REF, "detail": "沿子树核对。", "excerpt": "结点按层编号。",
+                }]})
+                beats = [{"action": draft.kind, "purpose": draft.kind, "source_refs": [REF],
+                          "fact_ids": ["fact-2"] if draft.kind == "demo" else []} for draft in drafts]
+                script = generation.LessonScript.model_validate({**self.script, "beats": beats})
+                stats = generation.GenerationStats()
+                with (
+                    patch.object(generation, "generate_script", return_value=script),
+                    patch.object(generation, "generate_page", side_effect=[page.model_copy(deep=True) for page in drafts]),
+                ):
+                    lesson = generation._generate_scripted_lesson(
+                        self.settings, node, self.materials, {}, plan, [], {("course", 6): "结点按层编号。"}, {},
+                        stats=stats, separate_practice=False,
+                    )
+                self.assertEqual(lesson.status.value, "partial")
+                self.assertEqual([p.id for p in lesson.pages], [p.id for p in drafts])
+                self.assertEqual([p.id for p in lesson.pages if p.degraded], ["demo-3"])
+                self.assertFalse(any(p.placeholder for p in lesson.pages))
+                self.assertIn("fact-2", lesson.pages[2].review_flags[0])
+                self.assertEqual([p for p in lesson.pages if p.id != "demo-3"], [p for p in drafts if p.id != "demo-3"])
+
+    def test_scripted_assembly_rejects_empty_blocks_and_page_count_over_limit(self):
+        valid = self.generate(None)
+        too_many = valid.model_dump()
+        first = too_many["pages"][1]
+        second = too_many["pages"][2]
+        too_many["pages"].insert(2, {**first, "id": "formal-other"})
+        too_many["pages"].insert(4, {**second, "id": "demo-other"})
+        with self.assertRaisesRegex(ValueError, "leaf"):
+            Node.model_validate({**self.node.model_dump(), "lesson": too_many})
+        empty = valid.pages[1].model_copy(update={"blocks": []})
+        with self.assertRaisesRegex(ValueError, "至少需要一个"):
+            generation.validate_page_quality(empty, [], valid.goal, None)
+
+    def test_evidence_cache_survives_job_completion_and_hits_on_second_generation(self):
+        ready = self.generate(None)
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(Path(directory) / "cache.sqlite3")
+            store.initialize()
+            project_id = store.create_project(ProjectDefinition.model_validate_json(
+                store.get_project("tree-representation")["definition"]
+            ), [])
+            response = json.dumps({"facts": [{"id": "p", "detail": "结点按层编号。", "source": REF, "text_lines": [1]}]})
+            with (
+                patch.object(generation, "complete", return_value=response) as provider,
+                patch.object(generation, "_generate_scripted_lesson", return_value=ready),
+                self.assertLogs("backend.knowterra.lesson_generation", level="INFO") as log,
+            ):
+                generation.generate_lesson(self.settings, project_id, self.node, self.materials, {}, evidence_store=store)
+                store.complete_lesson_job(project_id, self.node.id)
+                generation.generate_lesson(self.settings, project_id, self.node, self.materials, {}, evidence_store=store)
+            provider.assert_called_once()
+            cache = [message.split("signature=")[-1] for message in log.output if "lesson_evidence" in message]
+            self.assertEqual(len(cache), 3)
+            self.assertEqual(len(set(cache)), 1)
 
     def test_score_is_strict_and_does_not_include_answer_fields(self):
         lesson = self.generate(None)
@@ -238,13 +340,14 @@ class LessonRecoveryTests(unittest.TestCase):
                 lesson = generation.generate_lesson(self.settings, "course", node, self.materials, {})
                 self.assertEqual(script_provider.call_count, 3)
                 self.assertEqual(page_provider.call_count, 1)
-                self.assertEqual([page.kind for page in lesson.pages], ["hook", "formal", "close"])
+                self.assertEqual(len(lesson.pages), 3 if level == "leaf" else 6)
+                self.assertEqual([page.kind for page in lesson.pages if not page.placeholder], ["formal"])
                 self.assertTrue(all((page.blocks or page.kind == "hook") and "由事实直接拼装" in page.review_flags for page in lesson.pages))
                 self.assertTrue(any("结点按层编号。" in block.text for block in lesson.pages[1].blocks))
                 self.assertGreaterEqual(len(lesson.pages[0].introduction), 80)
                 self.assertEqual(lesson.generation_stats.script_attempts, 3)
                 self.assertEqual(lesson.generation_stats.partial_lessons, 1)
-                self.assertEqual(lesson.generation_stats.degraded_pages, 0)
+                self.assertEqual(lesson.generation_stats.degraded_pages, 1)
                 self.assertEqual(lesson.generation_stats.blocked_reasons["微课脚本结构"], 3)
                 Node.model_validate({**node.model_dump(), "lesson": lesson})
 

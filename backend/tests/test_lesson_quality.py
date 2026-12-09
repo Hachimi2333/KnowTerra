@@ -255,7 +255,7 @@ class Step2ALegalSampleTests(unittest.TestCase):
         self.assertEqual(self.validate(page("hook", [])), [])
 
     def test_legal_hook_text_block_after_wrong_block_type(self):
-        valid = page("hook", [text("试着在格子里定位")])
+        valid = page("hook", [text("试着在格子里定位", "桌上摆着三个盒子，若标记被擦掉，则先根据盒子的位置判断哪一个曾放在第一格。")])
         invalid = page("hook", [{"type": "formula", "title": "表达式", "text": "关系", "latex": "2i"}])
         result, _, stats, prompts = self.generate("hook", valid, invalid)
         self.assertEqual(result.blocks[0].type, "text")

@@ -51,3 +51,12 @@ class ContentAuditTests(unittest.TestCase):
         self.assertTrue(any("病句" in issue[-1] for issue in findings))
         self.assertTrue(any("反馈" in issue[-1] for issue in findings))
         self.assertEqual(metrics(lesson)["最高答案频次"], 2)
+
+    def test_a_short_hook_question_must_have_a_concrete_condition(self):
+        premise = "桌上有三张卡片，若相邻两张的编号都被擦掉，则你该按什么条件找回原来位置？"
+        self.assertEqual(len(premise), 36)
+        page = {"id": "hook-1", "kind": "hook", "introduction": FORMAL_INTRO,
+                "blocks": [{"type": "text", "title": "先选一张卡", "text": premise}]}
+        self.assertEqual(list(page_issues(page)), [])
+        page["blocks"][0]["text"] = "请思考下面的问题"
+        self.assertIn("题面条件", {rule for level, rule, *_ in page_issues(page) if level == "P0"})

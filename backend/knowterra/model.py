@@ -3,6 +3,8 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from queue import Empty, Queue
+from threading import Event, Thread
 from time import monotonic
 from urllib.parse import urlsplit, urlunsplit
 
@@ -59,6 +61,13 @@ class ModelError(Exception):
         self.status = status
 
 
+class StreamDeadlineError(ModelError):
+    """The app's stream deadline expired, independently of an HTTP 504."""
+
+    def __init__(self):
+        super().__init__("模型流式读取超过本地时限。", 503)
+
+
 def completion_url(address: str) -> str:
     try:
         parsed = urlsplit(address)
@@ -92,11 +101,50 @@ def _text_content(content) -> str:
     return ""
 
 
-def _stream_content(response: httpx.Response, started: float) -> str:
+def _deadline_lines(response: httpx.Response, deadline: float):
+    # HTTPX's read timeout bounds socket inactivity, but a peer can still keep
+    # iter_lines blocked by sending partial lines. Enforce wall time separately.
+    pending = Queue()
+    stop = Event()
+    eof = object()
+
+    def read_lines():
+        try:
+            lines = iter(response.iter_lines())
+            while not stop.is_set():
+                if monotonic() >= deadline:
+                    raise StreamDeadlineError()
+                line = next(lines, eof)
+                pending.put(line)
+                if line is eof:
+                    return
+        except Exception as error:
+            pending.put(error)
+
+    Thread(target=read_lines, name="maas-stream-reader", daemon=True).start()
+    try:
+        while (remaining := deadline - monotonic()) > 0:
+            try:
+                item = pending.get(timeout=remaining)
+            except Empty as error:
+                raise StreamDeadlineError() from error
+            if monotonic() >= deadline:
+                break
+            if item is eof:
+                return
+            if isinstance(item, httpx.ReadTimeout):
+                raise StreamDeadlineError() from item
+            if isinstance(item, Exception):
+                raise item
+            yield item
+        raise StreamDeadlineError()
+    finally:
+        stop.set()
+
+
+def _stream_content(response: httpx.Response, deadline: float) -> str:
     parts = []
-    for line in response.iter_lines():
-        if monotonic() - started > 240:
-            raise ModelError("模型流式生成超时，请稍后重试。", 504)
+    for line in _deadline_lines(response, deadline):
         if not line.startswith("data:"):
             continue
         event = line[5:].strip()
@@ -136,7 +184,7 @@ def complete(settings: Settings, messages: list[dict[str, str | list[dict]]]) ->
     payload = {"model": settings.model, "messages": messages, "stream": settings.stream}
     if settings.disable_thinking and supports_maas_lesson_streaming(settings):
         payload["chat_template_kwargs"] = {"thinking": False}
-    started = monotonic()
+    deadline = monotonic() + 240
     try:
         with httpx.Client(timeout=httpx.Timeout(120, connect=12)) as client:
             with client.stream("POST", url, json=payload, headers=headers) as response:
@@ -151,7 +199,7 @@ def complete(settings: Settings, messages: list[dict[str, str | list[dict]]]) ->
                 if not response.is_success:
                     raise ModelError(f"模型服务返回 HTTP {response.status_code}，请核对地址和模型名。")
                 if response.headers.get("content-type", "").split(";", 1)[0].strip().lower() == "text/event-stream":
-                    content = _stream_content(response, started)
+                    content = _stream_content(response, deadline)
                 else:
                     response.read()
                     content = _text_content(response.json()["choices"][0]["message"]["content"])

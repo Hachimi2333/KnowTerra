@@ -125,3 +125,32 @@ class ScriptedLessonTests(unittest.TestCase):
         self.assertEqual(request.call_count, 3)
         self.assertIn("4–5 拍", request.call_args.args[1][-2]["content"])
         self.assertIn("脚本遗漏事实：code", str(error.exception.__cause__))
+
+    def test_leaf_extra_formal_beat_merges_without_losing_facts_or_origins(self):
+        refs = [self.node.source_refs[0], self.node.source_refs[1]]
+        facts = {"rule": (refs[0], "不同指针有不同含义。"), "code": (refs[1], "按引用定位。")}
+        draft = {**self.script, "beats": [
+            self.beat("hook", self.src, []),
+            self.beat("formal", self.src, ["rule"]),
+            self.beat("formal", self.code, ["code"]),
+            self.beat("demo", self.code, ["code"]),
+            self.beat("counter", self.src, ["rule"]),
+            self.beat("close", self.src, []),
+        ]}
+        with patch("backend.knowterra.lesson_script.complete", return_value=json.dumps(draft)) as provider:
+            script = generate_script(self.settings, self.node, self.materials, {}, facts=facts, require_counter=True)
+        provider.assert_called_once()
+        self.assertEqual([beat.action for beat in script.beats], ["hook", "formal", "demo", "counter", "close"])
+        self.assertEqual(set(script.beats[1].fact_ids), set(facts))
+        self.assertEqual(script.beats[1].source_refs, refs)
+
+    def test_sibling_diagram_rejects_leaf_group_that_contains_drawn_sibling_arrows(self):
+        source = "FirstChild 指第一个孩子。D 的孩子沿 H→I→J 枚举。"
+        fields = {"id": "fact-6", "kind": "boundary", "source": self.src}
+        false = generation.EvidenceFact.model_validate({
+            **fields, "detail": "D 的 NextSibling 为 N；叶子结点 F、G、I、J、K、L、M 的 FirstChild 和 NextSibling 均为 N。",
+        })
+        with self.assertRaisesRegex(ValueError, "I.NextSibling=J，K.NextSibling=L"):
+            generation._validate_sibling_diagram_fact(false, source)
+        true = false.model_copy(update={"detail": "叶子结点 L 的 FirstChild 和 NextSibling 均为 N。"})
+        generation._validate_sibling_diagram_fact(true, source)

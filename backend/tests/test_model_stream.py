@@ -1,10 +1,12 @@
 import json
 import unittest
 from unittest.mock import patch
+from threading import Event
+from time import monotonic
 
 import httpx
 
-from backend.knowterra.model import ModelError, Settings, complete
+from backend.knowterra.model import ModelError, Settings, StreamDeadlineError, _stream_content, complete
 
 
 class ModelStreamTests(unittest.TestCase):
@@ -56,3 +58,24 @@ class ModelStreamTests(unittest.TestCase):
             self.request(lambda request: httpx.Response(403, json={"error": {"code": "ModelArts.81006"}}))
         with self.assertRaisesRegex(ModelError, "鉴权失败"):
             self.request(lambda request: httpx.Response(403, text="unstructured response"))
+
+    def test_stream_deadline_fires_during_a_blocked_next_read(self):
+        stalled = Event()
+        release = Event()
+
+        class FakeStream:
+            def iter_lines(self):
+                for _ in range(3):
+                    yield 'data: {"choices":[{"delta":{"content":"x"}}]}'
+                stalled.set()
+                release.wait(40)
+
+        start = monotonic()
+        try:
+            with self.assertRaises(StreamDeadlineError) as error:
+                _stream_content(FakeStream(), start + 0.15)
+            self.assertTrue(stalled.is_set())
+            self.assertLess(monotonic() - start, 1)
+            self.assertNotEqual(error.exception.status, 504)
+        finally:
+            release.set()

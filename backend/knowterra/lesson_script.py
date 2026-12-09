@@ -67,6 +67,28 @@ class LessonScript(BaseModel):
         return self
 
 
+def _merge_adjacent_beat(script: LessonScript, maximum: int) -> LessonScript:
+    """Fit one extra beat without dropping any fact ID or changing its source."""
+    if len(script.beats) != maximum + 1:
+        return script
+    for index, (current, following) in enumerate(zip(script.beats, script.beats[1:])):
+        if current.action != following.action or current.action not in {"formal", "demo"}:
+            continue
+        refs = {(ref.material_id, ref.page): ref for ref in current.source_refs + following.source_refs}
+        purpose = "，".join(dict.fromkeys((current.purpose, following.purpose)))
+        misconception = "，".join(dict.fromkeys(filter(None, (current.misconception, following.misconception))))
+        if len(purpose) > 200 or len(misconception) > 200 or len(refs) > 12:
+            continue
+        # Do not hide an invalid source pairing, unsupported repeated IDs or malformed input.
+        if any(len(beat.fact_ids) != len(set(beat.fact_ids)) for beat in (current, following)):
+            continue
+        facts = list(dict.fromkeys(current.fact_ids + following.fact_ids))
+        merged = Beat(action=current.action, purpose=purpose, misconception=misconception or None,
+                      source_refs=list(refs.values()), fact_ids=facts)
+        return script.model_copy(update={"beats": script.beats[:index] + [merged] + script.beats[index + 2:]})
+    return script
+
+
 def generate_script(
     settings: Settings, node: Node, materials: list[MaterialRecord], neighbors: dict[str, str],
     *,
@@ -90,6 +112,11 @@ def generate_script(
     prompt = SCRIPT_PROMPT
     if facts is not None:
         minimum = max(minimum, 5 if require_counter else 4)
+        prompt = prompt.replace("beats 有 3 至 7 拍", f"beats 必须有 {minimum} 至 {maximum} 拍").replace(
+            "示例只展示字段，实际输出 3 至 7 拍", "示例只展示字段，拍数按本节要求"
+        )
+        if minimum == maximum == 5 and require_counter:
+            prompt = prompt.replace("formal、demo 各最多 2 次", "formal、demo 各恰好 1 次")
         prompt += (
             f"\n成稿必须有 {minimum} 至 {maximum} 拍，此范围取代前面的通用范围，必须包含 hook、formal、demo、close。"
             "每拍增加 fact_ids。hook、close 填空数组；其余每拍至少认领一条已核对的事实，且该事实的出处必须列入本拍 source_refs。"
@@ -97,11 +124,14 @@ def generate_script(
             "只要要承接相邻节点，就填写根字段 next_node_id，并在 exit_hook 逐字写出对应标题。"
             "没有合适的下一节点时 next_node_id 填 null，用一句话说明学完能独立做什么。"
             "有相邻节点也可自然结束。悬念的题面先放到具体情境里，别提前说本节点术语。"
+            "每次认领事实时，直接复制该事实的 source 对象到同一拍的 source_refs；同拍的重复出处只留一个。"
+            "先把全部事实逐项分给形式、演示、反例等中间拍，再核对每个 ID 都已覆盖。"
+            "第一页、末页只放引入和收束，不能用来补遗漏的事实。"
             "只输出单个 JSON 对象。禁止添加说明、围栏或 XML 标签。"
         )
         if require_counter:
             prompt += ("\n已有明确边界事实，必须安排 counter，用一个具体反例让学生看到错法。"
-                       "叶子节点使用恰好五拍 hook、formal、demo、counter、close，优先把公式系统性安排到一个形式页。")
+                       "页数上限为五时，严格使用 hook、formal、demo、counter、close，优先把公式安排到一个形式页。")
         if counter_focus:
             prompt += f"\n反例拍的教学目标：{counter_focus}"
     payload: dict = {"节点标题": node.title, "节点摘要": node.summary, "课件出处": sources, "相邻节点": neighbors}
@@ -119,8 +149,6 @@ def generate_script(
             on_attempt()
         try:
             script = LessonScript.model_validate(decode_object(complete(config, messages)), strict=True)
-            if not minimum <= len(script.beats) <= maximum:
-                raise ValueError(f"脚本须有 {minimum}–{maximum} 拍，实际为 {len(script.beats)}。")
             assigned = set()
             for number, beat in enumerate(script.beats, 1):
                 for ref in beat.source_refs:
@@ -146,6 +174,10 @@ def generate_script(
                     title = neighbors.get(script.next_node_id)
                     if title is None or title not in script.exit_hook:
                         raise ValueError("收束必须使用相邻节点的有效 ID 和完整标题。")
+            if facts is not None:
+                script = _merge_adjacent_beat(script, maximum)
+            if not minimum <= len(script.beats) <= maximum:
+                raise ValueError(f"脚本须有 {minimum}–{maximum} 拍，实际为 {len(script.beats)}。")
             return script
         except ValueError as error:
             if on_block:

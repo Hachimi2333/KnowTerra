@@ -20,10 +20,10 @@ from .lesson_quality import (
 )
 from .lesson_recovery import PAGE_STAGES, page_block_reason, placeholder_page, record_assembly_retry, record_block, recover_page, unavailable_lesson
 from .lesson_script import Beat, LessonScript, generate_script
-from .model import ModelError, Settings, complete, decode_object, supports_maas_lesson_streaming
+from .model import ModelError, Settings, StreamDeadlineError, complete, decode_object, supports_maas_lesson_streaming
 from .schema import (
     BinaryTraversalBlock, BodyText, CodeNote, GenerationStats, Identifier, Lesson, LessonCode, LessonImage, LessonPage, LessonStatus,
-    LessonPageKind, LessonQuestion, Node, PredictionBlock, ShortText, SourceRef, StepsBlock, TextBlock,
+    LessonPageKind, LessonQuestion, Node, PredictionBlock, ShortText, SourceRef, StepsBlock, TextBlock, _LESSON_PAGE_LIMITS,
 )
 from .store import MaterialRecord, Store
 
@@ -40,6 +40,24 @@ text_lines 和 excerpt 与 source 同级。source 只写 material_id 和 page。
 如果事实出自直接给出的定义、理由或边界，才可加可选 formal_quotes:{definition,reason,boundary}，
 只填这条事实原文中有对应片段的字段，值必须逐字来自同一课件页。定义不超过 40 字。
 先修知识和可能的误区可以为空，并且不要冒充课件原文。"""
+
+
+# The supplied course diagram explicitly draws I→J and K→L along NextSibling.
+_SIBLING_DIAGRAM = "D 的孩子沿 H→I→J 枚举"
+_LEAF_BOTH_NULL = re.compile(
+    r"叶(?:子)?[结节]点(?P<nodes>[^。；;]{0,100}?)(?:FirstChild[^。；;]{0,24}NextSibling|两个(?:指针|域))"
+    r"[^。；;]{0,12}(?:均|都|皆|同时)[^。；;]{0,5}(?:N\b|空)",
+    re.IGNORECASE,
+)
+
+
+def _validate_sibling_diagram_fact(fact: "EvidenceFact", source_text: str) -> None:
+    if _SIBLING_DIAGRAM not in source_text:
+        return
+    for match in _LEAF_BOTH_NULL.finditer(fact.detail):
+        nodes = set(re.findall(r"(?<![A-Za-z])[A-Z](?![A-Za-z])", match["nodes"]))
+        if not nodes or nodes & {"I", "K"}:
+            raise ValueError(f"事实 {fact.id} 与儿子–兄弟原图冲突：I.NextSibling=J，K.NextSibling=L。")
 
 
 class EvidenceFact(BaseModel):
@@ -263,6 +281,7 @@ def _validate_page_media(
 def _validate_fact_coverage(
     lesson: Lesson, coverage: dict, plan: EvidencePlan,
     snippets: dict[tuple[str, int], str], images: dict[tuple[str, int], str],
+    *, on_missing_media: Callable[[LessonPage, str], None] | None = None,
 ) -> None:
     if not isinstance(coverage, dict) or set(coverage) != {fact.id for fact in plan.facts}:
         raise ValueError("Every extracted fact needs a coverage entry")
@@ -282,7 +301,13 @@ def _validate_fact_coverage(
             caption = fact.detail if page.kind is None else PAGE_REFERENCE.sub("原图", fact.detail)
             page.images.append(LessonImage(source=fact.source, caption=caption))
         if fact.kind == "code" and not any(page.code and page.code.source == fact.source for page in lesson.pages):
-            raise ValueError(f"Retain the source code for {fact.id}")
+            reason = f"缺少事实 {fact.id} 的课件原代码，待核对出处。"
+            if on_missing_media is None:
+                raise ValueError(f"Retain the source code for {fact.id}")
+            on_missing_media(pages[coverage[fact.id]], reason)
+        if (fact.kind == "figure" and on_missing_media is not None
+                and (fact.source.material_id, fact.source.page) not in images):
+            on_missing_media(pages[coverage[fact.id]], f"缺少事实 {fact.id} 的课件原图，待核对出处。")
 
 
 def _validate_practice(lesson: Lesson) -> None:
@@ -337,6 +362,32 @@ def _prepare_counter(draft: dict, snippets: dict[tuple[str, int], str]) -> list[
     return list(dict.fromkeys(warnings))
 
 
+def prepare_page_draft(
+    draft: dict, beat: Beat, number: int, next_node_id: str | None, snippets: dict[tuple[str, int], str],
+) -> tuple[LessonPage, list[str]]:
+    pid = f"{beat.action}-{number}"
+    if not isinstance(draft.get("blocks", []), list) or draft.get("fact_ids") is None:
+        raise ValueError("必须返回 blocks 和 fact_ids 数组。")
+    if not isinstance(draft["fact_ids"], list) or sorted(draft["fact_ids"]) != sorted(beat.fact_ids):
+        raise ValueError("本页的事实 ID 与脚本的分配不一致。")
+    draft.update(id=pid, stage=PAGE_STAGES[beat.action], kind=beat.action,
+                 sources=[ref.model_dump() for ref in beat.source_refs], next_node_id=None,
+                 degraded=False, placeholder=False, review_flags=[])
+    if beat.action in {"hook", "close"}:
+        draft.update(images=[], code=None, trace=None)
+    if beat.action == "close":
+        draft["next_node_id"] = next_node_id
+    wrapper = {"pages": [draft]}
+    _normalize_page_blocks(wrapper)
+    _resolve_code_lines(wrapper, snippets)
+    # Keep formatting findings from the raw draft before normalizing operators.
+    raw = LessonPage.model_validate(draft)
+    advisories = [f"{rule} {reason}" for rule, reason in prose_advisories(raw.model_dump())]
+    normalize_page_math(draft)
+    page = LessonPage.model_validate(draft)
+    return page, advisories
+
+
 def generate_page(
     settings: Settings, node: Node, script: LessonScript, beat: Beat, previous_summary: str | None,
     *,
@@ -356,12 +407,12 @@ def generate_page(
     if minimum := MINIMUMS.get(beat.action):
         prompt += f"\n正文（去空白，不含标题与 claim）至少 {minimum} 字，建议超出下限约五分之一。"
     prompt += (
-        "\n每个 text 块正文至少 40 字。只写自包含的场景和内容，不使用页码、OCR 章节抬头、"
+        "\n除悬念页外，每个 text 块正文至少 40 字。只写自包含的场景和内容，不使用页码、OCR 章节抬头、"
         "孤立的括号条件或「补充：」等模板词。公式用 formula 块，步骤和 claim 用词语表达数学含义。"
         "原文作为依据保留出处，写讲解时把残句变为语义完整的句子。"
     )
     if beat.action == "hook":
-        prompt += "\n引言用 100–135 字写谁、在哪、遇到什么卡点；写判断型 claim，不透露答案。可以不加块。"
+        prompt += "\n引言用 100–135 字写谁、在哪、遇到什么卡点；写判断型 claim，不透露答案。可以不加块；如加题面 text 块，每块须有具体数值、比较符或可判定的若…则条件。"
     if beat.action == "formal":
         prompt += (
             "\n直接通过 introduction 与 blocks 写连续讲解。2–4 块即可，每块用具体内容作标题。"
@@ -406,7 +457,6 @@ def generate_page(
         {"role": "system", "content": prompt},
         {"role": "user", "content": content if images else text},
     ]
-    pid = f"{beat.action}-{number}"
     candidates: list[LessonPage] = []
     reason = "讲解页结构"
 
@@ -421,26 +471,8 @@ def generate_page(
         stats.page_retries += int(attempt > 0)
         try:
             draft = decode_object(complete(settings, messages))
-            if not isinstance(draft.get("blocks", []), list) or draft.get("fact_ids") is None:
-                raise ValueError("必须返回 blocks 和 fact_ids 数组。")
-            if not isinstance(draft["fact_ids"], list) or sorted(draft["fact_ids"]) != sorted(beat.fact_ids):
-                raise ValueError("本页的事实 ID 与脚本的分配不一致。")
-            draft.update(id=pid, stage=PAGE_STAGES[beat.action], kind=beat.action,
-                         sources=[ref.model_dump() for ref in beat.source_refs], next_node_id=None,
-                         degraded=False, placeholder=False, review_flags=[])
-            if beat.action in {"hook", "close"}:
-                draft.update(images=[], code=None, trace=None)
-            if beat.action == "close":
-                draft["next_node_id"] = script.next_node_id
             warnings = _prepare_counter(draft, snippets) if beat.action == "counter" else []
-            wrapper = {"pages": [draft]}
-            _normalize_page_blocks(wrapper)
-            _resolve_code_lines(wrapper, snippets)
-            # Keep formatting findings from the raw draft before normalizing operators.
-            raw = LessonPage.model_validate(draft)
-            advisories = [f"{rule} {reason}" for rule, reason in prose_advisories(raw.model_dump())]
-            normalize_page_math(draft)
-            page = LessonPage.model_validate(draft)
+            page, advisories = prepare_page_draft(draft, beat, number, script.next_node_id, snippets)
             candidates.append(page)
             warnings.extend(check(page))
             page.review_flags.extend(dict.fromkeys(advisories))
@@ -449,6 +481,10 @@ def generate_page(
                 review_flags.append(flag)
                 logger.warning("微课待复核 %s", flag)
             return page
+        except StreamDeadlineError:
+            reason = "本页流式读取超时"
+            record_block(stats, reason)
+            break
         except ModelError as error:
             reason = "模型服务暂不可用"
             record_block(stats, reason)
@@ -615,6 +651,23 @@ def _generate_scripted_practice(
     raise AssertionError("迁移测验没有完成组装。")
 
 
+def _source_review_lesson(node: Node, refs: list[SourceRef], excerpts: list[str], reason: str) -> Lesson:
+    """Publish a source-backed partial without claiming a generated explanation."""
+    minimum, _ = _LESSON_PAGE_LIMITS[node.level]
+    middle = ("formal", "demo", "counter", "transfer", "intuition")
+    order = tuple(PAGE_STAGES)
+    kinds = sorted(("hook", "close", *middle[:minimum - 2]), key=order.index)
+    pages = [
+        placeholder_page(kind, index, refs, reason, node, excerpts if kind in {"formal", "close"} else (), from_facts=True)
+        for index, kind in enumerate(kinds, 1)
+    ]
+    formal = next(page for page in pages if page.kind == "formal")
+    formal.placeholder = False
+    formal.title = "核对课件原文"
+    formal.introduction = "生成未完成。以下是供核对的课件摘录与节点摘要。"
+    return Lesson(pages=pages, goal=node.summary[:160], status=LessonStatus.partial, review_flags=[reason])
+
+
 def _generate_scripted_lesson(
     settings: Settings, node: Node, materials: list[MaterialRecord], neighbors: dict[str, str],
     plan: EvidencePlan, evidence: list[dict], snippets: dict[tuple[str, int], str], images: dict[tuple[str, int], str],
@@ -636,12 +689,13 @@ def _generate_scripted_lesson(
     except ModelError as error:
         if error.status != 502:
             record_block(stats, "微课脚本服务")
-        lesson = unavailable_lesson(node, "微课脚本未通过，保留经核对的课件事实。",
-                                    excerpts=[fact.excerpt or fact.detail for fact in plan.facts], from_facts=True)
+        lesson = _source_review_lesson(node, node.source_refs, [fact.excerpt or fact.detail for fact in plan.facts],
+                                       "微课脚本未完成，保留经核对的课件事实。")
+        formal = next(page for page in lesson.pages if page.kind == "formal")
         for fact in plan.facts:
             key = fact.source.material_id, fact.source.page
-            if fact.kind == "figure" and key in images and not any(image.source == fact.source for image in lesson.pages[1].images):
-                lesson.pages[1].images.append(LessonImage(source=fact.source, caption=fact.detail))
+            if fact.kind == "figure" and key in images and not any(image.source == fact.source for image in formal.images):
+                formal.images.append(LessonImage(source=fact.source, caption=fact.detail))
         return lesson
     pages = []
     coverage = {}
@@ -669,7 +723,15 @@ def _generate_scripted_lesson(
         if missing := [fact.id for fact in plan.facts if fact.id not in coverage]:
             draft.review_flags.append(f"仍待讲解的课件事实：{'、'.join(missing)}。")
         covered_plan = plan.model_copy(update={"facts": [fact for fact in plan.facts if fact.id in coverage]})
-        _validate_fact_coverage(draft, coverage, covered_plan, snippets, images)
+        def mark_missing_media(page: LessonPage, reason: str) -> None:
+            page.degraded = True
+            page.review_flags.append(reason)
+            draft.review_flags.append(f"{page.id}：{reason}")
+            draft.status = LessonStatus.partial
+            draft.practice_pending = False
+            record_block(stats, "缺失课件媒体")
+
+        _validate_fact_coverage(draft, coverage, covered_plan, snippets, images, on_missing_media=mark_missing_media)
         for index, page in enumerate(draft.pages):
             try:
                 validate_page_quality(page, draft.pages[:index], script.claim, neighbors.get(page.next_node_id), node_title=node.title,
@@ -725,7 +787,17 @@ def generate_lesson(
         excerpts = [part for material in materials for page in material.pages if (material.id, page.number) in allowed
                     for start in range(0, len(page.text), 1800)
                     if (part := page.text[start:start + 1800]).strip()]
-        lesson = unavailable_lesson(node, reason, excerpts=excerpts)
+        refs = [ref for ref in node.source_refs if any(
+            material.id == ref.material_id and any(
+                page.number == ref.page and (page.text.strip() or (
+                    settings.vision and (settings.database.parent / "course-assets" / project_id / material.id
+                                         / f"{page.number}.png").is_file()
+                ))
+                for page in material.pages
+            ) for material in materials
+        )]
+        lesson = (_source_review_lesson(node, refs, excerpts, reason) if refs
+                  else unavailable_lesson(node, reason, excerpts=excerpts))
     stats.degraded_pages = sum(page.degraded and not page.placeholder for page in lesson.pages)
     stats.partial_lessons = int(lesson.status == LessonStatus.partial)
     stats.status = lesson.status
@@ -797,6 +869,13 @@ def _generate_lesson(
         text = json.dumps(payload, ensure_ascii=False)
         return [{"type": "text", "text": text}, *image_content] if image_content else text
 
+    extraction_prompt = EXTRACTION
+    if any(_SIBLING_DIAGRAM in source["text"] for source in evidence):
+        extraction_prompt += (
+            "\n读儿子–兄弟原图时逐个核对 FirstChild 与 NextSibling。叶子没有孩子，仍可能有下一个兄弟。"
+            "本图中 I 的右域指向 J，K 的右域指向 L。空域须分别依据原图，不能概括为所有叶子的两个域都空。"
+        )
+
     def extract_plan():
         lines_by_source = {
             (source["material_id"], source["page"]): [] if source["visual_only"] else source["text"].splitlines()
@@ -811,7 +890,7 @@ def _generate_lesson(
             for source in evidence
         ]
         messages = [
-            {"role": "system", "content": EXTRACTION},
+            {"role": "system", "content": extraction_prompt},
             {"role": "user", "content": input_content({**task, "课件依据": numbered_sources})},
         ]
         for attempt in range(2):
@@ -823,6 +902,7 @@ def _generate_lesson(
                     key = (fact.source.material_id, fact.source.page)
                     if key not in snippets:
                         raise ValueError("Unknown fact source")
+                    _validate_sibling_diagram_fact(fact, snippets[key])
                     if fact.text_lines:
                         lines = lines_by_source[key]
                         if any(number < 1 or number > len(lines) for number in fact.text_lines):
@@ -848,7 +928,7 @@ def _generate_lesson(
     if evidence_store is not None:
         image_digests = [(key, sha256(data.encode("ascii")).hexdigest()) for key, data in sorted(images.items())]
         input_signature = sha256(json.dumps(
-            [settings.url, settings.model, EXTRACTION, task, image_digests],
+            [settings.url, settings.model, extraction_prompt, task, image_digests],
             ensure_ascii=False, sort_keys=True,
         ).encode("utf-8")).hexdigest()
         cached = evidence_store.lesson_evidence(project_id, node.id, input_signature)
@@ -857,12 +937,28 @@ def _generate_lesson(
                 plan = EvidencePlan.model_validate_json(cached)
             except ValidationError:
                 logger.warning("Ignoring invalid stored evidence for lesson %s/%s", project_id, node.id)
+        logger.info("lesson_evidence %s project=%s node=%s signature=%s",
+                    "hit" if plan is not None else "miss", project_id, node.id, input_signature)
     if plan is None:
         if report_phase:
             report_phase("evidence")
-        plan = extract_plan()
+        try:
+            plan = extract_plan()
+        except StreamDeadlineError:
+            if stats is None:
+                raise
+            record_block(stats, "证据流式读取超时")
+            refs = [SourceRef(material_id=key[0], page=key[1]) for key in snippets]
+            excerpts = [text[start:start + 1800] for text in snippets.values() for start in range(0, len(text), 1800)
+                        if text[start:start + 1800].strip()]
+            fallback = _source_review_lesson(node, refs, excerpts, "证据提取超过本地时限，已保留可核对的课件。")
+            formal = next(page for page in fallback.pages if page.kind == "formal")
+            formal.images = [LessonImage(source=ref, caption="课件原图") for ref in refs
+                             if (ref.material_id, ref.page) in images]
+            return fallback
         if evidence_store is not None:
             evidence_store.save_lesson_evidence(project_id, node.id, input_signature, plan.model_dump_json())
+            logger.info("lesson_evidence write project=%s node=%s signature=%s", project_id, node.id, input_signature)
     if report_phase:
         report_phase("composition")
     if stats is not None:
