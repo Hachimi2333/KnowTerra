@@ -71,6 +71,8 @@ Optional environment variables (configured via root `.env`, copied from `.env.ex
 
 Task-book hard constraint 8 applies to every lesson-generation BLOCK rule. When adding or tightening a rule, add a paired positive regression test that executes the rule on a known-valid sample and asserts it passes. Keep the invalid-sample test to verify that the rule still blocks the intended case.
 
+Freeze a clean Git commit before online lesson acceptance. Record the commit in every draft and report, and leave tracked code unchanged until the batch ends. Any subsequent code change requires a new acceptance round. Report how many nodes entered writing, terminal failures by stage, and the rejected-draft numerator and readable-response denominator.
+
 ## Git Workflow
 
 - Active initial v1 development is currently consolidated on `main`.

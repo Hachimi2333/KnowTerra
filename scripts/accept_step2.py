@@ -31,7 +31,14 @@ def save(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def capture(name, output):
+def assert_frozen(commit):
+    actual = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    clean = subprocess.run(["git", "diff", "--quiet", "HEAD", "--"], check=False).returncode == 0
+    if actual != commit or not clean:
+        raise SystemExit(f"Online acceptance requires a clean frozen commit {commit}, found {actual}.")
+
+
+def capture(name, output, commit):
     settings = replace(model.Settings.from_environment(), scripted_lessons=True)
     project_id, node_id = CASES[name]
     store = Store(settings.database)
@@ -43,7 +50,7 @@ def capture(name, output):
     neighbors = {item: nodes[item].title for item in related}
     claims = {item: nodes[item].lesson.goal for item in related if nodes[item].lesson and nodes[item].lesson.goal}
     materials = store.list_material_records(project_id)
-    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    assert_frozen(commit)
     directory = output / "drafts" / node_id
     directory.mkdir(parents=True)
     cache = []
@@ -59,6 +66,7 @@ def capture(name, output):
     generation.logger.setLevel(logging.INFO)
     attempt_counts = Counter()
     records = []
+    entered_writing = False
     context = {}
     active = local()
     lock = Lock()
@@ -83,6 +91,7 @@ def capture(name, output):
                 save(path, {"response": content})
                 return content
             except Exception as error:
+                metadata["transport_error"] = str(error)
                 save(path, {"response": None, "transport_error": str(error)})
                 raise
             finally:
@@ -94,6 +103,8 @@ def capture(name, output):
     def capture_page(original):
         @wraps(original)
         def page(settings, node, script, beat, previous, **kwargs):
+            nonlocal entered_writing
+            entered_writing = True
             context.update(
                 page=f"{beat.action}-{kwargs['number']}", beat=beat.model_dump(mode="json"), number=kwargs["number"],
                 node=node.model_dump(mode="json", exclude={"lesson"}), goal=script.claim, next_node_id=script.next_node_id,
@@ -151,9 +162,13 @@ def capture(name, output):
                 generation.generate_lesson(settings, project_id, node, materials, neighbors, evidence_store=store)
             except AssertionError:
                 cache.append("offline probe missed; no model request sent")
-        pages = [record for record in records if "page" in record]
+        pages = [record for record in records if "page" in record and "transport_error" not in record]
+        terminal_stage = (None if entered_writing else
+                          ("script" if lesson.generation_stats.script_attempts else "evidence"))
+        assert_frozen(commit)
         result = {"node": node_id, "title": node.title, "seconds": round(monotonic() - start, 3),
-                  "status": lesson.status.value, "page_requests": len(pages),
+                  "status": lesson.status.value, "entered_writing": entered_writing, "terminal_stage": terminal_stage,
+                  "page_requests": len(pages),
                   "page_rejections": sum(bool(record["rules"]) for record in pages),
                   "cache": initial_cache, "offline_probe": cache, "cache_writes": writes,
                   "stats": lesson.generation_stats.model_dump(mode="json"),
@@ -167,12 +182,15 @@ def capture(name, output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--commit", required=True, help="Full SHA of the frozen acceptance commit")
     args = parser.parse_args()
+    assert_frozen(args.commit)
     args.output.mkdir(parents=True, exist_ok=False)
     with ProcessPoolExecutor(max_workers=2) as pool:
-        jobs = [pool.submit(capture, node, args.output) for node in CASES]
+        jobs = [pool.submit(capture, node, args.output, args.commit) for node in CASES]
         for job in jobs:
             job.result()
+    assert_frozen(args.commit)
 
 
 if __name__ == "__main__":

@@ -144,13 +144,45 @@ class ScriptedLessonTests(unittest.TestCase):
         self.assertEqual(set(script.beats[1].fact_ids), set(facts))
         self.assertEqual(script.beats[1].source_refs, refs)
 
-    def test_sibling_diagram_rejects_leaf_group_that_contains_drawn_sibling_arrows(self):
-        source = "FirstChild 指第一个孩子。D 的孩子沿 H→I→J 枚举。"
-        fields = {"id": "fact-6", "kind": "boundary", "source": self.src}
-        false = generation.EvidenceFact.model_validate({
-            **fields, "detail": "D 的 NextSibling 为 N；叶子结点 F、G、I、J、K、L、M 的 FirstChild 和 NextSibling 均为 N。",
-        })
-        with self.assertRaisesRegex(ValueError, "I.NextSibling=J，K.NextSibling=L"):
-            generation._validate_sibling_diagram_fact(false, source)
-        true = false.model_copy(update={"detail": "叶子结点 L 的 FirstChild 和 NextSibling 均为 N。"})
-        generation._validate_sibling_diagram_fact(true, source)
+    def test_sibling_diagram_repairs_false_fact_without_dropping_id(self):
+        false = {"id": "fact-6", "kind": "boundary", "source": {"material_id": "tree-representation-slides", "page": 16},
+                 "detail": "D 的 NextSibling 为 N；叶子结点 F、G、I、J、K、L、M 的 FirstChild 和 NextSibling 均为 N。"}
+        plan = generation.EvidencePlan.model_validate({"facts": [false]})
+        generation._retain_sibling_diagram_fact(plan)
+        self.assertEqual([fact.id for fact in plan.facts], ["fact-6"])
+        self.assertIn("I.NextSibling=J", plan.facts[0].detail)
+        self.assertIn("K.NextSibling=L", plan.facts[0].detail)
+
+    def test_explicit_redundant_fact_keeps_reason_without_masking_a_missing_fact(self):
+        ref = self.node.source_refs[0]
+        facts = {"rule": (ref, "左引用找到左孩子。"), "duplicate": (ref, "沿左引用抵达左孩子。")}
+        draft = {**self.script, "beats": [
+            self.beat("hook", self.src, []),
+            self.beat("formal", self.src, ["rule"]),
+            self.beat("demo", self.src, ["rule"]),
+            self.beat("close", self.src, []),
+        ], "redundant_facts": [{"fact_id": "duplicate", "covered_by": "rule", "reason": "两条都说明左引用的位置。"}]}
+        with patch("backend.knowterra.lesson_script.complete", return_value=json.dumps(draft)) as provider:
+            script = generate_script(self.settings, self.node, self.materials, {}, facts=facts)
+        provider.assert_called_once()
+        self.assertEqual(script.redundant_facts[0].covered_by, "rule")
+        with patch("backend.knowterra.lesson_script.complete", return_value=json.dumps(draft)), self.assertRaises(ModelError) as err:
+            generate_script(self.settings, self.node, self.materials, {}, facts=facts,
+                            protected_fact_ids=frozenset({"duplicate"}))
+        self.assertIn("冗余声明无效", str(err.exception.__cause__))
+
+    def test_three_adjacent_formal_beats_are_normalized_before_schema_limits(self):
+        ref = self.node.source_refs[0]
+        facts = {f"rule-{i}": (ref, "位置关系。") for i in range(3)}
+        draft = {**self.script, "beats": [
+            self.beat("hook", self.src, []),
+            *(self.beat("formal", self.src, [key]) for key in facts),
+            self.beat("demo", self.src, ["rule-0"]),
+            self.beat("counter", self.src, ["rule-1"]),
+            self.beat("close", self.src, []),
+        ]}
+        with patch("backend.knowterra.lesson_script.complete", return_value=json.dumps(draft)) as provider:
+            script = generate_script(self.settings, self.node, self.materials, {}, facts=facts, require_counter=True)
+        provider.assert_called_once()
+        self.assertEqual(len(script.beats), 5)
+        self.assertEqual(set(script.beats[1].fact_ids), set(facts))

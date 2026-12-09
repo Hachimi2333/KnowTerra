@@ -46,6 +46,14 @@ class Beat(BaseModel):
         return self
 
 
+class RedundantFact(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    fact_id: Identifier
+    covered_by: Identifier
+    reason: BeatText
+
+
 class LessonScript(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -54,6 +62,7 @@ class LessonScript(BaseModel):
     beats: Annotated[list[Beat], Field(min_length=3, max_length=8)]
     exit_hook: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
     next_node_id: Identifier | None = None
+    redundant_facts: Annotated[list[RedundantFact], Field(max_length=60)] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def valid_beat_sequence(self):
@@ -67,26 +76,29 @@ class LessonScript(BaseModel):
         return self
 
 
-def _merge_adjacent_beat(script: LessonScript, maximum: int) -> LessonScript:
-    """Fit one extra beat without dropping any fact ID or changing its source."""
-    if len(script.beats) != maximum + 1:
-        return script
-    for index, (current, following) in enumerate(zip(script.beats, script.beats[1:])):
-        if current.action != following.action or current.action not in {"formal", "demo"}:
+def _normalize_beats(beats: list[Beat], maximum: int) -> list[Beat]:
+    """Combine adjacent same-action beats before validating count and sequence."""
+    counts = Counter(beat.action for beat in beats)
+    index = 0
+    while index + 1 < len(beats):
+        current, following = beats[index:index + 2]
+        limit = 2 if current.action in {"formal", "demo"} else 1
+        if current.action != following.action or (len(beats) <= maximum and counts[current.action] <= limit):
+            index += 1
             continue
         refs = {(ref.material_id, ref.page): ref for ref in current.source_refs + following.source_refs}
+        facts = list(dict.fromkeys(current.fact_ids + following.fact_ids))
+        if len(refs) > 12 or len(facts) > 60:
+            index += 1
+            continue
         purpose = "，".join(dict.fromkeys((current.purpose, following.purpose)))
         misconception = "，".join(dict.fromkeys(filter(None, (current.misconception, following.misconception))))
-        if len(purpose) > 200 or len(misconception) > 200 or len(refs) > 12:
-            continue
-        # Do not hide an invalid source pairing, unsupported repeated IDs or malformed input.
-        if any(len(beat.fact_ids) != len(set(beat.fact_ids)) for beat in (current, following)):
-            continue
-        facts = list(dict.fromkeys(current.fact_ids + following.fact_ids))
-        merged = Beat(action=current.action, purpose=purpose, misconception=misconception or None,
+        merged = Beat(action=current.action, purpose=purpose[:200], misconception=misconception[:200] or None,
                       source_refs=list(refs.values()), fact_ids=facts)
-        return script.model_copy(update={"beats": script.beats[:index] + [merged] + script.beats[index + 2:]})
-    return script
+        beats[index:index + 2] = [merged]
+        counts[current.action] -= 1
+        index = max(0, index - 1)
+    return beats
 
 
 def generate_script(
@@ -95,6 +107,7 @@ def generate_script(
     facts: dict[str, tuple[SourceRef, str]] | None = None,
     require_counter: bool = False,
     counter_focus: str | None = None,
+    protected_fact_ids: frozenset[str] = frozenset(),
     on_block: Callable[[], None] | None = None,
     on_attempt: Callable[[], None] | None = None,
 ) -> LessonScript:
@@ -120,12 +133,14 @@ def generate_script(
         prompt += (
             f"\n成稿必须有 {minimum} 至 {maximum} 拍，此范围取代前面的通用范围，必须包含 hook、formal、demo、close。"
             "每拍增加 fact_ids。hook、close 填空数组；其余每拍至少认领一条已核对的事实，且该事实的出处必须列入本拍 source_refs。"
-            "全部事实 ID 至少认领一次；需要承接定义与例题时可在不同拍复用同一事实。"
+            "每条事实都要认领；同一出处的事实若语义完全重复，可在顶层声明 redundant_facts，格式"
+            '为 [{"fact_id":"冗余ID","covered_by":"已认领ID","reason":"为何两者共用一次讲解"}]。'
+            "代码、图、边界与指定必讲事实不可豁免。允许在多拍复用同一事实。"
             "只要要承接相邻节点，就填写根字段 next_node_id，并在 exit_hook 逐字写出对应标题。"
             "没有合适的下一节点时 next_node_id 填 null，用一句话说明学完能独立做什么。"
             "有相邻节点也可自然结束。悬念的题面先放到具体情境里，别提前说本节点术语。"
             "每次认领事实时，直接复制该事实的 source 对象到同一拍的 source_refs；同拍的重复出处只留一个。"
-            "先把全部事实逐项分给形式、演示、反例等中间拍，再核对每个 ID 都已覆盖。"
+            "先把事实分给形式、演示、反例等中间拍，再核对每个 ID 都已认领或声明冗余。"
             "第一页、末页只放引入和收束，不能用来补遗漏的事实。"
             "只输出单个 JSON 对象。禁止添加说明、围栏或 XML 标签。"
         )
@@ -137,7 +152,7 @@ def generate_script(
     payload: dict = {"节点标题": node.title, "节点摘要": node.summary, "课件出处": sources, "相邻节点": neighbors}
     if facts is not None:
         payload["已核对的事实"] = [
-            {"id": fact_id, "source": ref.model_dump(), "detail": detail} for fact_id, (ref, detail) in facts.items()
+            {"id": fact_id, "source": ref.model_dump(), "detail": detail, "must_cover": fact_id in protected_fact_ids} for fact_id, (ref, detail) in facts.items()
         ]
     messages = [
         {"role": "system", "content": prompt},
@@ -148,9 +163,13 @@ def generate_script(
         if on_attempt:
             on_attempt()
         try:
-            script = LessonScript.model_validate(decode_object(complete(config, messages)), strict=True)
+            draft = decode_object(complete(config, messages))
+            raw_beats = draft.get("beats")
+            if not isinstance(raw_beats, list) or len(raw_beats) > 16:
+                raise ValueError("beats 必须是最多 16 项的数组。")
+            beats = [Beat.model_validate(raw, strict=True) for raw in raw_beats]
             assigned = set()
-            for number, beat in enumerate(script.beats, 1):
+            for number, beat in enumerate(beats, 1):
                 for ref in beat.source_refs:
                     if (ref.material_id, ref.page) not in supplied:
                         raise ValueError(f"第 {number} 拍引用了未提供的出处 {ref.material_id} 第 {ref.page} 页。")
@@ -164,8 +183,21 @@ def generate_script(
                         raise ValueError(f"第 {number} 拍的事实 {fact_id} 缺少已核对的出处。")
                 assigned.update(beat.fact_ids)
             if facts is not None:
-                if set(facts) != assigned:
-                    raise ValueError(f"脚本遗漏事实：{', '.join(sorted(set(facts) - assigned))}。")
+                beats = _normalize_beats(beats, maximum)
+            script = LessonScript.model_validate({**draft, "beats": beats}, strict=True)
+            if facts is None and script.redundant_facts:
+                raise ValueError("没有可核对的事实，不能声明冗余。")
+            if facts is not None:
+                exempted = set()
+                for entry in script.redundant_facts:
+                    if (entry.fact_id in exempted or entry.fact_id not in facts
+                            or entry.fact_id in assigned or entry.fact_id in protected_fact_ids
+                            or entry.covered_by not in assigned
+                            or facts[entry.fact_id][0] != facts[entry.covered_by][0]):
+                        raise ValueError(f"冗余声明无效：{entry.fact_id} → {entry.covered_by}。")
+                    exempted.add(entry.fact_id)
+                if missing := set(facts) - assigned - exempted:
+                    raise ValueError(f"脚本遗漏事实：{', '.join(sorted(missing))}。")
                 if not {"hook", "formal", "demo", "close"} <= {beat.action for beat in script.beats}:
                     raise ValueError("脚本必须包含悬念、形式、演示和收束。")
                 if require_counter and not any(beat.action == "counter" for beat in script.beats):
@@ -174,8 +206,6 @@ def generate_script(
                     title = neighbors.get(script.next_node_id)
                     if title is None or title not in script.exit_hook:
                         raise ValueError("收束必须使用相邻节点的有效 ID 和完整标题。")
-            if facts is not None:
-                script = _merge_adjacent_beat(script, maximum)
             if not minimum <= len(script.beats) <= maximum:
                 raise ValueError(f"脚本须有 {minimum}–{maximum} 拍，实际为 {len(script.beats)}。")
             return script
