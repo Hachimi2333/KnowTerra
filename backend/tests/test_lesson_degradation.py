@@ -39,7 +39,7 @@ class FullLessonFaultInjectionTests(unittest.TestCase):
             lesson = generation.generate_lesson(Settings(scripted_lessons=True), "stub", node, [material], {})
         script_request.assert_called_once()
         self.assertEqual(calls.count("page"), 4 if isinstance(fail, Exception) else 12)
-        self.assertTrue(3 <= len(lesson.pages) <= 5)
+        self.assertTrue(3 <= len(lesson.pages) <= 6)
         self.assertEqual(lesson.status.value, "partial")
         self.assertFalse(lesson.practice)
         for page in lesson.pages:
@@ -78,7 +78,7 @@ class FullLessonFaultInjectionTests(unittest.TestCase):
     def test_w2_normalizes_auditable_code_and_prediction_without_guessing(self):
         raw = {"blocks": [
             {"type": "code", "source": "ppt:3", "source_lines": [1, 2]},
-            {"type": "prediction", "prompt": "编号从几开始？", "options": ["1", "2"], "answer": "1"},
+            {"type": "prediction", "prompt": "编号从几开始？", "options": ["1", "2"], "answer_index": 0},
             {"type": "steps", "steps": [{"title": str(i), "text": "核对"} for i in range(9)]},
         ]}
         fixed, flags = generation.normalize_failed_draft(raw)
@@ -87,30 +87,94 @@ class FullLessonFaultInjectionTests(unittest.TestCase):
         self.assertEqual(fixed["blocks"][1]["answer_index"], 0)
         self.assertEqual(len(fixed["blocks"][2]["steps"]), 8)
         self.assertTrue(flags)
-        unfixed, _ = generation.normalize_failed_draft({"blocks": [
-            {"type": "prediction", "question": "开始编号？", "options": ["1", "2"]}
+        fixed, flags = generation.normalize_failed_draft({"blocks": [
+            {"type": "prediction", "question": "开始编号？", "options": ["1", "2"], "answer": "1"},
+            {"type": "text", "title": "位置", "text": "从左到右按层编号。"},
         ]})
-        self.assertNotIn("answer_index", unfixed["blocks"][0])
+        self.assertEqual([block["type"] for block in fixed["blocks"]], ["text"])
+        self.assertIn("写页：预测块缺答案下标", flags)
 
-    def test_w2_split_preserves_claims_and_order_and_rejects_unsplittable_kind(self):
-        from backend.knowterra.lesson_quality import page_body_size, validate_page_quality
-        from backend.knowterra.schema import LessonPage
+    def test_split_preserves_body_order_and_next_node_on_same_kind(self):
+        from backend.knowterra.lesson_quality import claim_similarity, page_body_size, validate_page_quality
+        from backend.knowterra.schema import Lesson, LessonPage
         original = LessonPage.model_validate({
-            "id": "formal-2", "kind": "formal", "title": "小说明", "introduction": "给定一棵树。",
-            "claim": "记录两个关系。", "next_node_id": "next", "blocks": [
-                {"type": "text", "title": "第一部分", "text": "甲" * 260},
-                {"type": "text", "title": "第二部分", "text": "乙" * 260},
+            "id": "close-5", "kind": "close", "title": "结论", "introduction": "给定一棵树。",
+            "claim": "记录两个关系。", "next_node_id": "next", "sources": [{"material_id": "ppt", "page": 3}],
+            "blocks": [
+                {"type": "text", "title": "第一部分", "text": "甲" * 210},
+                {"type": "text", "title": "第二部分", "text": "乙" * 190},
             ],
         })
-        with self.assertRaisesRegex(ValueError, "超过预算"):
-            validate_page_quality(original, [], "总目标", None)
-        first, second = generation.split_page(original, 500)
+        first, second = generation.split_page(original, 220)
         self.assertEqual(first.blocks + second.blocks, original.blocks)
-        self.assertEqual(first.claim, second.claim)
+        self.assertEqual(first.introduction, original.introduction)
+        self.assertEqual(first.claim, original.claim)
+        self.assertLess(claim_similarity(second.claim, first.claim), .75)
         self.assertIsNone(first.next_node_id)
         self.assertEqual(second.next_node_id, "next")
-        self.assertLessEqual(max(page_body_size(first), page_body_size(second)), 500)
-        self.assertIsNone(generation.split_page(original.model_copy(update={"kind": "counter"}), 500))
+        self.assertEqual(first.sources, second.sources)
+        self.assertFalse(first.degraded or second.degraded or first.placeholder or second.placeholder)
+        self.assertLessEqual(page_body_size(first), 1.15 * 220)
+        self.assertLessEqual(page_body_size(second), 1.6 * 220)
+        self.assertLess(abs(sum(map(page_body_size, (first, second))) - page_body_size(original)) / page_body_size(original), .05)
+        self.assertEqual(Lesson(pages=[first, second]).pages, [first, second])
+        validate_page_quality(first, [], "总目标", None)
+        validate_page_quality(second, [first], "总目标", None)
+
+    def test_split_text_keeps_every_sentence_and_rejects_unbreakable_long_sentence(self):
+        from backend.knowterra.lesson_quality import body_chars, validate_page_quality
+        from backend.knowterra.schema import LessonPage
+        body = ("甲" * 124 + "。") + ("乙" * 120 + "；")
+        original = LessonPage(id="formal", kind="formal", title="规则", introduction="读一遍规则。",
+                              blocks=[{"type": "text", "title": "位置规则", "text": body}])
+        with self.assertRaisesRegex(ValueError, "240 字"):
+            validate_page_quality(original, [], "", None)
+        fitted = generation.split_text_blocks(original)
+        self.assertEqual([block.title for block in fitted.blocks], ["位置规则", "位置规则"])
+        self.assertEqual("".join(block.text for block in fitted.blocks), body)
+        self.assertTrue(all(body_chars(block.text) <= 240 for block in fitted.blocks))
+        validate_page_quality(fitted, [], "", None)
+
+    def test_suggested_budget_is_advisory_and_only_three_times_is_hard_ceiling(self):
+        from backend.knowterra.lesson_quality import validate_page_quality
+        from backend.knowterra.schema import LessonPage
+        blocks = [{"type": "text", "title": "结论", "text": "乙" * 95}]
+        page = LessonPage(id="close", kind="close", title="规则", introduction="甲" * 150, blocks=blocks)
+        self.assertTrue(any("Q05" in item for item in validate_page_quality(page, [], "", None)))
+        with self.assertRaisesRegex(ValueError, "超过建议预算的三倍"):
+            validate_page_quality(page.model_copy(update={"introduction": "甲" * 700}), [], "", None)
+
+    def test_page_generation_splits_locally_and_moves_linked_original_code(self):
+        code = "int search() { return 1; }"
+        ref = {"material_id": "ppt", "page": 3}
+        node = Node(id="positions", title="位置", summary="用编号定位。", source_refs=[ref])
+        beat = lesson_script.Beat(action="demo", purpose="走一遍。", source_refs=[ref])
+        script = lesson_script.LessonScript.model_construct(claim="学会定位。")
+        raw = {
+            "title": "操作实例", "introduction": "从一个编号开始。", "fact_ids": [],
+            "code": {"source": ref, "text": code},
+            "blocks": [
+                *[{"type": "text", "title": f"实例 {i}", "text": "甲" * 230} for i in range(3)],
+                {"type": "text", "title": "代码部分", "text": "对照原代码。" + "乙" * 220},
+                {"type": "steps", "title": "逐行验证", "steps": [
+                    {"title": "先定位", "text": "乙" * 120},
+                    {"title": "再核对", "text": "丙" * 100},
+                ]},
+            ],
+        }
+        stats = generation.LessonGenerationStats()
+        overflow = []
+        with patch.object(generation, "complete", return_value=json.dumps(raw)) as provider:
+            first = generation.generate_page(Settings(), node, script, beat, None, number=3,
+                sources=[], facts=[], snippets={("ppt", 3): code}, images={}, neighbors={},
+                prior=[], review_flags=[], stats=stats, split_pages=overflow)
+        provider.assert_called_once()
+        second, = overflow
+        self.assertIsNone(first.code)
+        self.assertEqual(second.code.text, code)
+        self.assertEqual(stats.split_pages, 1)
+        self.assertEqual(stats.body_chars_after - stats.body_chars_before, 2)
+        self.assertEqual(stats.page_retries, 0)
 
     def test_w2_full_page_count_only_rewrites_oversize_once(self):
         from backend.knowterra.lesson_quality import page_body_size
@@ -119,7 +183,7 @@ class FullLessonFaultInjectionTests(unittest.TestCase):
         beat = lesson_script.Beat(action="formal", purpose="编号说明。", source_refs=[ref])
         script = lesson_script.LessonScript.model_construct(claim="学习编号。")
         raw = {"title": "编号说明", "introduction": "核对课件。", "fact_ids": [],
-               "blocks": [{"type": "text", "title": "编号", "text": "甲" * 510}]}
+               "blocks": [{"type": "text", "title": f"编号 {i}", "text": "甲" * 220} for i in range(4)]}
         with patch.object(generation, "complete", return_value=json.dumps(raw)) as provider:
             page = generation.generate_page(Settings(), node, script, beat, None, number=2,
                 sources=[], facts=[], snippets={("ppt", 3): "按层编号。"}, images={}, neighbors={},

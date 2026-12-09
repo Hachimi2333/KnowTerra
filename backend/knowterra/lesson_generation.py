@@ -20,7 +20,7 @@ from .lesson_quality import (
 )
 from .lesson_recovery import (
     PAGE_STAGES, grounded_opening, normalize_failed_draft, page_block_reason, placeholder_page,
-    record_assembly_retry, record_block, recover_page, require_page_content, shrink_page, split_page, unavailable_lesson,
+    record_assembly_retry, record_block, recover_page, require_page_content, split_page, split_text_blocks, unavailable_lesson,
 )
 from .lesson_script import Beat, LessonScript, fallback_script, generate_script
 from .model import ModelError, Settings, StreamDeadlineError, complete, decode_object, supports_maas_lesson_streaming
@@ -403,8 +403,7 @@ def _complete_opening(page: LessonPage, node: Node, snippets: dict[tuple[str, in
                    and re.search(r"[？?]", block.question)]
     if predictions:
         return
-    page.introduction = page.introduction[:60] or "先看课件里的一个条件。"
-    page.blocks = [PredictionBlock.model_validate(grounded_opening(node, page.sources, snippets.values()))]
+    page.blocks.append(PredictionBlock.model_validate(grounded_opening(node, page.sources, snippets.values())))
     page.review_flags.append("简化开场：保留情境，配上可核对的观察题。")
 
 
@@ -454,6 +453,70 @@ def prepare_page_draft(
     return page, advisories
 
 
+def repair_page_shape(draft: dict, snippets: dict[tuple[str, int], str]) -> tuple[dict, list[str]]:
+    fixed, flags = normalize_failed_draft(draft)
+    code = fixed.get("code")
+    source = code.get("source") if isinstance(code, dict) else None
+    if isinstance(source, str):
+        candidates = [key for key in snippets if key[0] == source]
+        if len(candidates) == 1:
+            material, page = candidates[0]
+            code["source"] = {"material_id": material, "page": page}
+            flags.append("将唯一匹配的课件标识转换为页引用")
+        elif (len(snippets) == 1 and _LEAVES_DIAGRAM in snippets
+                and snippets[_LEAVES_DIAGRAM].endswith(_LEAVES_TRANSCRIPT)):
+            # This page has a verified transcription. Recognize the copied function,
+            # then display the actual source, including its documented missing '>'.
+            original = "\n".join(_LEAVES_TRANSCRIPT.splitlines()[2:])
+            if " ".join(source.split()) == " ".join(original.replace("BT-Left", "BT->Left").split()):
+                material, page = _LEAVES_DIAGRAM
+                code.update(source={"material_id": material, "page": page}, text=original)
+                code.pop("source_lines", None)
+                flags.append("将误作出处的函数文字还原为已核对的课件原代码")
+    claim = fixed.get("claim")
+    blocks = fixed.get("blocks")
+    if isinstance(claim, str) and 80 < len(claim.strip()) <= 1800 and isinstance(blocks, list):
+        first = next((part for part in re.split(r"(?<=[。！？；])", claim) if 1 <= len(part.strip()) <= 80), "")
+        fixed["claim"] = first.strip() or claim.strip()[:79] + "。"
+        blocks.insert(0, {"type": "text", "title": "这页要核对的判断", "text": claim})
+        flags.append("将超过字段宽度的完整判断保留为正文")
+    return fixed, flags
+
+
+
+def prepare_page_screens(
+    draft: dict, beat: Beat, number: int, next_node_id: str | None, snippets: dict[tuple[str, int], str],
+    images: dict[tuple[str, int], str], *, node: Node, goal: str, prior: list[LessonPage],
+    neighbors: dict[str, str], neighbor_claims: dict[str, str], can_split: bool,
+    fixes: list[str] | None = None,
+) -> tuple[list[LessonPage], int, int, list[str]]:
+    warnings = _prepare_counter(draft, snippets) if beat.action == "counter" else []
+    page, advisories = prepare_page_draft(draft.copy(), beat, number, next_node_id, snippets)
+    if not page.blocks and "写页：预测块缺答案下标" not in (fixes or ()):
+        _complete_opening(page, node, snippets)
+    require_page_content(page)
+    before = page_body_size(page)
+    page = split_text_blocks(page)
+    limit = PAGE_BODY_LIMITS[page.kind]
+    screens = split_page(page, limit) if can_split else [page]
+    after = sum(map(page_body_size, screens))
+    for offset, screen in enumerate(screens):
+        warnings.extend(_validate_page_action(screen, node))
+        warnings.extend(validate_page_quality(
+            screen, [*prior, *screens[:offset]], goal, neighbors.get(screen.next_node_id),
+            node_title=node.title, next_claim=neighbor_claims.get(screen.next_node_id),
+        ))
+        _validate_page_media(screen, snippets, images, neighbors, lock_to_page=True)
+        if 5 * page_body_size(screen) > 8 * limit:
+            raise ValueError("正文超过建议预算的 1.6 倍，无法在保留正文和页数上限的条件下拆屏。")
+    if len(screens) == 2:
+        warnings.append("W2.5 沿正文块拆屏，保留完整讲解与课件出处。")
+    page = screens[0]
+    page.review_flags = list(dict.fromkeys(page.review_flags + warnings + advisories + (fixes or [])))
+    return screens, before, after, page.review_flags
+
+
+
 def generate_page(
     settings: Settings, node: Node, script: LessonScript, beat: Beat, previous_summary: str | None,
     *,
@@ -472,7 +535,8 @@ def generate_page(
     neighbor_claims = neighbor_claims or {}
     prompt = _PAGE_FORMAT + "\n" + PAGE_PLAYBOOKS[beat.action]
     if limit := PAGE_BODY_LIMITS.get(beat.action):
-        prompt += f"\n正文硬上限 {limit} 字，目标约 {limit * 4 // 5} 字。先给结论与条件，删去重复回顾；计入引言、块标题、步骤和题目选项。"
+        prompt += (f"\n建议一屏约 {limit} 字，讲清事实、条件和过程。"
+                   "较长讲解请自然分成多个有标题的正文块，每块建议在 240 字内，并使用完整句子。")
     prompt += (
         "\n只写自包含的场景和内容，不使用页码、OCR 章节抬头、"
         "孤立的括号条件或「补充：」等模板词。公式用 formula 块，步骤和 claim 用词语表达数学含义。"
@@ -536,23 +600,18 @@ def generate_page(
         return findings
 
     def accept_draft(draft: dict, fixes: list[str] | None = None) -> LessonPage:
-        warnings = _prepare_counter(draft, snippets) if beat.action == "counter" else []
-        page, advisories = prepare_page_draft(draft.copy(), beat, number, script.next_node_id, snippets)
-        _complete_opening(page, node, snippets)
-        require_page_content(page)
-        if limit := PAGE_BODY_LIMITS.get(page.kind):
-            page = shrink_page(page, limit)
-        continuation = None
-        if limit and split_pages is not None and page_body_size(page) > limit:
-            if pair := split_page(page, limit):
-                page, continuation = pair
-                warnings.extend(check(continuation))
-        warnings.extend(check(page))
-        if continuation is not None:
-            split_pages.append(continuation)
-            warnings.append("W2 按独立块拆页，保留原出处与本页主张。")
-        page.review_flags = list(dict.fromkeys(page.review_flags + warnings + advisories + (fixes or [])))
-        for warning in page.review_flags:
+        screens, before, after, flags = prepare_page_screens(
+            draft, beat, number, script.next_node_id, snippets, images, node=node, goal=script.claim,
+            prior=prior, neighbors=neighbors, neighbor_claims=neighbor_claims,
+            can_split=split_pages is not None, fixes=fixes,
+        )
+        page, *continuation = screens
+        if continuation:
+            split_pages.extend(continuation)
+            stats.split_pages += 1
+            stats.body_chars_before += before
+            stats.body_chars_after += after
+        for warning in flags:
             flag = f"{page.id}：{warning}"
             review_flags.append(flag)
             logger.warning("微课待复核 %s", flag)
@@ -578,17 +637,19 @@ def generate_page(
             reason = page_block_reason(error)
             if draft is not None:
                 candidates.append((draft, str(error).splitlines()[0]))
-                fixed, fixes = normalize_failed_draft(draft)
+                fixed, fixes = repair_page_shape(draft, snippets)
                 if fixes:
                     try:
-                        return accept_draft(fixed, [f"W2 结构修复：{flag}" for flag in fixes])
+                        return accept_draft(fixed, [
+                            flag if flag.startswith("写页：") else f"W2 结构修复：{flag}" for flag in fixes
+                        ])
                     except (ValueError, TypeError) as fixed_error:
                         error = fixed_error
                         reason = page_block_reason(error)
             record_block(stats, "写页", reason)
             if budget_rewrite_used:
                 break
-            budget_rewrite_used = "超过预算" in str(error)
+            budget_rewrite_used = "超过建议预算" in str(error)
             if attempt < 2:
                 retry_rules = [_STEP_COUNT_RULE]
                 if beat.action == "formal":
@@ -596,14 +657,14 @@ def generate_page(
                 if beat.action == "hook":
                     retry_rules.append("请只保留一个具体情境和一道带两个选项的 prediction 观察题。")
                 if budget_rewrite_used:
-                    retry_rules.append("用更短的正文完整保留事实、边界、出处及原代码。")
+                    retry_rules.append("完整保留事实、边界、出处及原代码，按独立内容用完整句子组织多个正文块。")
                 messages.append({"role": "user", "content": "\n".join(
                     [f"只修正当前页：{str(error)[:900]}", *retry_rules]
                 )})
     excerpts = ([fact.excerpt or fact.detail for fact in facts]
                 or list(snippets.values()))
 
-    page = recover_page(reversed(candidates), kind=beat.action, budget=PAGE_BODY_LIMITS.get(beat.action),
+    page = recover_page(reversed(candidates), kind=beat.action, budget=PAGE_BODY_LIMITS[beat.action] * 8 // 5,
                         node=node, refs=beat.source_refs, excerpts=excerpts, allowed_images=set(images),
                         prepare=lambda raw: prepare_page_draft(raw, beat, number, script.next_node_id, snippets)[0],
                         validate=check)
@@ -844,9 +905,8 @@ def _generate_scripted_lesson(
     coverage = {}
     previous_summary = None
     room = _LESSON_PAGE_LIMITS[node.level][1] - len(script.beats)
-    kind_counts = Counter(beat.action for beat in script.beats)
     for number, beat in enumerate(script.beats, 1):
-        overflow = [] if room > 0 and beat.action in {"formal", "demo"} and kind_counts[beat.action] < 2 else None
+        overflow = [] if room > 0 else None
         refs = {(ref.material_id, ref.page) for ref in beat.source_refs}
         page = generate_page(
             settings, node, script, beat, previous_summary, number=number,
@@ -860,11 +920,14 @@ def _generate_scripted_lesson(
         if overflow:
             pages.extend(overflow)
             room -= len(overflow)
-            kind_counts[beat.action] += len(overflow)
         if not page.placeholder:
             for fact_id in beat.fact_ids:
                 fact = facts[fact_id]
-                candidates = [page, *(overflow or [])] if fact.kind not in {"code", "figure"} else [page]
+                candidates = [page, *(overflow or [])]
+                if fact.kind == "code":
+                    candidates = [item for item in candidates if item.code and item.code.source == fact.source] or candidates
+                elif fact.kind == "figure":
+                    candidates = [item for item in candidates if any(image.source == fact.source for image in item.images)] or candidates
                 owner = max(candidates, key=lambda item: len(review_terms(fact.detail) & review_terms(practice_page_content(item))))
                 coverage.setdefault(fact_id, owner.id)
         previous_summary = re.split(r"(?<=[。！？!?])\s*", page.claim, maxsplit=1)[0] if page.claim else None

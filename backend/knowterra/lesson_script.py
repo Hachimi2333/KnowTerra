@@ -112,7 +112,7 @@ def fallback_script(
     """用已核对事实拼出确定性骨架，供脚本模型连续失败时兜底。"""
     if len(facts) < 2:
         return None
-    limit = _LESSON_PAGE_LIMITS[node.level][1]
+    limit = _LESSON_PAGE_LIMITS[node.level][1] - int(node.level in {"domain", "leaf"})
     ordered = list(facts)
     formal_ids = ordered[0::2]
     demo_ids = ordered[1::2]
@@ -178,6 +178,9 @@ def generate_script(
         raise ModelError("没有可用于生成微课脚本的课件出处。", 422)
     supplied = {(source["material_id"], source["page"]) for source in sources}
     minimum, maximum = (3, 7) if facts is None else _LESSON_PAGE_LIMITS[node.level]
+    # The sixth screen on these levels is reserved for a continuation of a teaching beat.
+    if facts is not None and node.level in {"domain", "leaf"}:
+        maximum -= 1
     prompt = SCRIPT_PROMPT
     if facts is not None:
         minimum = max(minimum, 5 if require_counter else 4)

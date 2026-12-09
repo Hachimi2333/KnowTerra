@@ -18,11 +18,15 @@ LessonPageKind = Literal["hook", "intuition", "formal", "demo", "counter", "tran
 NodeLevel = Literal["domain", "chapter", "section", "leaf"]
 _LESSON_KIND_ORDER = {kind: index for index, kind in enumerate(get_args(LessonPageKind))}
 _LESSON_PAGE_LIMITS: dict[NodeLevel, tuple[int, int]] = {
-    "domain": (3, 5),
+    "domain": (3, 6),
     "chapter": (4, 6),
     "section": (6, 8),
-    "leaf": (3, 5),
+    "leaf": (3, 6),
 }
+
+
+def continuation_page_id(page_id: str) -> str:
+    return f"{page_id[:38]}-continued"
 
 
 class TextBlock(BaseModel):
@@ -277,6 +281,10 @@ class GenerationStats(BaseModel):
     blocked_reasons: dict[str, int] = Field(default_factory=dict)
     # Wall-clock time for lesson generation, from evidence through assembly. Scoring is separate.
     elapsed_ms: int = Field(default=0, ge=0)
+    # Aggregate non-whitespace rendered body characters for accepted split pairs only.
+    split_pages: int = Field(default=0, ge=0)
+    body_chars_before: int = Field(default=0, ge=0)
+    body_chars_after: int = Field(default=0, ge=0)
 
 
 QualityDimension = Literal["restate", "exemplify", "distinguish", "predict", "transfer"]
@@ -332,7 +340,18 @@ class Lesson(BaseModel):
             raise ValueError("收束页必须是微课的最后一页。")
         if kinds != sorted(kinds, key=_LESSON_KIND_ORDER.__getitem__):
             raise ValueError("认知页型必须按规定顺序排列。")
-        for kind, count in Counter(kinds).items():
+        # A generated continuation adds a screen, not another cognitive beat.
+        beats = []
+        for index, page in enumerate(self.pages):
+            previous = self.pages[index - 1] if index else None
+            continuation = (
+                previous and not previous.id.endswith("-continued") and page.kind == previous.kind
+                and page.id == continuation_page_id(previous.id) and page.sources == previous.sources
+                and not page.placeholder and not previous.placeholder
+            )
+            if page.kind is not None and not continuation:
+                beats.append(page.kind)
+        for kind, count in Counter(beats).items():
             maximum = 2 if kind in {"formal", "demo"} else 1
             if count > maximum:
                 raise ValueError(f"认知页型 {kind} 最多出现 {maximum} 次。")

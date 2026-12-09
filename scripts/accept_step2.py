@@ -26,7 +26,7 @@ from backend.knowterra.store import Store
 from scripts.lesson_cost import COST_COLUMNS, cost_cells, lesson_cost
 from scripts.lesson_rules import RULES, render_rule_table, verify_rule_sites
 
-RULE_TABLE_SHA256 = "fd4c93a391b9597651dabb55a7b5b386852f70eb799dbfe447368f9b7cb8aad4"
+RULE_TABLE_SHA256 = "b671ef58f1769bdb0206e324c30c7956ad01edb501cff91c65732ec1e70ea7ce"
 
 CASES = {
     "seq_order": ("1e74335b1c1448359b64f1d210260ed7", "seq_order"),
@@ -168,7 +168,7 @@ def capture(name, output, commit):
                 result = original(settings, node, script, beat, previous, **kwargs)
                 record = getattr(active, "draft", None)
                 if record and record[1].get("page") == result.id:
-                    record[1]["resolved_locally"] = any(flag.startswith("W2 结构修复") for flag in result.review_flags)
+                    record[1]["resolved_locally"] = any(flag.startswith(("W2 结构修复", "写页：预测块缺答案下标")) for flag in result.review_flags)
                     save(*record)
                 return result
             finally:

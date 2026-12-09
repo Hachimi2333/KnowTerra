@@ -221,6 +221,7 @@ class LessonRecoveryTests(unittest.TestCase):
         second = too_many["pages"][2]
         too_many["pages"].insert(2, {**first, "id": "formal-other"})
         too_many["pages"].insert(4, {**second, "id": "demo-other"})
+        too_many["pages"].insert(1, {**first, "kind": "intuition", "id": "intuition-extra"})
         with self.assertRaisesRegex(ValueError, "leaf"):
             Node.model_validate({**self.node.model_dump(), "lesson": too_many})
         empty = valid.pages[1].model_copy(update={"blocks": []})
@@ -467,17 +468,12 @@ class LessonRecoveryTests(unittest.TestCase):
         self.assertTrue(result.degraded)
         self.assertFalse(result.placeholder)
 
-    def test_w1_reduces_repeated_over_budget_prose_without_removing_facts(self):
+    def test_w25_recovery_does_not_delete_repeated_source_text_to_fit_budget(self):
         statement = "位置编号从一开始，按从上到下、从左到右的顺序决定。"
-        limit = generation.PAGE_BODY_LIMITS["formal"]
         draft = self._w1_page("formal", [text("编号顺序", statement * 30)])
-        result = self._w1_repair("formal", draft, budget=limit)
-        self.assertIn(statement, result.blocks[0].text)
-        from backend.knowterra.lesson_quality import page_body_size
-        self.assertLessEqual(page_body_size(result), limit)
-        self.assertTrue(result.degraded)
-        self.assertFalse(result.placeholder)
-        self.assertIn("去除重复正文", result.review_flags[0])
+        self.assertIsNone(self._w1_repair("formal", draft, budget=500))
+        result = self._w1_repair("formal", draft, budget=1000)
+        self.assertEqual("".join(block.text for block in result.blocks), statement * 30)
 
     def test_w1_three_unusable_attempts_keep_hook_and_formal_nonempty(self):
         from backend.knowterra.lesson_script import Beat
@@ -508,9 +504,4 @@ class LessonRecoveryTests(unittest.TestCase):
             original = Lesson.model_validate_json(path.read_text(encoding="utf-8"))
             for index, page in enumerate(original.pages):
                 with self.subTest(snapshot=path, page=page.id):
-                    from backend.knowterra.lesson_quality import PAGE_BODY_LIMITS, page_body_size
-                    if page_body_size(page) > PAGE_BODY_LIMITS.get(page.kind, float("inf")):
-                        with self.assertRaisesRegex(ValueError, "超过预算"):
-                            generation.validate_page_quality(page, original.pages[:index], original.goal, None)
-                    else:
-                        generation.validate_page_quality(page, original.pages[:index], original.goal, None)
+                    generation.validate_page_quality(page, original.pages[:index], original.goal, None)

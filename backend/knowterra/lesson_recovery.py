@@ -7,7 +7,7 @@ from copy import deepcopy
 from collections.abc import Callable, Iterable
 from threading import Lock
 from pydantic import TypeAdapter
-from .schema import Block, GenerationStats, Lesson, LessonImage, LessonPage, LessonPageKind, LessonStatus, Node, SourceRef
+from .schema import Block, GenerationStats, Lesson, LessonImage, LessonPage, LessonPageKind, LessonStatus, Node, SourceRef, TextBlock, continuation_page_id
 
 PAGE_STAGES = {
     "hook": "why", "intuition": "what", "formal": "what", "demo": "interact",
@@ -34,7 +34,7 @@ def page_block_reason(error: Exception) -> str:
         ("公式指纹", "公式指纹重复"), ("claim", "页面判断不合规"), ("块标题", "块标题重复"),
         ("形式页", "形式页三要素或块数"), ("收束页", "收束结构"), ("预测关卡", "缺少演示互动"),
         ("单步跟做", "缺少演示步骤"), ("出处", "课件出处"), ("代码", "代码出处"),
-        ("事实", "事实覆盖"), ("超过预算", "页面超预算"), ("引言", "演示页引言格式"),
+        ("事实", "事实覆盖"), ("超过建议预算", "页面超预算"), ("引言", "演示页引言格式"),
     )
     return next((label for token, label in groups if token in message), "讲解页结构")
 
@@ -213,11 +213,6 @@ def require_page_content(page: LessonPage) -> LessonPage:
     return page
 
 
-def _distinct_sentences(text: str) -> str:
-    sentences = re.split(r"(?<=[。！？；])|\n", text)
-    return "\n".join(dict.fromkeys(sentence.strip() for sentence in sentences if sentence.strip()))
-
-
 def _recover_image(image: object, allowed_images: set[tuple[str, int]]) -> bool:
     if not isinstance(image, dict) or not isinstance(image.get("source"), dict):
         return False
@@ -255,8 +250,6 @@ def recover_page(
                 continue
             if kind != "hook" or block.type in {"text", "prediction"}:
                 safe_blocks.append(block.model_dump())
-        if kind == "formal":
-            safe_blocks = safe_blocks[:5]
         if not safe_blocks:
             continue
         changes = []
@@ -294,14 +287,9 @@ def recover_page(
                 local_changes.append("移除越界图片引用")
         try:
             page = require_page_content(prepare(draft))
+            page = split_text_blocks(page)
             if budget is not None and page_body_size(page) > budget:
-                page.introduction = _distinct_sentences(page.introduction) or page.introduction
-                for block in page.blocks:
-                    if block.type == "text":
-                        block.text = _distinct_sentences(block.text)
-                if page_body_size(page) > budget:
-                    continue
-                changes.append("去除重复正文，保留完整句")
+                continue
             page.degraded = True
             validate(page)
         except ValueError:
@@ -314,63 +302,76 @@ def recover_page(
     return None
 
 
-def shrink_page(page: LessonPage, limit: int) -> LessonPage:
+def split_text_blocks(page: LessonPage) -> LessonPage:
+    """Group whole sentences into blocks, preserving their order and all non-whitespace characters."""
+    from .lesson_quality import body_chars
+
+    blocks = []
+    for block in page.blocks:
+        if not isinstance(block, TextBlock) or body_chars(block.text) <= 240:
+            blocks.append(block)
+            continue
+        sentences = re.split(r"(?<=[。！？；.!?;])|(?<=\n)", block.text)
+        chunk = ""
+        for sentence in sentences:
+            if chunk.strip() and body_chars(chunk + sentence) > 240:
+                blocks.append(block.model_copy(update={"text": chunk.strip()}))
+                chunk = ""
+            chunk += sentence
+        if chunk.strip():
+            blocks.append(block.model_copy(update={"text": chunk.strip()}))
+    return page.model_copy(update={"blocks": blocks})
+
+
+def split_page(page: LessonPage, limit: int) -> list[LessonPage]:
+    """Return one unchanged screen or a balanced pair. Neither branch rewrites teaching content."""
     from .lesson_quality import claim_similarity, page_body_size
 
-    if page_body_size(page) <= limit:
-        return page
-    draft = page.model_copy(deep=True)
-    kept = [block for block in draft.blocks if not (
-        block.type == "text" and re.fullmatch(
-            r"(?:补充|注意)[：:]\s*(?:接下来|下面|我们|先).{0,24}(?:一起看看|看下面|进入下一步|继续)[。！]?",
-            block.text.strip()
-        )
-    )]
-    draft.blocks = kept or draft.blocks
-    if page_body_size(draft) > limit:
-        merged = []
-        for block in draft.blocks:
-            previous = next((old for old in merged if old.type == block.type == "text"
-                             and claim_similarity(old.text, block.text) > .75), None)
-            if previous is None:
-                merged.append(block)
-                continue
-            combined = _distinct_sentences(previous.text + "\n" + block.text)
-            if len(combined) <= 1800:
-                previous.text = combined
-            else:
-                merged.append(block)
-        draft.blocks = merged
-    if draft.kind == "demo" and page_body_size(draft) > limit:
-        for block in draft.blocks:
-            if block.type == "steps":
-                for step in block.steps:
-                    parts = re.split(r"(?<=[。！？])", step.text)
-                    step.text = "".join(parts[:2]).strip()
-    if page_body_size(draft) < page_body_size(page):
-        draft.review_flags.append("W2 字数压缩：清理过渡、重复正文或多余步骤解释。")
-    return draft
-
-
-def split_page(page: LessonPage, limit: int) -> tuple[LessonPage, LessonPage] | None:
-    from .lesson_quality import page_body_size
-
-    # Existing schema permits a second page of these kinds only. Keep block order and code-line links intact.
-    if page.kind not in {"formal", "demo"} or len(page.blocks) < 2 or page.trace:
-        return None
-    for position in range(len(page.blocks) - 1, 0, -1):
-        left_blocks, right_blocks = page.blocks[:position], page.blocks[position:]
-        if any(block.type in {"binary-traversal", "lab"} for block in right_blocks):
-            continue
-        first = page.model_copy(update={"blocks": left_blocks, "next_node_id": None}, deep=True)
+    if not 8 * limit < 5 * page_body_size(page) <= 15 * limit:
+        return [page]
+    candidates = []
+    for position in range(1, len(page.blocks)):
+        left, right = page.blocks[:position], page.blocks[position:]
+        claim = next(candidate for candidate in (
+            f"继续：{right[0].title}"[:80], "继续核对后续步骤。", "接着看下一部分。"
+        ) if claim_similarity(page.claim or "", candidate) < .75)
+        first = page.model_copy(update={
+            "blocks": left, "next_node_id": None, "degraded": False, "placeholder": False,
+        })
         second = page.model_copy(update={
-            "id": f"{page.id}-continued", "blocks": right_blocks,
-            "introduction": "接着对照同一页课件核对后续步骤。", "images": [], "code": None,
-        }, deep=True)
-        if max(page_body_size(first), page_body_size(second)) <= limit:
-            second.review_flags.append(f"W2 拆页续篇：{page.id}")
-            return first, second
-    return None
+            "id": continuation_page_id(page.id), "blocks": right, "claim": claim,
+            "introduction": "续。", "images": [], "code": None, "trace": None,
+            "degraded": False, "placeholder": False,
+        })
+        first_size, second_size = page_body_size(first), page_body_size(second)
+        if 100 * first_size > 115 * limit or 5 * second_size > 8 * limit:
+            continue
+        preferred = all(block.type in {"text", "steps"} for block in (left[-1], right[0]))
+        candidates.append(((not preferred, abs(first_size - second_size)), first, second))
+    if not candidates:
+        return [page]
+    _, first, second = min(candidates, key=lambda item: item[0])
+
+    # Page media has no block pointer. Follow explicit interactive links and topic-specific
+    # references. Keep unassociated material on the first screen with the original introduction.
+    mentions = (" ".join(str(block.model_dump()) for block in part.blocks) for part in (first, second))
+    left, right = mentions
+    first.images, second.images = [], []
+    for image in page.images:
+        refs = [f"第{image.source.page}页", f"第 {image.source.page} 页", image.caption]
+        first_matches = any(ref in left for ref in refs) or bool(re.search("原图|图中|图示", left))
+        second_matches = any(ref in right for ref in refs) or bool(re.search("原图|图中|图示", right))
+        (second if second_matches and not first_matches else first).images.append(image)
+    if page.code:
+        first_linked = any(getattr(block, "code_lines", None) for block in first.blocks)
+        second_linked = any(getattr(block, "code_lines", None) for block in second.blocks)
+        if second_linked or (not first_linked and "代码" in right and "代码" not in left):
+            second.code = page.code
+            if not first_linked:
+                first.code = None
+    if page.trace and not re.search("二分|查找|追踪|搜索", left) and re.search("二分|查找|追踪|搜索", right):
+        first.trace, second.trace = None, page.trace
+    return [first, second]
 
 
 def normalize_failed_draft(draft: dict) -> tuple[dict, list[str]]:
@@ -389,6 +390,7 @@ def normalize_failed_draft(draft: dict) -> tuple[dict, list[str]]:
             source_ref(holder)
     if not isinstance(fixed.get("blocks"), list):
         return fixed, flags
+    removed_predictions = []
     for index, block in enumerate(fixed["blocks"]):
         if not isinstance(block, dict):
             continue
@@ -398,12 +400,11 @@ def normalize_failed_draft(draft: dict) -> tuple[dict, list[str]]:
             block.setdefault("title", "先想一想")
             if "question" not in block:
                 block["question"] = block.get("prompt") or block.get("question_text")
+            if block.get("answer_index") is None:
+                removed_predictions.append(index)
+                flags.append("写页：预测块缺答案下标")
+                continue
             if isinstance(options, list):
-                if "answer_index" not in block:
-                    answer = block.get("correct_answer", block.get("answer"))
-                    matches = [i for i, option in enumerate(options) if option == answer]
-                    if len(matches) == 1:
-                        block["answer_index"] = matches[0]
                 answer_index = block.get("answer_index")
                 if not block.get("explanation") and type(answer_index) is int and 0 <= answer_index < len(options):
                     block["explanation"] = f"本题所求的结果是「{options[answer_index]}」。"
@@ -420,4 +421,5 @@ def normalize_failed_draft(draft: dict) -> tuple[dict, list[str]]:
         if block.get("type") == "steps" and isinstance(block.get("steps"), list) and len(block["steps"]) > 8:
             block["steps"] = block["steps"][:8]
             flags.append("步骤块保留前 8 步，回看课件核对其余步骤")
+    fixed["blocks"] = [block for index, block in enumerate(fixed["blocks"]) if index not in removed_predictions]
     return fixed, list(dict.fromkeys(flags))

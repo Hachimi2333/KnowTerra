@@ -70,6 +70,10 @@ def page_material(page: LessonPage) -> list[dict[str, str]]:
     ]
 
 
+def body_chars(text: str) -> int:
+    return len(re.sub(r"\s+", "", text))
+
+
 def page_body_size(page: LessonPage) -> int:
     texts = [page.introduction]
     for block in page.model_dump()["blocks"]:
@@ -79,7 +83,7 @@ def page_body_size(page: LessonPage) -> int:
         texts.extend(block.get("options", []))
         if prediction := block.get("prediction"):
             texts.extend([prediction["question"], *prediction["options"]])
-    return sum(len(re.sub(r"\s+", "", text)) for text in texts)
+    return sum(map(body_chars, texts))
 
 
 def matches_next_node(text: str, node_id: str | None, title: str) -> bool:
@@ -122,8 +126,12 @@ def validate_page_quality(
     warnings = []
     if limit := PAGE_BODY_LIMITS.get(page.kind):
         size = page_body_size(page)
+        if size > 3 * limit:
+            raise ValueError(f"{page.kind} 页正文 {size} 字，超过建议预算的三倍 {3 * limit} 字。")
         if size > limit:
-            raise ValueError(f"{page.kind} 页正文 {size} 字，超过预算 {limit} 字。")
+            warnings.append(f"Q05 {page.kind} 页正文 {size} 字，建议 {limit} 字。")
+    if any(isinstance(block, TextBlock) and body_chars(block.text) > 240 for block in page.blocks):
+        raise ValueError("文字块正文超过 240 字，且未拆成合规的续写块。")
     if page.placeholder:
         validate_recovery_page(page, prior)
         return warnings
@@ -138,7 +146,7 @@ def validate_page_quality(
         warnings.append("本页 claim 重复全节主张。")
     if prior and not fallback_claim and not prior[-1].degraded:
         similarity = claim_similarity(prior[-1].claim or "", page.claim or "")
-        if similarity >= 0.8 and f"W2 拆页续篇：{prior[-1].id}" not in page.review_flags:
+        if similarity >= 0.8:
             warnings.append(f"本页 claim 与上一页相似度为 {similarity:.3f}，请核对两页的判断是否各有侧重。")
     issues = page_issues(page.model_dump(), [earlier.model_dump() for earlier in prior],
                          node_title=node_title, next_title=next_title, next_claim=next_claim)

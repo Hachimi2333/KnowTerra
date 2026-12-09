@@ -176,7 +176,7 @@ class LessonQualityTests(unittest.TestCase):
     def test_long_lesson_and_intuition_symbols_are_advisory_only(self):
         intuition = page("intuition", [text("场景", r"用 k=2 继续。 $2i$")], introduction="从一组具体输入开始。")
         long_page = page("demo", [text("例子定位", "甲" * 800)], introduction="乙" * 850)
-        with self.assertRaisesRegex(ValueError, "超过预算"):
+        with self.assertRaisesRegex(ValueError, "超过 240 字"):
             self.check_page(long_page)
         with self.assertLogs("backend.knowterra.lesson_quality", level="INFO") as logs:
             log_page_advisories([intuition, long_page])
@@ -207,7 +207,7 @@ class LessonQualityTests(unittest.TestCase):
         self.assertGreaterEqual(len(hook.introduction), 80)
         self.assertEqual(self.check_page(hook), [])
         demo = page("demo", [text("例子定位", "先把结点的编号写在纸上，每次定位时保留图的原顺序。" * 20)])
-        with self.assertRaisesRegex(ValueError, "超过预算"):
+        with self.assertRaisesRegex(ValueError, "超过 240 字"):
             self.check_page(demo)
         self.assertIn("少于建议的 35 字", " ".join(self.check_page(page("hook", [text("情境补充")], introduction="你在找什么？"))))
         self.assertIn("至少保留一个", " ".join(self.check_page(page("demo", []))))
@@ -253,8 +253,8 @@ class Step2ALegalSampleTests(unittest.TestCase):
         valid = page("hook", [text("试着在格子里定位", "桌上摆着三个盒子，若标记被擦掉，则先根据盒子的位置判断哪一个曾放在第一格。")])
         invalid = page("hook", [{"type": "formula", "title": "表达式", "text": "关系", "latex": "2i"}])
         result, _, stats, prompts = self.generate("hook", valid, invalid)
-        self.assertEqual(result.blocks[0].type, "prediction")
-        self.assertEqual(len(result.blocks[0].options), 2)
+        self.assertEqual(result.blocks[0].type, "formula")
+        self.assertTrue(any("悬念页优先" in flag for flag in result.review_flags))
         self.assertEqual(stats.page_retries, 0)
         self.assertIn(lesson_generation._HOOK_BLOCK_RULE, prompts[0][0])
 

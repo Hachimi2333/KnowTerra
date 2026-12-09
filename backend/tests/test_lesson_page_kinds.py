@@ -41,7 +41,7 @@ class LessonPageKindTests(unittest.TestCase):
         base = {"id": "index", "title": "下标", "summary": "通过下标看父子关系。",
                 "source_refs": [{"material_id": "slides", "page": 3}]}
         kinds = ("hook", "intuition", "formal", "formal", "demo", "demo", "counter", "transfer", "close")
-        for level, minimum, maximum in (("domain", 3, 5), ("chapter", 4, 6), ("section", 6, 8), ("leaf", 3, 5)):
+        for level, minimum, maximum in (("domain", 3, 6), ("chapter", 4, 6), ("section", 6, 8), ("leaf", 3, 6)):
             with self.subTest(level=level):
                 for size in (minimum, maximum):
                     node = Node.model_validate({**base, "level": level, "lesson": {"pages": pages(*kinds[:size])}})
