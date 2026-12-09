@@ -3,9 +3,9 @@ import unittest
 from copy import deepcopy
 from unittest.mock import patch
 
-from backend.knowterra.lesson_script import generate_script
+from backend.knowterra.lesson_script import fallback_script, generate_script
 from backend.knowterra.model import ModelError, Settings
-from backend.knowterra.schema import Node, SourcePage
+from backend.knowterra.schema import Node, SourcePage, SourceRef
 from backend.knowterra.store import MaterialRecord
 
 
@@ -62,6 +62,21 @@ class LessonScriptTests(unittest.TestCase):
                 self.assertEqual(request.call_count, 2)
                 self.assertIn("上一版脚本未通过校验", request.call_args.args[1][-1]["content"])
                 self.assertEqual(script.claim, self.fixture["claim"])
+
+    def test_fallback_script_keeps_contradictions_and_pages_grounded_in_verified_facts(self):
+        facts = {
+            "fact-1": (SourceRef(**self.first), "编号从 1 开始。"),
+            "fact-2": (SourceRef(**self.second), "稀疏的树会占用空位。"),
+            "fact-3": (SourceRef(**self.first), "不满的最后一层编号不连续。"),
+        }
+        script = fallback_script(self.node, facts, {"fact-1": "concept", "fact-2": "example", "fact-3": "boundary"},
+                                 self.neighbors, require_counter=True)
+        self.assertIsNotNone(script)
+        self.assertEqual([beat.action for beat in script.beats], ["hook", "formal", "demo", "counter", "close"])
+        self.assertEqual(script.next_node_id, "sparse")
+        self.assertTrue(all(beat.source_refs for beat in script.beats))
+        self.assertEqual({fact_id for beat in script.beats for fact_id in beat.fact_ids}, set(facts))
+        self.assertIn("稀疏二叉树", script.exit_hook)
 
     def test_rejects_an_uncited_document_with_the_same_page_number_after_two_attempts(self):
         invalid = deepcopy(self.fixture)

@@ -126,6 +126,7 @@ def fallback_script(
         return list(unique.values())[:12]
 
     counters = ([key for key in ordered if kinds.get(key) == "boundary"] or ordered[-1:]) if require_counter else []
+    formal_ids = [key for key in formal_ids if key not in counters] or formal_ids
     beats = [
         Beat(action="hook", purpose="用具体情境引出本节要解决的问题。",
              source_refs=refs(ordered[:1]), fact_ids=[]),
