@@ -19,7 +19,7 @@ from .lesson_quality import (
     PAGE_BODY_LIMITS, log_page_advisories, page_material, validate_page_quality, validate_quiz_verdicts,
 )
 from .lesson_recovery import PAGE_STAGES, page_block_reason, grounded_opening, placeholder_page, record_assembly_retry, record_block, recover_page, unavailable_lesson
-from .lesson_script import Beat, LessonScript, generate_script
+from .lesson_script import Beat, LessonScript, fallback_script, generate_script
 from .model import ModelError, Settings, StreamDeadlineError, complete, decode_object, supports_maas_lesson_streaming
 from .schema import (
     BinaryTraversalBlock, BodyText, CodeNote, GenerationStats, Identifier, Lesson, LessonCode, LessonImage, LessonPage, LessonStatus,
@@ -759,14 +759,22 @@ def _generate_scripted_lesson(
     except ModelError as error:
         if error.status != 502:
             record_block(stats, "微课脚本服务")
-        lesson = _source_review_lesson(node, node.source_refs, [fact.excerpt or fact.detail for fact in plan.facts],
-                                       "微课脚本未完成，保留经核对的课件事实。")
-        formal = next(page for page in lesson.pages if page.kind == "formal")
-        for fact in plan.facts:
-            key = fact.source.material_id, fact.source.page
-            if fact.kind == "figure" and key in images and not any(image.source == fact.source for image in formal.images):
-                formal.images.append(LessonImage(source=fact.source, caption=fact.detail))
-        return lesson
+        script = fallback_script(
+            node, {key: (fact.source, fact.detail) for key, fact in facts.items()},
+            {key: fact.kind for key, fact in facts.items()}, neighbors,
+            require_counter=any(fact.kind == "boundary" for fact in facts.values()),
+        )
+        if script is None:
+            lesson = _source_review_lesson(node, node.source_refs, [fact.excerpt or fact.detail for fact in plan.facts],
+                                           "微课脚本未完成，保留经核对的课件事实。")
+            formal = next(page for page in lesson.pages if page.kind == "formal")
+            for fact in plan.facts:
+                key = fact.source.material_id, fact.source.page
+                if fact.kind == "figure" and key in images and not any(image.source == fact.source for image in formal.images):
+                    formal.images.append(LessonImage(source=fact.source, caption=fact.detail))
+            return lesson
+        record_block(stats, "微课脚本降级")
+        review_flags.append("脚本模型未通过校验，已用课件事实骨架继续生成。")
     redundant_ids = {entry.fact_id for entry in script.redundant_facts}
     for entry in script.redundant_facts:
         flag = f"冗余事实 {entry.fact_id} 由 {entry.covered_by} 覆盖：{entry.reason}"

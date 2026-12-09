@@ -101,6 +101,61 @@ def _normalize_beats(beats: list[Beat], maximum: int) -> list[Beat]:
     return beats
 
 
+def fallback_script(
+    node: Node,
+    facts: dict[str, tuple[SourceRef, str]],
+    kinds: dict[str, str],
+    neighbors: dict[str, str],
+    *,
+    require_counter: bool = False,
+) -> LessonScript | None:
+    """用已核对事实拼出确定性骨架，供脚本模型连续失败时兜底。"""
+    if len(facts) < 2:
+        return None
+    limit = _LESSON_PAGE_LIMITS[node.level][1]
+    ordered = list(facts)
+    formal_ids = ordered[0::2]
+    demo_ids = ordered[1::2]
+    if not demo_ids:
+        demo_ids = [formal_ids.pop()]
+    if not formal_ids:
+        return None
+
+    def refs(ids: list[str]) -> list[SourceRef]:
+        unique = {(facts[key][0].material_id, facts[key][0].page): facts[key][0] for key in ids}
+        return list(unique.values())[:12]
+
+    counters = ([key for key in ordered if kinds.get(key) == "boundary"] or ordered[-1:]) if require_counter else []
+    beats = [
+        Beat(action="hook", purpose="用具体情境引出本节要解决的问题。",
+             source_refs=refs(ordered[:1]), fact_ids=[]),
+        Beat(action="formal", purpose="给出本节的定义与判断依据。",
+             source_refs=refs(formal_ids + counters), fact_ids=(formal_ids + counters)[:60]),
+        Beat(action="demo", purpose="用课件里的例子把判断过程走一遍。",
+             source_refs=refs(demo_ids), fact_ids=demo_ids[:60]),
+    ]
+    if counters and len(beats) + 2 <= limit:
+        beats.append(Beat(action="counter", purpose="用一个具体反例暴露常见误解。",
+                          source_refs=refs(counters), fact_ids=counters[:60]))
+    beats.append(Beat(action="close", purpose="收束本节判断并指向下一步。",
+                      source_refs=refs(ordered[-1:]), fact_ids=[]))
+    if len(beats) > limit:
+        return None
+    next_node_id = next(iter(neighbors), None)
+    try:
+        return LessonScript.model_validate({
+            "claim": f"学完这一节，能用自己的话说清{node.title}的关键判断。",
+            "prereq": [],
+            "beats": beats,
+            "exit_hook": (f"接下来看{neighbors[next_node_id]}。" if next_node_id
+                          else f"学完能独立判断{node.title}里的同类问题。"),
+            "next_node_id": next_node_id,
+            "redundant_facts": [],
+        }, strict=True)
+    except ValidationError:
+        return None
+
+
 def generate_script(
     settings: Settings, node: Node, materials: list[MaterialRecord], neighbors: dict[str, str],
     *,

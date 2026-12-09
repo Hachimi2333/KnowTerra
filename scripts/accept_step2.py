@@ -53,6 +53,7 @@ def preflight(commit, settings, selected, rule_table):
     definitions = {"tree-representation": tree_project(), "binary-tree-traversal": traversal_project()}
     store = Store(settings.database)
     sources = {}
+    stored = {}
     for name, (project, node_id) in CASES.items():
         row = store.get_project(project)
         if row is None:
@@ -70,11 +71,14 @@ def preflight(commit, settings, selected, rule_table):
         if actual_refs != expected or any((ref["material_id"], ref["page"]) not in materials for ref in expected):
             raise SystemExit(f"{name} source_refs mismatch: expected {expected}, actual {actual_refs}")
         sources[name] = {"project": project, "node": node_id, "source_refs": expected}
+        stored[name] = {"source_refs": actual_refs,
+                        "definition_sha256": sha256(row["definition"].encode("utf-8")).hexdigest()}
     files = ("lesson_quality", "lesson_content", "lesson_generation", "lesson_recovery", "lesson_script", "quality", "schema")
     hashes = {f"{name}.py": sha256((root / "backend" / "knowterra" / f"{name}.py").read_bytes()).hexdigest()
               for name in files}
     schema_bytes = json.dumps(ProjectDefinition.model_json_schema(), sort_keys=True).encode()
-    return {"commit": commit, "cases": selected, "source_refs": sources, "rule_files_sha256": hashes,
+    return {"commit": commit, "cases": selected, "source_refs": sources, "stored_definition": stored,
+            "rule_files_sha256": hashes,
             "schema_version": {"schema_py_sha256": hashes["schema.py"], "project_json_sha256": sha256(schema_bytes).hexdigest()},
             "rule_table_sha256": sha256(rule_table.read_bytes()).hexdigest(),
             "settings": {"model": settings.model, "vision": settings.vision, "scripted_lessons": True}}
