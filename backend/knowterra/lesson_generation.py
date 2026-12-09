@@ -18,7 +18,7 @@ from .lesson_content import BROKEN_QUESTION, PAGE_REFERENCE, normalize_page_math
 from .lesson_quality import (
     PAGE_BODY_LIMITS, log_page_advisories, page_material, validate_page_quality, validate_quiz_verdicts,
 )
-from .lesson_recovery import PAGE_STAGES, page_block_reason, grounded_opening, placeholder_page, record_assembly_retry, record_block, recover_page, unavailable_lesson
+from .lesson_recovery import PAGE_STAGES, page_block_reason, grounded_opening, placeholder_page, record_assembly_retry, record_block, recover_page, require_page_content, unavailable_lesson
 from .lesson_script import Beat, LessonScript, fallback_script, generate_script
 from .model import ModelError, Settings, StreamDeadlineError, complete, decode_object, supports_maas_lesson_streaming
 from .schema import (
@@ -516,7 +516,7 @@ def generate_page(
         {"role": "system", "content": prompt},
         {"role": "user", "content": content if images else text},
     ]
-    candidates: list[LessonPage] = []
+    candidates: list[tuple[dict, str]] = []
     reason = "讲解页结构"
 
     def check(page: LessonPage) -> list[str]:
@@ -528,13 +528,14 @@ def generate_page(
 
     for attempt in range(3):
         stats.page_retries += int(attempt > 0)
+        draft = None
         try:
             draft = decode_object(complete(settings, messages))
             warnings = _prepare_counter(draft, snippets) if beat.action == "counter" else []
-            page, advisories = prepare_page_draft(draft, beat, number, script.next_node_id, snippets)
-            candidates.append(page)
+            page, advisories = prepare_page_draft(draft.copy(), beat, number, script.next_node_id, snippets)
             warnings.extend(check(page))
             _complete_opening(page, node, snippets)
+            require_page_content(page)
             page.review_flags = list(dict.fromkeys(page.review_flags + warnings + advisories))
             for warning in page.review_flags:
                 flag = f"{page.id}：{warning}"
@@ -553,6 +554,8 @@ def generate_page(
         except (ValueError, TypeError) as error:
             reason = page_block_reason(error)
             record_block(stats, reason)
+            if draft is not None:
+                candidates.append((draft, str(error).splitlines()[0]))
             if attempt < 2:
                 retry_rules = [_STEP_COUNT_RULE]
                 if beat.action == "formal":
@@ -562,19 +565,16 @@ def generate_page(
                 messages.append({"role": "user", "content": "\n".join(
                     [f"只修正当前页：{str(error)[:900]}", *retry_rules]
                 )})
-    page = recover_page(reversed(candidates), script.claim, check)
+    excerpts = ([fact.excerpt or fact.detail for fact in facts]
+                or list(snippets.values()))
+
+    page = recover_page(reversed(candidates), kind=beat.action, budget=PAGE_BODY_LIMITS.get(beat.action),
+                        node=node, refs=beat.source_refs, excerpts=excerpts, allowed_images=set(images),
+                        prepare=lambda raw: prepare_page_draft(raw, beat, number, script.next_node_id, snippets)[0],
+                        validate=check)
     if page is None:
-        page = placeholder_page(beat.action, number, beat.source_refs, reason, node,
-                                list(snippets.values()) if beat.action == "hook" else
-                                [fact.excerpt or fact.detail for fact in facts], from_facts=bool(facts))
-    else:
-        page.review_flags.insert(0, f"本页已降级：{reason}")
-        introduction = page.introduction
-        page.introduction = f"本页部分内容待完善。{introduction}"[:1800]
-        try:
-            check(page)
-        except ValueError:
-            page.introduction = introduction
+        page = placeholder_page(beat.action, number, beat.source_refs, reason, node, excerpts,
+                                from_facts=bool(facts), goal=script.claim)
     for flag in page.review_flags:
         review_flags.append(f"{page.id}：{flag}")
     return page

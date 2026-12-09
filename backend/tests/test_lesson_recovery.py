@@ -422,3 +422,90 @@ class LessonRecoveryTests(unittest.TestCase):
                 self.assertEqual(provider.call_count, 2)
                 self.assertEqual(client.get(f"{base}/lesson-quality").status_code, 200)
             self.assertIn("50.0%", generation_report(database))
+
+    def _w1_repair(self, kind, page, *, node=None, excerpts=None, budget=None):
+        node = node or self.node
+        return generation.recover_page(
+            [(page, "测试夹具触发写页失败")], kind=kind, budget=budget,
+            node=node, refs=node.source_refs, excerpts=excerpts or ["结点按层编号。"], allowed_images=set(),
+            prepare=LessonPage.model_validate,
+            validate=lambda candidate: generation.validate_page_quality(candidate, [], self.script["claim"], None),
+        )
+
+    def _w1_page(self, kind, blocks, introduction="先依据图中的编号核对。"):
+        return {"id": f"{kind}-1", "kind": kind, "title": "核对课件中的条件",
+                "introduction": introduction, "sources": [REF], "claim": CLAIMS.get(kind, CLAIMS["formal"]),
+                "blocks": blocks}
+
+    def test_w1_strips_illegal_hook_block_and_preserves_text(self):
+        question = {**PREDICTION, "question": "编号 2 等于两倍的 1 吗？"}
+        draft = self._w1_page("hook", [text("核对位置", "编号从 1 开始。"), question, FORMULA], HOOK)
+        result = self._w1_repair("hook", draft)
+        self.assertTrue(result.degraded)
+        self.assertFalse(result.placeholder)
+        self.assertIn("L1", result.review_flags[0])
+        self.assertEqual([block.type for block in result.blocks], ["text", "prediction"])
+        self.assertEqual(result.blocks[0].text, "编号从 1 开始。")
+
+    def test_w1_replenishes_short_opening_and_revalidates(self):
+        question = {**PREDICTION, "question": "编号 2 能否用于核对位置？"}
+        draft = self._w1_page("hook", [question], "对照纸上的编号。")
+        result = self._w1_repair("hook", draft)
+        self.assertGreaterEqual(len("".join(result.introduction.split())), 80)
+        self.assertTrue(result.blocks)
+        self.assertTrue(result.degraded)
+        self.assertFalse(result.placeholder)
+        self.assertIn("L2", result.review_flags[0])
+
+    def test_w1_replaces_vague_question_with_grounded_leaf_scenario(self):
+        node = self.node.model_copy(update={"id": "traversal-leaves"})
+        draft = self._w1_page("hook", [{**PREDICTION, "question": "B 会不会被打印？"}], HOOK)
+        result = self._w1_repair("hook", draft, node=node, excerpts=["输出叶结点：左右子树必须同时为空。"])
+        question = result.blocks[0]
+        self.assertIn("右孩子是 C", question.question)
+        self.assertEqual(question.options[question.answer_index], "不会")
+        self.assertTrue(result.degraded)
+        self.assertFalse(result.placeholder)
+
+    def test_w1_reduces_repeated_over_budget_prose_without_removing_facts(self):
+        statement = "位置编号从一开始，按从上到下、从左到右的顺序决定。"
+        limit = generation.PAGE_BODY_LIMITS["formal"]
+        draft = self._w1_page("formal", [text("编号顺序", statement * 30)])
+        result = self._w1_repair("formal", draft, budget=limit)
+        self.assertIn(statement, result.blocks[0].text)
+        from backend.knowterra.lesson_quality import page_body_size
+        self.assertLessEqual(page_body_size(result), limit)
+        self.assertTrue(result.degraded)
+        self.assertFalse(result.placeholder)
+        self.assertIn("去除重复正文", result.review_flags[0])
+
+    def test_w1_three_unusable_attempts_keep_hook_and_formal_nonempty(self):
+        from backend.knowterra.lesson_script import Beat
+        for kind in ("hook", "formal"):
+            beat = Beat(action=kind, purpose="对照原文复习。", source_refs=[REF])
+            with self.subTest(kind=kind), patch.object(generation, "complete", return_value="[]") as provider:
+                result = generation.generate_page(
+                    self.settings, self.node, generation.LessonScript.model_validate(self.script), beat, None,
+                    number=1, sources=[], facts=[], snippets={("course", 6): "结点按层编号。"},
+                    images={}, neighbors={}, prior=[], review_flags=[], stats=generation.GenerationStats(),
+                )
+                self.assertEqual(provider.call_count, 3)
+                self.assertTrue(result.placeholder and result.degraded)
+                self.assertTrue(result.blocks)
+                self.assertIn("第 6 页", result.introduction)
+                self.assertTrue(any("W1 L3" in flag for flag in result.review_flags))
+                self.assertEqual(result.blocks[0].type, "prediction" if kind == "hook" else "text")
+                if kind == "hook":
+                    self.assertIn("第 6 页", result.blocks[0].question)
+                    self.assertEqual(len(result.blocks[0].options), 2)
+
+    def test_w1_historical_child_sibling_snapshots_still_validate(self):
+        paths = [Path(".data/ab") / name / "child_sibling-lesson.json"
+                 for name in ("r12/retry-child", "r13/run2")]
+        if any(not path.exists() for path in paths):
+            self.skipTest("本地 r12/r13 验收快照未随仓库分发")
+        for path in paths:
+            original = Lesson.model_validate_json(path.read_text(encoding="utf-8"))
+            for index, page in enumerate(original.pages):
+                with self.subTest(snapshot=path, page=page.id):
+                    generation.validate_page_quality(page, original.pages[:index], original.goal, None)

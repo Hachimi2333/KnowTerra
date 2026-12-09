@@ -5,8 +5,8 @@ import unicodedata
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from threading import Lock
-
-from .schema import GenerationStats, Lesson, LessonPage, LessonPageKind, LessonStatus, Node, SourceRef
+from pydantic import TypeAdapter
+from .schema import Block, GenerationStats, Lesson, LessonImage, LessonPage, LessonPageKind, LessonStatus, Node, SourceRef
 
 PAGE_STAGES = {
     "hook": "why", "intuition": "what", "formal": "what", "demo": "interact",
@@ -130,34 +130,53 @@ def validate_recovery_page(page: LessonPage, prior: Iterable[LessonPage] = ()) -
 
 def placeholder_page(
     kind: LessonPageKind, number: int, refs: list[SourceRef], reason: str, node: Node,
-    excerpts: Iterable[str] = (), *, from_facts: bool = False,
+    excerpts: Iterable[str] = (), *, from_facts: bool = False, goal: str = "",
 ) -> LessonPage:
     labels = {"hook": "从一个具体卡点开始", "intuition": "理解课件中的直观关系", "formal": "核对规则、条件与例子",
               "demo": "对照原课件走一遍", "counter": "检查哪些条件容易漏掉", "transfer": "换一个输入核对",
               "close": "收束结论与适用范围"}
+    evidence = [_clean_excerpt(excerpt) for excerpt in excerpts]
+    evidence = [excerpt for excerpt in evidence if excerpt]
+    summary = node.summary.strip() or goal.strip()
+    if not evidence and not summary:
+        raise ValueError("降级页没有可核对的课件原文、节点摘要或本节主张。")
+    location = f"第 {'、'.join(str(page) for page in dict.fromkeys(ref.page for ref in refs))} 页" if refs else "本节出处"
+    source_text = (evidence[0] if evidence else summary).splitlines()[0]
     if kind == "hook":
-        lines = list(excerpts)
-        introduction = "先试一个可以核对的问题。" if lines else "当前课件出处暂不可核对。"
-        blocks = [grounded_opening(node, refs, lines)]
+        task = grounded_opening(node, refs, evidence)
+        if task["title"] == "先判断一个结点":
+            introduction = "先把注意力放在 B 和它的右孩子 C，再判断 B 是否符合打印条件。"
+        else:
+            label = "课件原文" if evidence else ("节点摘要" if node.summary.strip() else "本节已核对的主张")
+            excerpt = source_text[:46]
+            introduction = f"对照{location}的{label}，找出它给出的条件或结论。"
+            task = dict(type="prediction", title="辨认复习要点", question=f"下面哪一项与{label}相符？",
+                        options=[excerpt, f"{label}没有提供任何说明"], answer_index=0,
+                        explanation=f"可核对的内容是「{excerpt}」。")
+            if evidence and refs:
+                task["question"] = f"对照{location}，哪一项出现在课件摘录中？"
+        blocks = [task]
     elif kind == "close":
-        introduction = "这一节部分内容待完善。收束时，核对课件给出的规则在什么条件下适用。"
-        statements = [
-            line.strip("；;。") for raw in excerpts for line in _clean_excerpt(raw).splitlines()
-            if re.search(r"按.+(?:存储|编号|访问|遍历)|指向|仅当|当且仅当", line) and len(line) <= 100
-        ]
-        main = statements[0].replace("：按", "按", 1) if statements else node.summary.strip().rstrip("。")
+        introduction = f"回看{location}，指出下面的结论在哪些条件下可以使用。本页部分内容待完善。"
+        main = next((line for excerpt in evidence for line in excerpt.splitlines()
+                     if re.search(r"按.+(?:存储|编号|访问|遍历)|指向|仅当|当且仅当", line) and len(line) <= 100),
+                    source_text[:250]).strip("；;。")
         conclusion = (
             f"结论：{main}。应用到新题时，先把题目的已知条件与课件逐项对照，"
             "再决定能用哪条规则；必要条件缺失时，先解释缺了什么，别直接沿用原例题的结果。"
         )
-        blocks = [dict(type="text", title="这一节的结论", text=conclusion[:1800])]
+        blocks = [dict(type="text", title="这一节的结论", text=conclusion)]
     else:
-        introduction = "这一节部分内容待完善。可以先对照课件，按下面的顺序复习。"
-        blocks = _fact_blocks(node.summary, excerpts)
+        label = "课件摘录" if evidence else "节点要点"
+        introduction = f"回看{location}，找出「{source_text[:35]}」对应的条件。"
+        blocks = _fact_blocks("" if evidence else summary, evidence)
+        readable = next((block for block in blocks if block["type"] == "text"), None)
+        if readable is None:
+            blocks = [dict(type="text", title=label, text=source_text[:1800]), *blocks[:3]]
     page = LessonPage(
         id=f"{kind}-{number}", stage=PAGE_STAGES[kind], kind=kind, title=labels[kind],
         introduction=introduction, sources=refs, blocks=blocks, degraded=True, placeholder=True,
-        review_flags=[("由事实直接拼装" if from_facts else "使用可核对的原文或节点摘要"), f"{_PENDING}：{reason}"],
+        review_flags=[("由事实直接拼装" if from_facts else "使用可核对的原文或节点摘要"), f"W1 L3：{reason}"],
     )
     validate_recovery_page(page)
     return page
@@ -176,28 +195,111 @@ def unavailable_lesson(
                   review_flags=[f"这一节部分内容待完善：{reason}"])
 
 
+_BLOCKS = TypeAdapter(Block)
+
+
+def require_page_content(page: LessonPage) -> LessonPage:
+    if not page.blocks or not page.introduction.strip():
+        raise ValueError("写页必须保留引言和可读的正文块。")
+    return page
+
+
+def _distinct_sentences(text: str) -> str:
+    sentences = re.split(r"(?<=[。！？；])|\n", text)
+    return "\n".join(dict.fromkeys(sentence.strip() for sentence in sentences if sentence.strip()))
+
+
+def _recover_image(image: object, allowed_images: set[tuple[str, int]]) -> bool:
+    if not isinstance(image, dict) or not isinstance(image.get("source"), dict):
+        return False
+    source = image["source"]
+    material, page = source.get("material_id"), source.get("page")
+    if not isinstance(material, str) or type(page) is not int or (material, page) not in allowed_images:
+        return False
+    try:
+        LessonImage.model_validate(image)
+    except ValueError:
+        return False
+    return True
+
+
 def recover_page(
-    drafts: Iterable[LessonPage], goal: str,
-    validate: Callable[[LessonPage], None],
+    drafts: Iterable[tuple[dict, str]], *,
+    kind: LessonPageKind, budget: int | None, node: Node, refs: list[SourceRef],
+    excerpts: list[str], allowed_images: set[tuple[str, int]],
+    prepare: Callable[[dict], LessonPage], validate: Callable[[LessonPage], object],
 ) -> LessonPage | None:
-    for draft in drafts:
-        page = draft.model_copy(deep=True)
-        flags = []
-        page.degraded = True
-        try:
-            validate(page)
-        except ValueError as error:
-            if "claim" not in str(error):
-                continue
-            page.claim = goal[:40]
-            flags.append("本页判断未通过校验，暂用全节目标的前 40 字。")
+    """Repair formatting first, then retry validation on a local copy of each available draft."""
+    from copy import deepcopy
+    from .lesson_quality import page_body_size
+
+    for original, rejected in drafts:
+        draft = deepcopy(original)
+        blocks = draft.get("blocks")
+        if not isinstance(blocks, list):
+            continue
+        safe_blocks = []
+        for raw in blocks:
             try:
-                validate(page)
+                block = _BLOCKS.validate_python(raw)
             except ValueError:
                 continue
-        if page.kind == "demo":
-            flags.append("请复核演示，本页可能只保留可跟做的步骤。")
-        if flags:
-            page.review_flags = list(dict.fromkeys(flags))
-            return page
+            if kind != "hook" or block.type in {"text", "prediction"}:
+                safe_blocks.append(block.model_dump())
+        if kind == "formal":
+            safe_blocks = safe_blocks[:5]
+        if not safe_blocks:
+            continue
+        changes = []
+        local_changes = []
+        if len(safe_blocks) != len(blocks):
+            changes.append("移除不合页型或无法渲染的块")
+        if kind == "hook":
+            intro = draft.get("introduction")
+            if isinstance(intro, str) and len("".join(intro.split())) < 80:
+                intro = intro.rstrip() + "。先把题面给出的对象与条件在纸上逐项记清，再按题意核对选项。答完后回到课件，指出哪条已知条件决定了你的选择。"
+                if len("".join(intro.split())) < 80:
+                    intro += "保留原来的已知信息，想一想把其中一个条件换掉会怎样。"
+                draft["introduction"] = intro
+                local_changes.append("补齐开场复习动作")
+            if not any(block["type"] == "prediction" and re.search(r"[0-9０-９≤≥=<>]|若.+则|(?:没有|仅有).+孩子", block["question"])
+                       for block in safe_blocks):
+                if not any(text.strip() for text in excerpts):
+                    continue
+                safe_blocks = [block for block in safe_blocks if block["type"] != "prediction"]
+                safe_blocks.append(grounded_opening(node, refs, excerpts))
+                changes.append("换成依据课件的具体观察题")
+        seen_titles = set()
+        for index, block in enumerate(safe_blocks, 1):
+            title = block["title"]
+            if title in seen_titles:
+                # Put the qualifier before the original heading so normalization does not erase it.
+                block["title"] = f"要点{index} · {title}"[:80]
+                local_changes.append("区分重复块标题")
+            seen_titles.add(title)
+        draft["blocks"] = safe_blocks
+        images = draft.get("images", [])
+        if isinstance(images, list):
+            draft["images"] = [image for image in images if _recover_image(image, allowed_images)]
+            if len(images) != len(draft["images"]):
+                local_changes.append("移除越界图片引用")
+        try:
+            page = require_page_content(prepare(draft))
+            if budget is not None and page_body_size(page) > budget:
+                page.introduction = _distinct_sentences(page.introduction) or page.introduction
+                for block in page.blocks:
+                    if block.type == "text":
+                        block.text = _distinct_sentences(block.text)
+                if page_body_size(page) > budget:
+                    continue
+                changes.append("去除重复正文，保留完整句")
+            page.degraded = True
+            validate(page)
+        except ValueError:
+            continue
+
+        level = "L2" if local_changes or not changes else "L1"
+        detail = "、".join(changes + local_changes) or "原草稿复验通过"
+        page.review_flags = [*page.review_flags, f"W1 {level}：{rejected}；{detail}"]
+        return page
     return None
