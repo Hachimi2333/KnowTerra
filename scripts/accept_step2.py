@@ -26,6 +26,8 @@ from backend.knowterra.store import Store
 from scripts.lesson_cost import COST_COLUMNS, cost_cells, lesson_cost
 from scripts.lesson_rules import RULES, render_rule_table, verify_rule_sites
 
+RULE_TABLE_SHA256 = "fd4c93a391b9597651dabb55a7b5b386852f70eb799dbfe447368f9b7cb8aad4"
+
 CASES = {
     "seq_order": ("1e74335b1c1448359b64f1d210260ed7", "seq_order"),
     "child_sibling": ("tree-representation", "child-sibling"),
@@ -50,6 +52,8 @@ def preflight(commit, settings, selected, rule_table):
     verify_rule_sites(RULES, root)
     if rule_table.read_text(encoding="utf-8-sig") != render_rule_table(RULES):
         raise SystemExit("规则表与当前注册清单不一致")
+    if sha256(rule_table.read_bytes()).hexdigest() != RULE_TABLE_SHA256:
+        raise SystemExit("规则表哈希与冻结值不一致")
     definitions = {"tree-representation": tree_project(), "binary-tree-traversal": traversal_project()}
     store = Store(settings.database)
     sources = {}
@@ -161,7 +165,12 @@ def capture(name, output, commit):
                 claims=kwargs.get("neighbor_claims") or {}, prior=[p.model_dump(mode="json") for p in kwargs["prior"]],
             )
             try:
-                return original(settings, node, script, beat, previous, **kwargs)
+                result = original(settings, node, script, beat, previous, **kwargs)
+                record = getattr(active, "draft", None)
+                if record and record[1].get("page") == result.id:
+                    record[1]["resolved_locally"] = any(flag.startswith("W2 结构修复") for flag in result.review_flags)
+                    save(*record)
+                return result
             finally:
                 context.clear()
         return page
@@ -199,7 +208,9 @@ def capture(name, output, commit):
             finally:
                 settrace(None)
                 sys.settrace(None)
-        save(output / f"{name}-lesson.json", lesson.model_dump(mode="json"))
+        saved_lesson = lesson.model_dump(mode="json")
+        saved_lesson["generation_stats"] = lesson.generation_stats.model_dump(mode="json")
+        save(output / f"{name}-lesson.json", saved_lesson)
         initial_cache = cache.copy()
         writes = sum("lesson_evidence write " in line for line in cache)
         # Check the real cache lookup a second time locally. No second MaaS run.
@@ -213,13 +224,24 @@ def capture(name, output, commit):
             except AssertionError:
                 cache.append("offline probe missed; no model request sent")
         pages = [record for record in records if "page" in record and "transport_error" not in record]
+        rejected = [record for record in pages if record["rules"] and not record.get("resolved_locally")]
+        structure = [record for record in rejected if any(
+            "validation error" in reason or "JSON" in reason or "Expecting " in reason
+            for reason in record["rules"]
+        )]
+        blocked_stages = {stage: {reason.partition("：")[2]: count for reason, count in lesson.generation_stats.blocked_reasons.items()
+                                  if reason.startswith(stage + "：")}
+                          for stage in ("写页", "练习", "脚本")}
         terminal_stage = (None if entered_writing else
                           ("script" if lesson.generation_stats.script_attempts else "evidence"))
         assert_frozen(commit)
         result = {"node": node_id, "title": node.title, "seconds": round(monotonic() - start, 3),
                   "status": lesson.status.value, "entered_writing": entered_writing, "terminal_stage": terminal_stage,
                   "page_requests": len(pages),
-                  "page_rejections": sum(bool(record["rules"]) for record in pages),
+                  "page_rejections": len(rejected),
+                  "page_structure_rejections": len(structure),
+                  "page_resolved_locally": sum(bool(record.get("resolved_locally")) for record in pages),
+                  "blocked_stages": blocked_stages,
                   "cache": initial_cache, "offline_probe": cache, "cache_writes": writes,
                   "stats": lesson.generation_stats.model_dump(mode="json"),
                   "draft_count": len(records), "commit": commit}

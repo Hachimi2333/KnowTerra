@@ -44,4 +44,4 @@ CLOSE_BLOCKS = [
 
 
 def question_variants(question):
-    return [question, {**question, "question": "沿已确认的边究竟能到哪里？", "options": ["原位置", "左孩子", "右孩子"]}]
+    return [question, {**question, "question": "沿已确认的边找到左孩子，哪项符合图上关系？", "options": ["原位置", "左孩子", "右孩子"]}]

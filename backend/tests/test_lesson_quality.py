@@ -44,7 +44,7 @@ class LessonQualityTests(unittest.TestCase):
         self.assertIn("正文缺少", " ".join(self.check_page(page("formal", [text("记录图上的编号", short)], introduction=short))))
         blocks = [*FORMAL_BLOCKS, text("甲的作用"), text("乙的位置", CLOSE_BLOCKS[0]["text"]),
                   text("丙的位置", CLOSE_BLOCKS[1]["text"])]
-        self.assertIn("最多 5 个", " ".join(self.check_page(page("formal", blocks))))
+        self.assertIn("最多 5 个", " ".join(self.check_page(page("formal", blocks, introduction="对照课件。"))))
 
     def test_demo_rejects_repeated_latex_with_formatting_changes(self):
         formula = {"type": "formula", "title": "式子", "latex": r"\left( i+1\right)", "text": "用于检查。"}
@@ -104,9 +104,9 @@ class LessonQualityTests(unittest.TestCase):
 
     def test_quiz_rewrites_twice_then_generates_replacement_and_hides_original_answer(self):
         question = {
-            "question": "哪个结点有孩子？", "options": ["根", "叶子"],
+            "question": "位置规则里哪个结点有孩子？", "options": ["根", "叶子"],
             "answer_index": 0, "explanation": "根与孩子相连。", "review_page": "formal-2",
-            "feedback": [None, "叶子没有孩子。"],
+            "feedback": ["根可以有孩子。", "叶子没有孩子。"],
         }
         actions = []
 
@@ -116,14 +116,14 @@ class LessonQualityTests(unittest.TestCase):
             if instruction == lesson_generation._QUIZ_AUDIT:
                 content = json.loads(messages[1]["content"])
                 self.assertEqual(set(content), {"题面", "选项"})
-                return json.dumps({"verdicts": verdicts(True, content["题面"] != "下列哪项指向左侧？")})
+                return json.dumps({"verdicts": verdicts(True, content["题面"] != "位置规则里哪项指向左侧？")})
             if instruction.startswith("丢弃此题"):
-                return json.dumps({**question, "question": "下列哪项指向左侧？"})
+                return json.dumps({**question, "question": "位置规则里哪项指向左侧？"})
             return json.dumps(question)
 
         with patch.object(lesson_generation, "complete", side_effect=respond):
-            accepted = lesson_generation._repair_practice_question(Settings(), question, "课节目标", {"formal-2": "定义"})
-        self.assertEqual(accepted.question, "下列哪项指向左侧？")
+            accepted = lesson_generation._repair_practice_question(Settings(), question, "课节目标", {"formal-2": "位置规则与编号关联。"})
+        self.assertEqual(accepted.question, "位置规则里哪项指向左侧？")
         self.assertEqual(sum(action.startswith("重写此题") for action in actions), 2)
         self.assertEqual(sum(action.startswith("丢弃此题") for action in actions), 1)
 
@@ -176,7 +176,8 @@ class LessonQualityTests(unittest.TestCase):
     def test_long_lesson_and_intuition_symbols_are_advisory_only(self):
         intuition = page("intuition", [text("场景", r"用 k=2 继续。 $2i$")], introduction="从一组具体输入开始。")
         long_page = page("demo", [text("例子定位", "甲" * 800)], introduction="乙" * 850)
-        self.assertIn("超过建议预算", " ".join(self.check_page(long_page)))
+        with self.assertRaisesRegex(ValueError, "超过预算"):
+            self.check_page(long_page)
         with self.assertLogs("backend.knowterra.lesson_quality", level="INFO") as logs:
             log_page_advisories([intuition, long_page])
         self.assertIn("超过 520：是", logs.output[0])
@@ -206,7 +207,8 @@ class LessonQualityTests(unittest.TestCase):
         self.assertGreaterEqual(len(hook.introduction), 80)
         self.assertEqual(self.check_page(hook), [])
         demo = page("demo", [text("例子定位", "先把结点的编号写在纸上，每次定位时保留图的原顺序。" * 20)])
-        self.assertIn("超过建议预算", " ".join(self.check_page(demo)))
+        with self.assertRaisesRegex(ValueError, "超过预算"):
+            self.check_page(demo)
         self.assertIn("少于建议的 35 字", " ".join(self.check_page(page("hook", [text("情境补充")], introduction="你在找什么？"))))
         self.assertIn("至少保留一个", " ".join(self.check_page(page("demo", []))))
 class Step2ALegalSampleTests(unittest.TestCase):
@@ -267,9 +269,9 @@ class Step2ALegalSampleTests(unittest.TestCase):
         invalid.blocks[1].steps.append(valid.blocks[1].steps[-1])
         result, _, stats, prompts = self.generate("demo", valid, invalid)
         self.assertEqual(len(result.blocks[1].steps), 8)
-        self.assertEqual(stats.page_retries, 1)
+        self.assertEqual(stats.page_retries, 0)
         self.assertIn(lesson_generation._STEP_COUNT_RULE, prompts[0][0])
-        self.assertIn(lesson_generation._STEP_COUNT_RULE, prompts[1][-1])
+        self.assertTrue(any("保留前 8 步" in flag for flag in result.review_flags))
 
     def test_legal_formal_title_can_describe_a_rule_without_node_name_overlap(self):
         blocks = [{**FORMAL_BLOCKS[0], "title": "递归定义把先根固定成第一件事"}, *FORMAL_BLOCKS[1:]]

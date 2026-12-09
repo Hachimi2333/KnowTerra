@@ -30,7 +30,7 @@ PREDICTION = {"type": "prediction", "title": "预测", "question": "会走向哪
 REF = {"material_id": "course", "page": 6}
 QUIZ = {"question": "编号 2 的左孩子是哪个编号？", "options": ["3", "4", "5"], "answer_index": 1,
         "explanation": "私有练习解析", "review_page": "demo-3",
-        "feedback": ["先定位当前编号", None, "这是右孩子"]}
+        "feedback": ["先定位当前编号", "左孩子的编号等于两倍。", "这是右孩子"]}
 CLAIMS = {
     "hook": "看不到箭头时找孩子会卡住。",
     "formal": "每个位置都对应一个结点编号。",
@@ -74,7 +74,7 @@ class LessonRecoveryTests(unittest.TestCase):
             if action == "demo" and fault == "stream-deadline":
                 raise StreamDeadlineError()
             if action == "demo":
-                draft.update(introduction=DEMO_INTRO, blocks=[text("例子定位", EXAMPLE_TEXT), STEPS, PREDICTION])
+                draft.update(introduction=DEMO_INTRO + "然后专门核对左孩子的编号。", blocks=[text("例子定位", EXAMPLE_TEXT), STEPS, PREDICTION])
                 if fault == "missing-prediction":
                     draft["blocks"].pop()
             if action == "close":
@@ -110,7 +110,7 @@ class LessonRecoveryTests(unittest.TestCase):
     def test_ambiguous_practice_keeps_a_partial_lesson(self):
         lesson = self.generate("two-correct")
         self.assertEqual(lesson.status.value, "partial")
-        self.assertIn("练习唯一解或反馈", lesson.generation_stats.blocked_reasons)
+        self.assertIn("练习：练习唯一解或反馈", lesson.generation_stats.blocked_reasons)
         self.assertFalse(lesson.practice)
 
     def test_failed_hook_keeps_a_grounded_observation_in_partial_lesson(self):
@@ -137,7 +137,7 @@ class LessonRecoveryTests(unittest.TestCase):
         self.assertEqual(lesson.generation_stats.script_attempts, 2)
         self.assertEqual(lesson.generation_stats.page_retries, 0)
         self.assertEqual(lesson.generation_stats.assembly_retries, 0)
-        self.assertEqual(lesson.generation_stats.blocked_reasons, {"微课脚本结构": 1})
+        self.assertEqual(lesson.generation_stats.blocked_reasons, {"脚本：微课脚本结构": 1})
 
     def test_unavailable_model_with_readable_sources_retains_a_source_review_page(self):
         with patch.object(generation, "complete", side_effect=ModelError("请求超时", 504)):
@@ -154,7 +154,7 @@ class LessonRecoveryTests(unittest.TestCase):
         with patch.object(generation, "complete", side_effect=StreamDeadlineError()):
             lesson = generation.generate_lesson(self.settings, "course", self.node, self.materials, {})
         self.assertEqual(lesson.status.value, "partial")
-        self.assertIn("证据流式读取超时", lesson.generation_stats.blocked_reasons)
+        self.assertIn("脚本：证据流式读取超时", lesson.generation_stats.blocked_reasons)
         self.assertTrue(any(not page.placeholder and page.sources for page in lesson.pages))
         self.assertTrue(any("结点按层编号。" in getattr(block, "text", "")
                             for page in lesson.pages for block in page.blocks))
@@ -163,7 +163,7 @@ class LessonRecoveryTests(unittest.TestCase):
         baseline = self.generate(None)
         lesson = self.generate("stream-deadline")
         self.assertEqual(lesson.status.value, "partial")
-        self.assertIn("本页流式读取超时", lesson.generation_stats.blocked_reasons)
+        self.assertIn("写页：本页流式读取超时", lesson.generation_stats.blocked_reasons)
         self.assertEqual([page.id for page in lesson.pages if page.placeholder], ["demo-3"])
         self.assertEqual([page for page in lesson.pages if page.id != "demo-3"],
                          [page for page in baseline.pages if page.id != "demo-3"])
@@ -269,7 +269,7 @@ class LessonRecoveryTests(unittest.TestCase):
         self.assertEqual(provider.call_count, 3)
         self.assertEqual(len(result.practice[0]), 2)
         self.assertTrue(any("正确答案的取值类型少于两种" in flag for flag in result.review_flags))
-        self.assertNotIn("练习组装", stats.blocked_reasons)
+        self.assertNotIn("练习：练习组装", stats.blocked_reasons)
         self.assertEqual(result.status.value, "ready")
 
     def test_score_is_strict_and_does_not_include_answer_fields(self):
@@ -340,7 +340,7 @@ class LessonRecoveryTests(unittest.TestCase):
             store.record_generation("course", "positions", self.generate("close-invalid-type"))
             report = generation_report(path)
         for expected in ("| final_ready_rate | 1 | 2 | 50.0% |", "positions | ready | 1 | 0 | 0 | 0 | 0 | 0",
-                         "positions | partial | 1 | 0 | 2 | 0 | 0 | 1", "讲解页结构 ×3"):
+                         "positions | partial | 1 | 0 | 2 | 0 | 0 | 1", "写页：讲解页结构 ×3"):
             self.assertIn(expected, report)
 
 
@@ -365,7 +365,7 @@ class LessonRecoveryTests(unittest.TestCase):
                 self.assertEqual(lesson.generation_stats.script_attempts, 3)
                 self.assertEqual(lesson.generation_stats.partial_lessons, 1)
                 self.assertEqual(lesson.generation_stats.degraded_pages, 1)
-                self.assertEqual(lesson.generation_stats.blocked_reasons["微课脚本结构"], 3)
+                self.assertEqual(lesson.generation_stats.blocked_reasons["脚本：微课脚本结构"], 3)
                 Node.model_validate({**node.model_dump(), "lesson": lesson})
 
     def test_score_provenance_is_assigned_by_application_and_comparisons_are_opt_in(self):
@@ -508,4 +508,9 @@ class LessonRecoveryTests(unittest.TestCase):
             original = Lesson.model_validate_json(path.read_text(encoding="utf-8"))
             for index, page in enumerate(original.pages):
                 with self.subTest(snapshot=path, page=page.id):
-                    generation.validate_page_quality(page, original.pages[:index], original.goal, None)
+                    from backend.knowterra.lesson_quality import PAGE_BODY_LIMITS, page_body_size
+                    if page_body_size(page) > PAGE_BODY_LIMITS.get(page.kind, float("inf")):
+                        with self.assertRaisesRegex(ValueError, "超过预算"):
+                            generation.validate_page_quality(page, original.pages[:index], original.goal, None)
+                    else:
+                        generation.validate_page_quality(page, original.pages[:index], original.goal, None)

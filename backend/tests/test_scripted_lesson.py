@@ -59,7 +59,7 @@ class ScriptedLessonTests(unittest.TestCase):
                     "question": "另一棵树的左引用指向 P，应怎样找到它？",
                     "options": ["读左引用", "读右引用"], "answer_index": 0,
                     "explanation": "用保存的左孩子地址定位。", "review_page": "demo-3",
-                    "feedback": {"1": "右引用会走向另一侧。"},
+                    "feedback": {"0": "左引用可以定位左侧孩子。", "1": "右引用会走向另一侧。"},
                 }
                 return json.dumps({"practice": [[item, {**item, "question": "左右孩子都有时，有几条下行边？",
                                                          "options": ["2", "1"]}]]})
@@ -76,7 +76,7 @@ class ScriptedLessonTests(unittest.TestCase):
             if action == "close":
                 draft.update(introduction="接下来把观察套到另一张图。", blocks=CLOSE_BLOCKS)
             if action == "demo":
-                draft["introduction"] = DEMO_INTRO
+                draft["introduction"] = DEMO_INTRO + "左引用指向左侧的孩子，左右孩子各自有地址。"
                 draft["blocks"] = [
                     {"type": "text", "title": "旧定义", "text": EXAMPLE_TEXT},
                     {"type": "steps", "title": "沿地址走", "steps": [
@@ -105,7 +105,7 @@ class ScriptedLessonTests(unittest.TestCase):
         self.assertEqual(lesson.pages[2].code.text, "Node *left;")
         self.assertEqual(lesson.practice[0][0].review_page, "demo-3")
         self.assertTrue(any("demo-3：演示页第一块" in flag for flag in lesson.review_flags))
-        self.assertEqual(lesson.practice[0][0].feedback, [None, "右引用会走向另一侧。"])
+        self.assertEqual(lesson.practice[0][0].feedback, ["左引用可以定位左侧孩子。", "右引用会走向另一侧。"])
 
     def test_over_budget_or_uncovered_script_is_rejected_before_writing_pages(self):
         facts = {

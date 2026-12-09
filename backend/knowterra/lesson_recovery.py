@@ -3,6 +3,7 @@
 import re
 import unicodedata
 from collections import defaultdict
+from copy import deepcopy
 from collections.abc import Callable, Iterable
 from threading import Lock
 from pydantic import TypeAdapter
@@ -16,9 +17,10 @@ _PENDING = "生成未完成"
 _STATS_LOCK = Lock()
 
 
-def record_block(stats: GenerationStats, reason: str) -> None:
+def record_block(stats: GenerationStats, stage: str, reason: str) -> None:
+    key = f"{stage}：{reason}"
     with _STATS_LOCK:
-        stats.blocked_reasons[reason] = stats.blocked_reasons.get(reason, 0) + 1
+        stats.blocked_reasons[key] = stats.blocked_reasons.get(key, 0) + 1
 
 
 def record_assembly_retry(stats: GenerationStats) -> None:
@@ -32,7 +34,7 @@ def page_block_reason(error: Exception) -> str:
         ("公式指纹", "公式指纹重复"), ("claim", "页面判断不合规"), ("块标题", "块标题重复"),
         ("形式页", "形式页三要素或块数"), ("收束页", "收束结构"), ("预测关卡", "缺少演示互动"),
         ("单步跟做", "缺少演示步骤"), ("出处", "课件出处"), ("代码", "代码出处"),
-        ("事实", "事实覆盖"), ("引言", "演示页引言格式"),
+        ("事实", "事实覆盖"), ("超过预算", "页面超预算"), ("引言", "演示页引言格式"),
     )
     return next((label for token, label in groups if token in message), "讲解页结构")
 
@@ -137,9 +139,7 @@ def placeholder_page(
               "close": "收束结论与适用范围"}
     evidence = [_clean_excerpt(excerpt) for excerpt in excerpts]
     evidence = [excerpt for excerpt in evidence if excerpt]
-    summary = node.summary.strip() or goal.strip()
-    if not evidence and not summary:
-        raise ValueError("降级页没有可核对的课件原文、节点摘要或本节主张。")
+    summary = (node.summary or "").strip() or goal.strip() or f"回到「{node.title}」核对原始课件。本节内容待核对。"
     location = f"第 {'、'.join(str(page) for page in dict.fromkeys(ref.page for ref in refs))} 页" if refs else "本节出处"
     source_text = (evidence[0] if evidence else summary).splitlines()[0]
     if kind == "hook":
@@ -178,6 +178,15 @@ def placeholder_page(
         introduction=introduction, sources=refs, blocks=blocks, degraded=True, placeholder=True,
         review_flags=[("由事实直接拼装" if from_facts else "使用可核对的原文或节点摘要"), f"W1 L3：{reason}"],
     )
+    from .lesson_quality import PAGE_BODY_LIMITS, page_body_size
+    limit = PAGE_BODY_LIMITS.get(kind)
+    if limit and page_body_size(page) > limit:
+        # A placeholder quotes a short verified passage and leaves the full source in the page links.
+        if kind != "hook":
+            page.blocks = [_BLOCKS.validate_python(dict(type="text", title="课件复习",
+                        text=source_text[:max(45, limit - len(page.introduction) - 12)]))]
+        else:
+            page.introduction = page.introduction[:30]
     validate_recovery_page(page)
     return page
 
@@ -303,3 +312,112 @@ def recover_page(
         page.review_flags = [*page.review_flags, f"W1 {level}：{rejected}；{detail}"]
         return page
     return None
+
+
+def shrink_page(page: LessonPage, limit: int) -> LessonPage:
+    from .lesson_quality import claim_similarity, page_body_size
+
+    if page_body_size(page) <= limit:
+        return page
+    draft = page.model_copy(deep=True)
+    kept = [block for block in draft.blocks if not (
+        block.type == "text" and re.fullmatch(
+            r"(?:补充|注意)[：:]\s*(?:接下来|下面|我们|先).{0,24}(?:一起看看|看下面|进入下一步|继续)[。！]?",
+            block.text.strip()
+        )
+    )]
+    draft.blocks = kept or draft.blocks
+    if page_body_size(draft) > limit:
+        merged = []
+        for block in draft.blocks:
+            previous = next((old for old in merged if old.type == block.type == "text"
+                             and claim_similarity(old.text, block.text) > .75), None)
+            if previous is None:
+                merged.append(block)
+                continue
+            combined = _distinct_sentences(previous.text + "\n" + block.text)
+            if len(combined) <= 1800:
+                previous.text = combined
+            else:
+                merged.append(block)
+        draft.blocks = merged
+    if draft.kind == "demo" and page_body_size(draft) > limit:
+        for block in draft.blocks:
+            if block.type == "steps":
+                for step in block.steps:
+                    parts = re.split(r"(?<=[。！？])", step.text)
+                    step.text = "".join(parts[:2]).strip()
+    if page_body_size(draft) < page_body_size(page):
+        draft.review_flags.append("W2 字数压缩：清理过渡、重复正文或多余步骤解释。")
+    return draft
+
+
+def split_page(page: LessonPage, limit: int) -> tuple[LessonPage, LessonPage] | None:
+    from .lesson_quality import page_body_size
+
+    # Existing schema permits a second page of these kinds only. Keep block order and code-line links intact.
+    if page.kind not in {"formal", "demo"} or len(page.blocks) < 2 or page.trace:
+        return None
+    for position in range(len(page.blocks) - 1, 0, -1):
+        left_blocks, right_blocks = page.blocks[:position], page.blocks[position:]
+        if any(block.type in {"binary-traversal", "lab"} for block in right_blocks):
+            continue
+        first = page.model_copy(update={"blocks": left_blocks, "next_node_id": None}, deep=True)
+        second = page.model_copy(update={
+            "id": f"{page.id}-continued", "blocks": right_blocks,
+            "introduction": "接着对照同一页课件核对后续步骤。", "images": [], "code": None,
+        }, deep=True)
+        if max(page_body_size(first), page_body_size(second)) <= limit:
+            second.review_flags.append(f"W2 拆页续篇：{page.id}")
+            return first, second
+    return None
+
+
+def normalize_failed_draft(draft: dict) -> tuple[dict, list[str]]:
+    fixed = deepcopy(draft)
+    flags = []
+
+    def source_ref(holder):
+        value = holder.get("source")
+        match = re.fullmatch(r"([a-z0-9][a-z0-9_-]{0,47})(?::|#page=)([1-9][0-9]{0,2})", value) if isinstance(value, str) else None
+        if match:
+            holder["source"] = {"material_id": match[1], "page": int(match[2])}
+            flags.append("将字符串出处转换为页引用")
+
+    for holder in [fixed.get("code"), *(fixed.get("images") if isinstance(fixed.get("images"), list) else [])]:
+        if isinstance(holder, dict):
+            source_ref(holder)
+    if not isinstance(fixed.get("blocks"), list):
+        return fixed, flags
+    for index, block in enumerate(fixed["blocks"]):
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "prediction":
+            options = block.get("options")
+            before = block.copy()
+            block.setdefault("title", "先想一想")
+            if "question" not in block:
+                block["question"] = block.get("prompt") or block.get("question_text")
+            if isinstance(options, list):
+                if "answer_index" not in block:
+                    answer = block.get("correct_answer", block.get("answer"))
+                    matches = [i for i, option in enumerate(options) if option == answer]
+                    if len(matches) == 1:
+                        block["answer_index"] = matches[0]
+                answer_index = block.get("answer_index")
+                if not block.get("explanation") and type(answer_index) is int and 0 <= answer_index < len(options):
+                    block["explanation"] = f"本题所求的结果是「{options[answer_index]}」。"
+            if block != before:
+                flags.append("规范预测字段")
+        if block.get("type") == "code" and fixed.get("code") is None:
+            code = {key: block[key] for key in ("source", "source_lines", "text", "notes") if key in block}
+            source_ref(code)
+            if "source" in code and ("source_lines" in code or "text" in code):
+                fixed["code"] = code
+                fixed["blocks"][index] = {"type": "text", "title": block.get("title") or "核对代码",
+                                           "text": "对照本页课件原代码，核对执行步骤。"}
+                flags.append("将代码块转为页级原代码")
+        if block.get("type") == "steps" and isinstance(block.get("steps"), list) and len(block["steps"]) > 8:
+            block["steps"] = block["steps"][:8]
+            flags.append("步骤块保留前 8 步，回看课件核对其余步骤")
+    return fixed, list(dict.fromkeys(flags))

@@ -128,9 +128,8 @@ def practice_issues(groups):
             if BROKEN_QUESTION.search(question["question"]):
                 yield "P0", "R8", f"practice-{index}/{number}", "题干含「改为数字不变」病句"
             feedback = question.get("feedback") or []
-            if len(feedback) != len(question["options"]) or any(not isinstance(item, str) or not item.strip() for i, item in enumerate(feedback)
-                                                                if i != question["answer_index"]):
-                yield "P0", "R8", f"practice-{index}/{number}", "错项反馈缺失"
+            if len(feedback) != len(question["options"]) or any(not isinstance(item, str) or not item.strip() for item in feedback):
+                yield "P0", "R8", f"practice-{index}/{number}", "选项反馈缺失（含正确项）"
 
 
 def page_issues(page, prior=(), *, node_title=None, next_title=None, next_claim=None):

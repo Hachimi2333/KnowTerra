@@ -15,7 +15,7 @@ from .schema import FormulaBlock, LessonPage, LessonQuestion, ShortText, TextBlo
 logger = logging.getLogger(__name__)
 
 # Presentation budgets are advisory. Count rendered prose, titles and answer options.
-PAGE_BODY_LIMITS = {"hook": 150, "formal": 500, "demo": 680, "counter": 540, "close": 220}
+PAGE_BODY_LIMITS = {"hook": 150, "intuition": 300, "formal": 500, "demo": 680, "counter": 540, "transfer": 360, "close": 220}
 LATEX_MARKUP = re.compile(r"\\[A-Za-z]+|\\[()[\]]|(?<!\\)\$[^$]+\$")
 MATH_NOTATION = re.compile(
     LATEX_MARKUP.pattern + r"|[⌊⌋⌈⌉]|"
@@ -120,6 +120,10 @@ def validate_page_quality(
     from .lesson_content import page_issues
 
     warnings = []
+    if limit := PAGE_BODY_LIMITS.get(page.kind):
+        size = page_body_size(page)
+        if size > limit:
+            raise ValueError(f"{page.kind} 页正文 {size} 字，超过预算 {limit} 字。")
     if page.placeholder:
         validate_recovery_page(page, prior)
         return warnings
@@ -127,10 +131,6 @@ def validate_page_quality(
         warnings.append("悬念页引言少于建议的 35 字。")
     if page.kind not in {None, "hook"} and not page.blocks:
         warnings.append("讲解页建议至少保留一个有内容的块。")
-    if limit := PAGE_BODY_LIMITS.get(page.kind):
-        size = page_body_size(page)
-        if size > limit:
-            warnings.append(f"{page.kind} 页正文 {size} 字，超过建议预算 {limit} 字。")
     fallback_claim = page.degraded and page.claim == goal[:40]
     if not fallback_claim and (not page.claim or re.search(r"[？?][」”）)]*$", page.claim.rstrip())):
         warnings.append("本页 claim 宜为陈述句。")
@@ -138,7 +138,7 @@ def validate_page_quality(
         warnings.append("本页 claim 重复全节主张。")
     if prior and not fallback_claim and not prior[-1].degraded:
         similarity = claim_similarity(prior[-1].claim or "", page.claim or "")
-        if similarity >= 0.8:
+        if similarity >= 0.8 and f"W2 拆页续篇：{prior[-1].id}" not in page.review_flags:
             warnings.append(f"本页 claim 与上一页相似度为 {similarity:.3f}，请核对两页的判断是否各有侧重。")
     issues = page_issues(page.model_dump(), [earlier.model_dump() for earlier in prior],
                          node_title=node_title, next_title=next_title, next_claim=next_claim)
