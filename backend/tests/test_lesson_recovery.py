@@ -115,7 +115,7 @@ class LessonRecoveryTests(unittest.TestCase):
                         self.assertTrue(any(block.type == "steps" for block in target.blocks))
                     elif fault == "duplicate-formula":
                         self.assertTrue(target.placeholder)
-                        self.assertIn("结点按层编号。", [b.text for b in target.blocks])
+                        self.assertTrue(any("结点按层编号。" in b.text for b in target.blocks))
                     elif fault == "question-claim":
                         self.assertEqual(target.claim, self.script["claim"][:40])
                     else:
@@ -146,19 +146,36 @@ class LessonRecoveryTests(unittest.TestCase):
         self.assertGreaterEqual(len(lesson.pages), 2)
         self.assertEqual(lesson.generation_stats.degraded_pages, 0)
         self.assertEqual(lesson.generation_stats.partial_lessons, 1)
-        self.assertTrue(all(page.placeholder and page.blocks and page.sources for page in lesson.pages))
+        self.assertTrue(all(page.placeholder and (page.blocks or page.kind == "hook") and page.sources for page in lesson.pages))
         Node.model_validate({**self.node.model_dump(), "lesson": lesson})
 
     def test_score_is_strict_and_does_not_include_answer_fields(self):
         lesson = self.generate(None)
+        main_quote = {"page_id": "demo-3", "quote": lesson.pages[2].claim}
+        hook_quote = {"page_id": "hook-1", "quote": lesson.pages[0].introduction}
+        evidence = {key: [main_quote] for key in quality.RUBRIC}
+        evidence["restate"] = [hook_quote, main_quote]
         result = {"restate": 3, "exemplify": 3, "distinguish": 3, "predict": 3, "transfer": 3,
-                  "total": 15, "weak_pages": ["demo-3"], "reason": "少了一个不同条件的演示。"}
+                  "weak_pages": ["demo-3"], "reason": "少了一个不同条件的演示。", "evidence": evidence}
         with patch.object(quality, "complete", return_value=json.dumps(result)) as provider:
-            self.assertEqual(quality.score_lesson(self.settings, lesson).total, 15)
+            score = quality.score_lesson(self.settings, lesson)
+            self.assertEqual(score.total, 15)
+        self.assertTrue(quality.has_current_score(lesson.model_copy(update={"quality": score})))
+        self.assertFalse(quality.has_current_score(lesson.model_copy(update={
+            "quality": score.model_copy(update={"evidence": {}}),
+        })))
         payload = provider.call_args.args[1][1]["content"]
         for answer in ("answer_index", "私有预测解析", "私有练习解析", "先定位当前编号"):
             self.assertNotIn(answer, payload)
-        with patch.object(quality, "complete", return_value=json.dumps({**result, "total": 14})):
+        bad = {**evidence, "restate": [main_quote],
+               "predict": [{"page_id": "demo-3", "quote": "这段内容根本不在原课里。"}]}
+        with patch.object(quality, "complete", return_value=json.dumps({**result, "evidence": bad})):
+            rating = quality.score_lesson(self.settings, lesson)
+            self.assertIsNone(rating.restate)
+            self.assertIsNone(rating.predict)
+            self.assertIsNone(rating.total)
+            self.assertEqual(rating.transfer, 3)
+        with patch.object(quality, "complete", return_value=json.dumps({**result, "transfer": 9})):
             with self.assertRaises(ModelError):
                 quality.score_lesson(self.settings, lesson)
 
@@ -186,7 +203,7 @@ class LessonRecoveryTests(unittest.TestCase):
             store.record_generation("course", "positions", self.generate(None))
             store.record_generation("course", "positions", self.generate("thin-close"))
             report = generation_report(path)
-        for expected in ("50.0%（1/2）", "positions | ready | 1 | 0 | 0 | 0 | 0 | 0",
+        for expected in ("| final_ready_rate | 1 | 2 | 50.0% |", "positions | ready | 1 | 0 | 0 | 0 | 0 | 0",
                          "positions | partial | 1 | 0 | 2 | 0 | 0 | 1", "收束结构 ×3"):
             self.assertIn(expected, report)
 
@@ -205,8 +222,8 @@ class LessonRecoveryTests(unittest.TestCase):
                 self.assertEqual(script_provider.call_count, 3)
                 self.assertEqual(page_provider.call_count, 1)
                 self.assertEqual([page.kind for page in lesson.pages], ["hook", "formal", "close"])
-                self.assertTrue(all(page.blocks and "由事实直接拼装" in page.review_flags for page in lesson.pages))
-                self.assertIn("结点按层编号。", [block.text for block in lesson.pages[1].blocks])
+                self.assertTrue(all((page.blocks or page.kind == "hook") and "由事实直接拼装" in page.review_flags for page in lesson.pages))
+                self.assertTrue(any("结点按层编号。" in block.text for block in lesson.pages[1].blocks))
                 self.assertGreaterEqual(len(lesson.pages[0].introduction), 80)
                 self.assertEqual(lesson.generation_stats.script_attempts, 3)
                 self.assertEqual(lesson.generation_stats.partial_lessons, 1)

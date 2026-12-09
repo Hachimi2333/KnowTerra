@@ -19,7 +19,7 @@ from .lab_generation import generate_lab, lab_kind
 from .lesson_generation import generate_lesson
 from .lesson_queue import LessonQueue
 from .model import ROOT, ModelError, Settings, generate_project, tutor_answer
-from .quality import regenerate_page, score_lesson
+from .quality import has_current_score, regenerate_page, score_lesson
 from .schema import (
     BinaryTraversalBlock,
     ChatTurn,
@@ -113,6 +113,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     ]
                 if node_model.lesson:
                     node["lesson"]["practice_count"] = len(node["lesson"].pop("practice"))
+                    if not has_current_score(node_model.lesson):
+                        node["lesson"]["quality"] = None
                     for page, page_model in zip(node["lesson"]["pages"], node_model.lesson.pages, strict=True):
                         page["blocks"] = blocks_payload(page_model.blocks)
                     node["can_generate_lab"] = bool(
@@ -460,7 +462,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         row = get_project_row(project_id)
         node, _ = get_node(definition_of(row), node_id)
         if (node.lesson is None or node.lesson.source != "scripted" or not settings.scripted_lessons
-                or node.lesson.quality or node.lesson.status != LessonStatus.ready):
+                or has_current_score(node.lesson) or node.lesson.status != LessonStatus.ready):
             return
         original = node.lesson.model_dump_json()
         try:
@@ -608,12 +610,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         node, _ = get_node(definition_of(row), node_id)
         if node.lesson is None:
             raise HTTPException(404, "这个节点还没有生成讲解。")
-        if (node.lesson.quality is None and node.lesson.status == LessonStatus.ready and settings.configured
+        if (not has_current_score(node.lesson) and node.lesson.status == LessonStatus.ready and settings.configured
                 and settings.scripted_lessons and node.lesson.source == "scripted"):
             schedule_quality(project_id, node_id)
-        score = node.lesson.quality
         return {"status": node.lesson.status, "source": node.lesson.source,
-                "quality": score if score and score.source == node.lesson.source else None,
+                "quality": node.lesson.quality if has_current_score(node.lesson) else None,
                 "review_flags": node.lesson.review_flags}
 
     @app.post("/api/projects/{project_id}/nodes/{node_id}/lesson/pages/{page_id}/regenerate")

@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from backend.knowterra.model import Settings
-from backend.knowterra.schema import GenerationStats, Lesson, LessonQuality, QUALITY_DIMENSIONS
+from backend.knowterra.schema import GenerationStats, LessonQuality, QUALITY_DIMENSIONS
 
 
 def _percentiles(values: list[int]) -> tuple[float, float] | None:
@@ -29,11 +29,12 @@ def generation_report(
     path: Path | None, quality_dir: Path | None = None, *, lesson_dir: Path | None = None,
 ) -> str:
     lessons = {
-        file.stem: Lesson.model_validate_json(file.read_text(encoding="utf-8"))
+        file.stem: json.loads(file.read_text(encoding="utf-8"))
         for file in sorted(lesson_dir.glob("*.json"))
     } if lesson_dir else {}
     if lesson_dir:
-        rows = [(name, lesson.status.value, lesson.generation_stats) for name, lesson in lessons.items()]
+        rows = [(name, lesson.get("status", "ready"), GenerationStats.model_validate(lesson.get("generation_stats", {})))
+                for name, lesson in lessons.items()]
     else:
         if path is None or not path.is_file():
             raise FileNotFoundError(f"找不到统计数据库：{path}")
@@ -82,7 +83,7 @@ def generation_report(
         rate = f"{count / total:.1%}" if total else "—"
         output.append(f"| {name} | {count} | {total} | {rate} |")
     latency = _percentiles(times)
-    values = [f"{value:g}" for value in latency] if latency else ["—", "—"]
+    values = [f"{value:.6f}".rstrip("0").rstrip(".") for value in latency] if latency else ["—", "—"]
     output.extend(["", "| 生成耗时 ms（不含评分，包含端点的线性插值） | p50 | p95 |",
                    "|---|---:|---:|", f"| 全部可核算记录 | {values[0]} | {values[1]} |",
                    "", "| 节点 | status | 脚本请求 | 脚本重试 | 单页重试 | 组装重试 | 二级降级页 | 部分节 | 生成耗时 ms | 命中闸门 |",
@@ -91,9 +92,12 @@ def generation_report(
         output.extend(["", "| 样本 | 页数 | 页 ID | 标题 | 引言字符（含空白） | 内容块数 |",
                        "|---|---:|---|---|---:|---:|"])
         for name, lesson in lessons.items():
-            for page in lesson.pages:
-                title = page.title.replace("|", "｜").replace("\n", " ")
-                output.append(f"| {name} | {len(lesson.pages)} | {page.id} | {title} | {len(page.introduction)} | {len(page.blocks)} |")
+            pages = lesson["pages"]
+            for page in pages:
+                # Use the raw stored string. Model parsing may strip leading/trailing whitespace.
+                title = page["title"].replace("|", "｜").replace("\n", " ")
+                output.append(f"| {name} | {len(pages)} | {page['id']} | {title} | "
+                              f"{len(page['introduction'])} | {len(page.get('blocks', []))} |")
     if quality_dir is not None:
         scores = {"scripted": [], "legacy": [], "builtin": []}
         unverified = 0

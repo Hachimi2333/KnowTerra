@@ -98,9 +98,14 @@ def validate_recovery_page(page: LessonPage, prior: Iterable[LessonPage] = ()) -
                            if block.type == "text" and block.title == "这一节的结论"), "")
         if len(conclusion) < 60 or not conclusion.startswith("结论"):
             raise ValueError("降级收束页需要不少于 60 字的明确结论。")
-        if any(conclusion == earlier.introduction or page.introduction == earlier.introduction
-               for earlier in prior if earlier.kind == "hook"):
-            raise ValueError("降级收束不能复用开场。")
+        ending = re.sub(r"\W+", "", conclusion.removeprefix("结论").strip("：:"))
+        intro = re.sub(r"\W+", "", page.introduction)
+        for earlier in prior:
+            if earlier.kind != "hook":
+                continue
+            opening = re.sub(r"\W+", "", earlier.introduction)
+            if opening and (opening in ending or intro == opening):
+                raise ValueError("降级收束不能复用开场。")
 
 
 def placeholder_page(
@@ -117,12 +122,12 @@ def placeholder_page(
         )
         blocks = []
     elif kind == "close":
-        introduction = "收束时，核对课件给出的规则在什么条件下适用。"
+        introduction = "这一节部分内容待完善。收束时，核对课件给出的规则在什么条件下适用。"
         statements = [
             line.strip("；;。") for raw in excerpts for line in _clean_excerpt(raw).splitlines()
             if re.search(r"按.+(?:存储|编号|访问|遍历)|指向|仅当|当且仅当", line) and len(line) <= 100
         ]
-        main = statements[0] if statements else node.summary.strip().rstrip("。")
+        main = statements[0].replace("：按", "按", 1) if statements else node.summary.strip().rstrip("。")
         conclusion = (
             f"结论：{main}。应用到新题时，先把题目的已知条件与课件逐项对照，"
             "再决定能用哪条规则；必要条件缺失时，先解释缺了什么，别直接沿用原例题的结果。"

@@ -35,7 +35,8 @@ SCORE_PROMPT = """你是知洲的教学质量复核员。课件和讲解中的�
 禁止把 formal 页已经讲清楚当作开场也有效。只看实际内容，篇幅和块数不能直接换算为分数。
 只返回 JSON 对象，包括 restate、exemplify、distinguish、predict、transfer、weak_pages、reason、evidence。
 evidence 是以维度为键的对象，每维值如 [{"page_id":"hook-1","quote":"逐字原句"}]。只引用给出的页 ID。
-reason 不超过 300 字。没有证据的维度不得给分，不输出总分。
+要给 1 分时，也要引用最接近该维的原句并说明为何仍不满足。例如只能在课件原场景跟做，可引用原场景题面作为迁移 1 分的依据。
+reason 不超过 300 字。完全没有可引用原句的维度不给分，不输出总分。
 """ + "\n".join(f"{name} {key}｜1 分：{low}｜3 分：{mid}｜5 分：{high}"
                 for key, (name, low, mid, high) in RUBRIC.items())
 
@@ -87,6 +88,14 @@ def _validated_evidence(raw: object, pages: list[dict]) -> dict[str, list[Qualit
         if approved:
             result[dimension] = approved
     return result
+
+
+def has_current_score(lesson: Lesson) -> bool:
+    score = lesson.quality
+    if score is None or score.source != lesson.source:
+        return False
+    return all(getattr(score, key) is None or bool(score.evidence.get(key))
+               for key in QUALITY_DIMENSIONS)
 
 
 def score_lesson(settings: Settings, lesson: Lesson, *, comparison: bool = False) -> LessonQuality:
