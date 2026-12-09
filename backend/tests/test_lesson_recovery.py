@@ -194,6 +194,19 @@ class LessonRecoveryTests(unittest.TestCase):
         self.assertEqual([p.model_dump_json() for p in original.pages[:-1]],
                          [p.model_dump_json() for p in result.pages[:-1]])
         self.assertNotEqual(result.pages[-1].model_dump_json(), original.pages[-1].model_dump_json())
+        with (
+            patch.object(quality, "complete", return_value=json.dumps({
+                **payload, "introduction": "参照课件第 3 页，用 i <= n 核对编号。",
+            })),
+            self.assertLogs("backend.knowterra.quality", level="WARNING") as log,
+        ):
+            with_advisories = quality.regenerate_page(
+                self.settings, original, "close-4", node=self.node, materials=self.materials,
+            )
+        for rule in ("R5", "R6"):
+            self.assertTrue(any(flag.startswith(rule) for flag in with_advisories.pages[-1].review_flags))
+            self.assertTrue(any(flag.startswith(f"close-4：{rule}") for flag in with_advisories.review_flags))
+            self.assertTrue(any(f"close-4：{rule}" in message for message in log.output))
         with patch.object(quality, "complete", return_value=json.dumps({**payload, "claim": "怎么找？"})):
             with self.assertRaisesRegex(ModelError, "原页已保留"):
                 quality.regenerate_page(self.settings, original, "close-4")

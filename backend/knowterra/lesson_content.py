@@ -9,7 +9,6 @@ from .lesson_quality import claim_similarity, normalized_text
 
 MINIMUMS = {"hook": 90, "formal": 260, "demo": 320, "counter": 260, "close": 90}
 GENERIC = re.compile(r"^(?:①|②|③)?(?:这是)?(?:是什么|为什么(?:需要(?:它)?)?|怎么(?:做)?|定义|概念|背景|作用|(?:边界|适用|成立)?条件|总结|注意(?:事项)?|补充|说明|其他)(?:[：:·].*|[？?]?)$")
-TITLE_MARKERS = re.compile(r"是什么|为什么|怎么|定义|概念|背景|作用|条件|总结|注意|补充|说明|其他")
 META_ONLY = re.compile(r"^(?:(?:边界|适用|成立|常见)?(?:条件|误区|错误|注意事项|说明|补充)|与|和|及)+$")
 FORMAL = (
     ("定义", r"是(?:指|把|一种|由|用|按)?|指向|表示|称为|存入|依次|编号"),
@@ -54,15 +53,25 @@ def prose_fields(page):
 
 def is_generic_title(title, node_title=None):
     title = title.strip().strip("「」【】")
-    key = normalized_text(node_title or "")
-    width = min(len(key), 2)
     normalized = normalized_text(title)
     generic = GENERIC.fullmatch(title)
-    if (generic and not re.search(r"[：:·]", title)) or META_ONLY.fullmatch(normalized):
+    if not generic:
+        return bool(META_ONLY.fullmatch(normalized))
+    if not re.search(r"[：:·]", title):
         return True
-    if width and any(key[index:index + width] in normalized for index in range(len(key) - width + 1)):
-        return False
-    return bool(generic or (key and TITLE_MARKERS.search(title)))
+    key = normalized_text(node_title or "")
+    width = min(len(key), 2)
+    return not width or not any(key[index:index + width] in normalized for index in range(len(key) - width + 1))
+
+
+def prose_advisories(page):
+    for field in dict.fromkeys(prose_fields(page)):
+        if match := RAW_MATH.search(LATEX_SPAN.sub("", field)):
+            yield "R5", f"正文含数学符号「{match.group()}」，请移入 formula 块"
+        if RAW_SPACE.search(field):
+            yield "R5", "数字与变量之间有多余空格"
+        if match := PAGE_REFERENCE.search(field):
+            yield "R6", f"正文引用「{match.group()}」，请描述实际内容"
 
 
 def normalize_math_text(text: str) -> str:
@@ -159,12 +168,8 @@ def page_issues(page, prior=(), *, node_title=None, next_title=None, next_claim=
         if match := TEMPLATE.search(field) or DEGRADED_TEXT.search(field) or OCR.search(field):
             excerpt = field[match.start():].strip().splitlines()[0][:100]
             yield "P0", "R4", pid, f"残句或模板「{excerpt}」"
-        if match := RAW_MATH.search(LATEX_SPAN.sub("", field)):
-            yield "P0", "R5", pid, f"正文含数学符号「{match.group()}」，请移入 formula 块"
-        if RAW_SPACE.search(field):
-            yield "P1", "R5", pid, "数字与变量之间有多余空格"
-        if match := PAGE_REFERENCE.search(field):
-            yield "P0", "R6", pid, f"正文引用「{match.group()}」，请描述实际内容"
+    for rule, reason in prose_advisories(page):
+        yield "ADVISORY", rule, pid, reason
     if kind == "close" and page.get("next_node_id"):
         guide = texts[-1]["text"] if len(texts) >= 2 else ""
         quoted = re.search(r"[「《](.{2,80})[」》]", guide)

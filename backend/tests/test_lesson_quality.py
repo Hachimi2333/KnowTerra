@@ -216,3 +216,113 @@ class LessonQualityTests(unittest.TestCase):
             self.check_page(page("hook", [text("情境补充")], introduction="你在找什么？"))
         with self.assertRaisesRegex(ValueError, "至少需要一个"):
             self.check_page(page("demo", []))
+class Step2ALegalSampleTests(unittest.TestCase):
+    def setUp(self):
+        self.source = {"material_id": "ppt", "page": 6}
+        self.node = Node(id="positions", title="完全二叉树的顺序存储", summary="用编号定位结点。",
+                         source_refs=[self.source])
+        self.script_goal = "学会解释编号为何能够保存父子关系。"
+
+    def validate(self, target, prior=()):
+        lesson_generation._validate_page_action(target, self.node)
+        return validate_page_quality(target, list(prior), self.script_goal, None, node_title=self.node.title)
+
+    def generate(self, kind, accepted, rejected=None):
+        from backend.knowterra.lesson_script import Beat, LessonScript
+        from backend.knowterra.schema import GenerationStats
+
+        beat = Beat(action=kind, purpose="讲清当前要点。", source_refs=[self.source])
+        script = LessonScript.model_construct(claim=self.script_goal, next_node_id=None)
+        flags = []
+        stats = GenerationStats()
+        prompts = []
+
+        def respond(_settings, messages):
+            prompts.append(tuple(msg["content"] for msg in messages))
+            draft = rejected if rejected is not None and len(prompts) == 1 else accepted
+            return json.dumps({**draft.model_dump(), "fact_ids": []})
+
+        with patch.object(lesson_generation, "complete", side_effect=respond):
+            result = lesson_generation.generate_page(
+                Settings(), self.node, script, beat, None, number=1, sources=[], facts=[],
+                snippets={("ppt", 6): "结点按层编号。"}, images={}, neighbors={}, prior=[], review_flags=flags, stats=stats,
+            )
+        self.assertFalse(result.degraded)
+        self.assertFalse(result.placeholder)
+        return result, flags, stats, prompts
+
+    def test_legal_hook_without_optional_blocks(self):
+        self.assertEqual(self.validate(page("hook", [])), [])
+
+    def test_legal_hook_text_block_after_wrong_block_type(self):
+        valid = page("hook", [text("试着在格子里定位")])
+        invalid = page("hook", [{"type": "formula", "title": "表达式", "text": "关系", "latex": "2i"}])
+        result, _, stats, prompts = self.generate("hook", valid, invalid)
+        self.assertEqual(result.blocks[0].type, "text")
+        self.assertEqual(stats.page_retries, 1)
+        self.assertIn(lesson_generation._HOOK_BLOCK_RULE, prompts[0][0])
+        self.assertIn(lesson_generation._HOOK_BLOCK_RULE, prompts[1][-1])
+
+    def test_legal_demo_with_eight_steps(self):
+        steps = {"type": "steps", "title": "沿位置核对", "steps": [
+            {"title": f"核对格子 {i}", "text": f"把纸条放入编号 {i} 的格子后留在原位。"} for i in range(1, 9)
+        ]}
+        prediction = {"type": "prediction", "title": "核对缺位", "question": "左槽为空还能走吗？",
+                      "options": ["能", "不能"], "answer_index": 1, "explanation": "没有结点可达。"}
+        valid = page("demo", [text("案例输入"), steps, prediction])
+        invalid = valid.model_copy(deep=True)
+        invalid.blocks[1].steps.append(valid.blocks[1].steps[-1])
+        result, _, stats, prompts = self.generate("demo", valid, invalid)
+        self.assertEqual(len(result.blocks[1].steps), 8)
+        self.assertEqual(stats.page_retries, 1)
+        self.assertIn(lesson_generation._STEP_COUNT_RULE, prompts[0][0])
+        self.assertIn(lesson_generation._STEP_COUNT_RULE, prompts[1][-1])
+
+    def test_legal_formal_title_can_describe_a_rule_without_node_name_overlap(self):
+        blocks = [{**FORMAL_BLOCKS[0], "title": "递归定义把先根固定成第一件事"}, *FORMAL_BLOCKS[1:]]
+        self.assertEqual(self.validate(page("formal", blocks)), [])
+
+    def test_legal_formal_titles_pass_retry_and_rule_has_examples(self):
+        valid = page("formal", FORMAL_BLOCKS)
+        invalid = page("formal", [{**FORMAL_BLOCKS[0], "title": "是什么"}, *FORMAL_BLOCKS[1:]])
+        _, _, stats, prompts = self.generate("formal", valid, invalid)
+        self.assertEqual(stats.page_retries, 1)
+        for prompt in (prompts[0][0], prompts[1][-1]):
+            self.assertIn("结点编号就是数组下标", prompt)
+            self.assertIn("普通二叉树要给缺失位置留空槽", prompt)
+
+    def test_legal_formal_math_and_page_reference_are_flagged_once_without_retry(self):
+        valid = page("formal", FORMAL_BLOCKS,
+                     introduction=FORMAL_INTRO + "参考课件第 6 页，先核对 i <= n，再取 ⌊i/2⌋。")
+        with self.assertLogs("backend.knowterra.lesson_generation", level="WARNING") as log:
+            result, flags, stats, prompts = self.generate("formal", valid)
+        self.assertEqual(stats.page_retries, 0)
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("i ≤ n", result.introduction)
+        for rule, snippet in [("R5", "数学符号"), ("R6", "课件第 6 页")]:
+            self.assertEqual(sum(w.startswith(rule) and snippet in w for w in result.review_flags), 1)
+            self.assertEqual(sum(f"：{rule}" in w and snippet in w for w in flags), 1)
+            self.assertEqual(sum(f"：{rule}" in w and snippet in w for w in log.output), 1)
+
+    def test_legal_distinct_formulas_can_share_the_same_source(self):
+        formulas = [
+            {"type": "formula", "title": "左槽下标", "latex": "2i", "text": "使用左槽位置。"},
+            {"type": "formula", "title": "右槽下标", "latex": "2i+1", "text": "使用右槽位置。"},
+        ]
+        self.assertEqual(self.validate(page("formal", [*FORMAL_BLOCKS, *formulas], sources=[self.source])), [])
+
+    def test_legal_close_changes_wording_and_retains_conditions(self):
+        self.assertEqual(self.validate(page("close", CLOSE_BLOCKS, "原有槽位决定哪些访问还有效。")), [])
+
+    def test_legal_adjacent_claims_cover_different_learning_actions(self):
+        prior = page("hook", [], "只记纸条的出现顺序会丢掉图上的连线。")
+        valid = page("formal", FORMAL_BLOCKS, "记录空槽就能保留后续结点原来的位置。")
+        self.assertEqual(self.validate(valid, [prior]), [])
+
+    def test_legal_quiz_has_exactly_one_correct_option(self):
+        question = LessonQuestion.model_validate({
+            "question": "编号 4 的左槽下标是多少？", "options": ["6", "8", "9", "10"],
+            "answer_index": 1, "explanation": "左槽下标是结点编号的两倍。", "review_page": "formal-2",
+            "feedback": ["没有代入正确编号。", None, "这是右槽下标。", "多算了两个位置。"],
+        })
+        validate_quiz_verdicts(question, verdicts(False, True, False, False))

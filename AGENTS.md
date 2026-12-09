@@ -67,6 +67,10 @@ Optional environment variables (configured via root `.env`, copied from `.env.ex
 
 ---
 
+## Lesson validation
+
+Task-book hard constraint 8 applies to every lesson-generation BLOCK rule. When adding or tightening a rule, add a paired positive regression test that executes the rule on a known-valid sample and asserts it passes. Keep the invalid-sample test to verify that the rule still blocks the intended case.
+
 ## Git Workflow
 
 - Active initial v1 development is currently consolidated on `main`.

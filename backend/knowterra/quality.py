@@ -1,15 +1,18 @@
 """Model-based review of a lesson, using only material visible before answering."""
 
 import json
+import logging
 
 from .model import ModelError, Settings, complete, decode_object
-from .lesson_content import normalize_page_math, page_issues
+from .lesson_content import normalize_page_math, prose_advisories
 from .lesson_generation import _validate_page_action, _validate_practice
 from .lesson_quality import validate_page_quality
 from .schema import (
     QUALITY_DIMENSIONS, FormulaBlock, Lesson, LessonPage, LessonQuality, Node, QualityQuote, TextBlock,
 )
 from .store import MaterialRecord
+
+logger = logging.getLogger(__name__)
 
 RUBRIC = {
     "restate": ("复述", "开场只有主题或术语，读后难以说出结论。",
@@ -187,9 +190,12 @@ def regenerate_page(
                 raise ValueError("该块包含结构化内容，请保留原样。")
             candidate["blocks"][index]["text"] = content
         raw_page = LessonPage.model_validate(candidate)
-        if errors := [reason for level, rule, _, reason in page_issues(raw_page.model_dump())
-                      if level == "P0" and rule == "R5"]:
-            raise ValueError("；".join(errors))
+        advisories = list(dict.fromkeys(
+            f"{rule} {reason}" for rule, reason in prose_advisories(raw_page.model_dump())
+        ))
+        candidate["review_flags"] = [
+            flag for flag in raw_page.review_flags if not flag.startswith(("R5 ", "R6 "))
+        ] + advisories
         normalize_page_math(candidate)
         replacement = LessonPage.model_validate(candidate)
         # Keep all original media metadata. Verify code against the supplied source text.
@@ -208,7 +214,7 @@ def regenerate_page(
             next_title = (neighbors or {}).get(page.next_node_id)
             warnings = validate_page_quality(page, pages[:index], goal, next_title, node_title=node.title if node else None)
             if page.id == page_id:
-                flags.extend(f"{page.id}：{warning}" for warning in warnings)
+                flags.extend(f"{page.id}：{warning}" for warning in dict.fromkeys(warnings + advisories))
         checked = Lesson.model_validate({**lesson.model_dump(), "pages": pages, "review_flags": flags, "quality": None})
         _validate_practice(checked)
         if node:
@@ -217,6 +223,8 @@ def regenerate_page(
         retained = [page.model_dump_json() for page in checked.pages if page.id != page_id]
         if originals != retained:
             raise ValueError("重写改变了其他页。")
+        for warning in advisories:
+            logger.warning("微课待复核 %s：%s", page_id, warning)
         return checked
     except ValueError as error:
         raise ModelError(f"单页重写未通过校验，原页已保留。{str(error)[:300]}") from error
