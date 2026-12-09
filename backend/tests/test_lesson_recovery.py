@@ -255,6 +255,30 @@ class LessonRecoveryTests(unittest.TestCase):
             self.assertEqual(len(cache), 3)
             self.assertEqual(len(set(cache)), 1)
 
+    def test_same_answer_type_remains_advisory_after_independent_validation(self):
+        lesson = self.generate(None).model_copy(update={"practice": []})
+        quiz = {**QUIZ, "options": ["3", "4", "5"]}
+        second = {**quiz, "question": "编号 5 的左孩子编号是多少？", "options": ["9", "10", "11"]}
+        script = generation.LessonScript.model_validate(self.script)
+        stats = generation.GenerationStats()
+
+        def response(_settings, messages):
+            if messages[0]["content"] == generation._QUIZ_AUDIT:
+                return json.dumps({"verdicts": [
+                    {"correct": False, "basis": "不等于两倍。"},
+                    {"correct": True, "basis": "等于结点编号的两倍。"},
+                    {"correct": False, "basis": "这是右孩子。"},
+                ]})
+            return json.dumps({"practice": [[quiz, second]]})
+
+        with patch.object(generation, "complete", side_effect=response) as provider:
+            result = generation._generate_scripted_practice(self.settings, script, lesson, stats)
+        self.assertEqual(provider.call_count, 3)
+        self.assertEqual(len(result.practice[0]), 2)
+        self.assertTrue(any("正确答案的取值类型少于两种" in flag for flag in result.review_flags))
+        self.assertNotIn("练习组装", stats.blocked_reasons)
+        self.assertEqual(result.status.value, "ready")
+
     def test_score_is_strict_and_does_not_include_answer_fields(self):
         lesson = self.generate(None)
         main_quote = {"page_id": "demo-3", "quote": lesson.pages[2].claim}

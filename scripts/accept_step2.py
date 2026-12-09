@@ -10,6 +10,7 @@ import logging
 from pathlib import Path
 import subprocess
 import sys
+import traceback
 from time import monotonic
 from threading import Lock, local, settrace
 from unittest.mock import patch
@@ -76,7 +77,7 @@ def capture(name, output, commit):
         def call(config, messages):
             prompt = messages[0]["content"]
             phase = "script-0" if script else (
-                "evidence-0" if prompt == generation.EXTRACTION else context.get("page", "practice-0")
+                "evidence-0" if prompt.startswith(generation.EXTRACTION) else context.get("page", "practice-0")
             )
             with lock:
                 attempt_counts[phase] += 1
@@ -84,6 +85,8 @@ def capture(name, output, commit):
             path = directory / f"{phase}-attempt{number}.json"
             metadata = {"stage": phase, "model": config.model, "commit": commit, "rules": [],
                         **(context if not script and "page" in context else {})}
+            if phase == "practice-0":
+                metadata["request"] = {"system": prompt, "input": messages[1]["content"]}
             active.draft = (path.with_suffix(".meta.json"), metadata)
             start = monotonic()
             try:
@@ -131,6 +134,8 @@ def capture(name, output, commit):
                 reason = str(error)
                 if reason not in info["rules"]:
                     info["rules"].append(reason)
+                    if frame.f_code.co_name == "_generate_scripted_practice":
+                        info["traceback"] = "".join(traceback.format_exception(*arg))
                     save(path, info)
         return trace
 

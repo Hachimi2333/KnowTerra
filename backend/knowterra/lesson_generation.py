@@ -659,8 +659,8 @@ def _generate_scripted_practice(
     allowed_pages = {page.id: f"{page.title}。{page.claim}" for page in pages if page.kind not in {"hook", "close"}}
     messages = [
         {"role": "system", "content": "为已经写完的微课生成 2 组迁移测验，每组 2 题。"
-         "组内正确项必须属于不同取值类型。第一题正确项是纯数字，第二题正确项是术语、结点名或明确的动作。"
-         "同组不能有 60% 或更多正确项文本相同。"
+         "每题必须独立可解且只有一个正确选项。同组优先考查不同的动作或判断。"
+         "合适时混合数字、术语和动作类答案；题目本身决定答案的形式。"
          "只返回 JSON 对象，practice 字段是分组的二维题目数组。" + _PRACTICE_FORMAT},
         {"role": "user", "content": json.dumps({
             "主张": script.claim, "可回跳讲解": allowed_pages,
@@ -685,9 +685,16 @@ def _generate_scripted_practice(
                 groups = [[next(validated) for _ in range(size)] for size in group_sizes]
             prepared = Lesson.model_validate({**lesson.model_dump(), "practice": groups})
             _validate_practice(prepared)
-            violations = list(practice_issues([[question.model_dump() for question in group] for group in groups]))
-            if violations:
-                raise ValueError("；".join(f"{rule} {location} {reason}" for _, rule, location, reason in violations))
+            findings = [(level, f"{rule} {location} {reason}") for level, rule, location, reason in
+                        practice_issues([[question.model_dump() for question in group] for group in groups])]
+            if errors := [message for level, message in findings if level == "P0"]:
+                raise ValueError("；".join(errors))
+            for level, message in findings:
+                if level == "P1":
+                    flag = f"练习建议：{message}"
+                    if flag not in prepared.review_flags:
+                        prepared.review_flags.append(flag)
+                    logger.info("%s", flag)
             return prepared
         except (ValueError, ModelError) as error:
             record_block(stats, "练习组装")
@@ -803,11 +810,14 @@ def _generate_scripted_lesson(
         return draft
     try:
         return _generate_scripted_practice(settings, script, draft, stats)
-    except (ModelError, ValueError):
+    except (ModelError, ValueError) as error:
+        logger.warning("微课 %s 练习链路未完成", node.id, exc_info=True)
         if not any(reason.startswith("练习") for reason in stats.blocked_reasons):
             record_block(stats, "练习服务暂不可用")
         draft.status = LessonStatus.partial
         draft.review_flags.append("练习生成未完成，已保留全部讲解。")
+        cause = error.__cause__ if isinstance(error.__cause__, ValueError) else error
+        draft.review_flags.append(f"练习失败原因：{str(cause)[:300]}")
         return draft
 
 

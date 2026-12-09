@@ -100,7 +100,7 @@ def tree_project() -> ProjectDefinition:
                    [("原图关系", "A→B,C,D；B→E,F；C→G；D→H,I,J；E→K,L；H→M。其余结点没有孩子。这里的 A–M 和前两页术语图有不同的连线。"),
                     ("为什么要换一种表示", "各结点的孩子数不同。可以把第一个孩子保存在结点里，再通过兄弟链枚举同一组孩子。")],
                    ("按第 15 页原图，H 的直接孩子是谁？", ["I", "J", "M"], 2, "M 由 H 向下一条边到达，I 和 J 是 H 的兄弟。")),
-            lesson("child-sibling", "儿子–兄弟表示法", [15, 16, 17], "FirstChild 找第一个孩子，NextSibling 找同一父结点下的下一个兄弟。",
+            lesson("child-sibling", "儿子–兄弟表示法", [15, 16], "FirstChild 找第一个孩子，NextSibling 找同一父结点下的下一个兄弟。",
                    [("看清指针含义", "N 是空指针。A.FirstChild=B，B.NextSibling=C，C.NextSibling=D。B、C、D 都是 A 的孩子。I 的 FirstChild 为空，NextSibling 为 J，因此 I 在原树里仍是叶结点。"),
                     ("还原一组孩子", "从 D 的第一个孩子 H 出发，沿兄弟链得 H、I、J。M 由 H 的孩子指针到达，属于再下一层。")],
                    ("D 的直接孩子有哪些？", ["H、I、J", "H、M", "H、I、J、M"], 0, "H、I、J 构成兄弟链，M 是 H 的孩子。"),
