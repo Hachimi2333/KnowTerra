@@ -5,6 +5,7 @@ from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from functools import wraps
+from hashlib import sha256
 import json
 import logging
 from pathlib import Path
@@ -19,6 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from backend.knowterra import lesson_generation as generation, lesson_script, model
 from backend.knowterra.schema import ProjectDefinition
+from backend.knowterra.tree_course import tree_project
+from backend.knowterra.traversal_course import traversal_project
 from backend.knowterra.store import Store
 
 CASES = {
@@ -37,6 +40,39 @@ def assert_frozen(commit):
     clean = subprocess.run(["git", "diff", "--quiet", "HEAD", "--"], check=False).returncode == 0
     if actual != commit or not clean:
         raise SystemExit(f"Online acceptance requires a clean frozen commit {commit}, found {actual}.")
+
+
+def preflight(commit, settings, selected, rule_table):
+    assert_frozen(commit)
+    root = Path(__file__).resolve().parents[1]
+    definitions = {"tree-representation": tree_project(), "binary-tree-traversal": traversal_project()}
+    store = Store(settings.database)
+    sources = {}
+    for name, (project, node_id) in CASES.items():
+        row = store.get_project(project)
+        if row is None:
+            raise SystemExit(f"验收数据库缺少项目：{project}")
+        definition = ProjectDefinition.model_validate_json(row["definition"])
+        actual = next((node for region in definition.regions for node in region.nodes if node.id == node_id), None)
+        if project in definitions:
+            expected_node = next(node for region in definitions[project].regions for node in region.nodes if node.id == node_id)
+            expected = [ref.model_dump(mode="json") for ref in expected_node.source_refs]
+        else:
+            # Uploaded chapter 3.2 is not a built-in tree course.
+            expected = [{"material_id": "9c91841040834b63877f94f9fad2cbb7", "page": 6}]
+        actual_refs = [ref.model_dump(mode="json") for ref in actual.source_refs] if actual else []
+        materials = {(mat.id, page.number) for mat in store.list_material_records(project) for page in mat.pages}
+        if actual_refs != expected or any((ref["material_id"], ref["page"]) not in materials for ref in expected):
+            raise SystemExit(f"{name} source_refs mismatch: expected {expected}, actual {actual_refs}")
+        sources[name] = {"project": project, "node": node_id, "source_refs": expected}
+    files = ("lesson_quality", "lesson_content", "lesson_generation", "lesson_recovery", "lesson_script", "quality", "schema")
+    hashes = {f"{name}.py": sha256((root / "backend" / "knowterra" / f"{name}.py").read_bytes()).hexdigest()
+              for name in files}
+    schema_bytes = json.dumps(ProjectDefinition.model_json_schema(), sort_keys=True).encode()
+    return {"commit": commit, "cases": selected, "source_refs": sources, "rule_files_sha256": hashes,
+            "schema_version": {"schema_py_sha256": hashes["schema.py"], "project_json_sha256": sha256(schema_bytes).hexdigest()},
+            "rule_table_sha256": sha256(rule_table.read_bytes()).hexdigest(),
+            "settings": {"model": settings.model, "vision": settings.vision, "scripted_lessons": True}}
 
 
 def capture(name, output, commit):
@@ -188,11 +224,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--commit", required=True, help="Full SHA of the frozen acceptance commit")
+    parser.add_argument("--cases", nargs="+", choices=CASES, default=list(CASES))
+    parser.add_argument("--rule-table", type=Path, required=True)
+    parser.add_argument("--check-only", action="store_true")
     args = parser.parse_args()
-    assert_frozen(args.commit)
+    if len(set(args.cases)) != len(args.cases):
+        parser.error("不能重复验收同一节点")
+    snapshot = preflight(args.commit, model.Settings.from_environment(), args.cases, args.rule_table)
     args.output.mkdir(parents=True, exist_ok=False)
+    save(args.output / "config-snapshot.json", snapshot)
+    (args.output / "report-header.md").write_text("# 验收配置\n\n" + "\n".join(
+        f"- {key}：{json.dumps(value, ensure_ascii=False)}" for key, value in snapshot.items()
+    ) + "\n", encoding="utf-8")
+    if args.check_only:
+        return
     with ProcessPoolExecutor(max_workers=2) as pool:
-        jobs = [pool.submit(capture, node, args.output, args.commit) for node in CASES]
+        jobs = [pool.submit(capture, node, args.output, args.commit) for node in args.cases]
         for job in jobs:
             job.result()
     assert_frozen(args.commit)

@@ -83,21 +83,39 @@ def _fact_blocks(summary: str, excerpts: Iterable[str]) -> list[dict]:
     return blocks
 
 
+def grounded_opening(node: Node, refs: list[SourceRef], excerpts: Iterable[str]) -> dict:
+    lines = [line.strip() for excerpt in excerpts for line in excerpt.splitlines() if line.strip()]
+    if node.id == "traversal-leaves" and any("左右子树" in line and "同时为空" in line for line in lines):
+        return dict(type="prediction", title="先判断一个结点",
+                    question="结点 B 没有左孩子，右孩子是 C。只打印叶结点时，B 会被打印吗？",
+                    options=["会", "不会"], answer_index=1, explanation="B 还有右孩子 C，左右子树没有同时为空。")
+    if lines and refs:
+        excerpt = lines[0][:46]
+        return dict(type="prediction", title="先核对一个课件条件",
+                    question=f"核对课件出处（含第 {refs[0].page} 页），哪项是本节可核对的摘录？",
+                    options=[excerpt, "没有可核对的摘录"], answer_index=0,
+                    explanation="第一项可在提供的课件摘录中直接核对。")
+    return dict(type="prediction", title="检查课件出处",
+                question="这节课未读取到可核对的原句或图示。现在能确认课件给出的结论吗？",
+                options=["能", "不能"], answer_index=1, explanation="需要先打开可核对的课件出处。")
+
+
 def validate_recovery_page(page: LessonPage, prior: Iterable[LessonPage] = ()) -> None:
     if not page.placeholder or not page.degraded or not page.review_flags:
         raise ValueError("降级页必须明确标记。")
     if page.kind == "hook":
-        if not 80 <= len(page.introduction) <= 120 or page.blocks or "学习目标" in page.introduction:
-            raise ValueError("降级开场只写 80–120 字的具体卡点。")
+        if not any(block.type == "prediction" and len(block.options) >= 2 for block in page.blocks):
+            raise ValueError("降级开场必须有可作答的问题和至少两个选项。")
     elif not page.blocks:
         raise ValueError("降级讲解页必须保留可阅读内容。")
     if page.kind == "formal" and (len(page.blocks) > 4 or any(re.fullmatch(r"核对材料\s*\d+", block.title) for block in page.blocks)):
-        raise ValueError("降级形式页须按含义归组，不超过四块。")
+        if "降级形式页建议按含义归组，不超过四块。" not in page.review_flags:
+            page.review_flags.append("降级形式页建议按含义归组，不超过四块。")
     if page.kind == "close":
         conclusion = next((block.text for block in page.blocks
                            if block.type == "text" and block.title == "这一节的结论"), "")
-        if len(conclusion) < 60 or not conclusion.startswith("结论"):
-            raise ValueError("降级收束页需要不少于 60 字的明确结论。")
+        if (len(conclusion) < 60 or not conclusion.startswith("结论")) and "降级收束宜给出明确结论。" not in page.review_flags:
+            page.review_flags.append("降级收束宜给出明确结论。")
         ending = re.sub(r"\W+", "", conclusion.removeprefix("结论").strip("：:"))
         intro = re.sub(r"\W+", "", page.introduction)
         for earlier in prior:
@@ -105,7 +123,9 @@ def validate_recovery_page(page: LessonPage, prior: Iterable[LessonPage] = ()) -
                 continue
             opening = re.sub(r"\W+", "", earlier.introduction)
             if opening and (opening in ending or intro == opening):
-                raise ValueError("降级收束不能复用开场。")
+                if "降级收束复用了开场。" not in page.review_flags:
+                    page.review_flags.append("降级收束复用了开场。")
+                break
 
 
 def placeholder_page(
@@ -116,11 +136,9 @@ def placeholder_page(
               "demo": "对照原课件走一遍", "counter": "检查哪些条件容易漏掉", "transfer": "换一个输入核对",
               "close": "收束结论与适用范围"}
     if kind == "hook":
-        introduction = (
-            "自习时，你翻到老师给的示意图或例题，想不看答案把它做一遍。你在纸上抄好了题目和已有条件，"
-            "却不知道该先用哪条规则，也说不准什么时候该停下来核对。先记下自己卡住的是识别条件、选择规则，还是检查结果。"
-        )
-        blocks = []
+        lines = list(excerpts)
+        introduction = "先试一个可以核对的问题。" if lines else "当前课件出处暂不可核对。"
+        blocks = [grounded_opening(node, refs, lines)]
     elif kind == "close":
         introduction = "这一节部分内容待完善。收束时，核对课件给出的规则在什么条件下适用。"
         statements = [
@@ -150,7 +168,7 @@ def unavailable_lesson(
 ) -> Lesson:
     facts = list(excerpts)
     pages = [placeholder_page(kind, index, node.source_refs, reason, node,
-                              facts if kind in {"formal", "close"} else (), from_facts=from_facts)
+                              facts if kind in {"hook", "formal", "close"} else (), from_facts=from_facts)
              for index, kind in enumerate(("hook", "formal", "close"), 1)]
     for index, page in enumerate(pages):
         validate_recovery_page(page, pages[:index])

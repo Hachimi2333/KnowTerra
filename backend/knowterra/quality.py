@@ -209,11 +209,11 @@ def regenerate_page(
         for index, page in enumerate(pages):
             if page.kind is None:
                 continue
-            if node:
-                _validate_page_action(page, node)
+            warnings = _validate_page_action(page, node) if node else []
             next_title = (neighbors or {}).get(page.next_node_id)
-            warnings = validate_page_quality(page, pages[:index], goal, next_title, node_title=node.title if node else None)
+            warnings += validate_page_quality(page, pages[:index], goal, next_title, node_title=node.title if node else None)
             if page.id == page_id:
+                page.review_flags = list(dict.fromkeys(page.review_flags + warnings + advisories))
                 flags.extend(f"{page.id}：{warning}" for warning in dict.fromkeys(warnings + advisories))
         checked = Lesson.model_validate({**lesson.model_dump(), "pages": pages, "review_flags": flags, "quality": None})
         _validate_practice(checked)

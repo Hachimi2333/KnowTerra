@@ -137,7 +137,7 @@ class GeneratedLessonCharacterizationTests(unittest.TestCase):
         missing["pages"][0]["sources"] = []
         with self.assertRaises(ModelError) as error:
             self.generate(missing, missing)
-        self.assertIn("Goal, stage and page sources are required", str(error.exception.__cause__))
+        self.assertIn("讲解页缺少可核对的课件出处", str(error.exception.__cause__))
 
         lesson, calls = self.generate(wrong, self.response)
         self.assertEqual(calls, 3)

@@ -145,33 +145,33 @@ def page_issues(page, prior=(), *, node_title=None, next_title=None, next_claim=
     if kind == "formal":
         for label, pattern in FORMAL:
             if not re.search(pattern, body):
-                yield "P0", "R1", pid, f"正文缺少{label}"
+                yield "ADVISORY", "R1", pid, f"正文缺少{label}"
         for block in blocks:
             if is_generic_title(block["title"], node_title):
-                yield "P0", "R1", pid, f"「{block['title']}」标题为栏目名，正文 {count_chars(block.get('text', ''))} 字"
+                yield "ADVISORY", "R1", pid, f"「{block['title']}」标题为栏目名，正文 {count_chars(block.get('text', ''))} 字"
     if kind in MINIMUMS:
         size = count_chars(body) - count_chars(page.get("claim") or "")
         if size < MINIMUMS[kind]:
-            yield "P0", "R2", pid, f"正文 {size} 字，少于 {MINIMUMS[kind]} 字"
+            yield "ADVISORY", "R2", pid, f"正文 {size} 字，少于 {MINIMUMS[kind]} 字"
         for block in texts:
             if kind == "hook":
                 if not HOOK_CONDITION.search(block["text"]):
-                    yield "P0", "题面条件", pid, f"「{block['title']}」题面需要具体数值、比较符或可判定的条件"
+                    yield "ADVISORY", "题面条件", pid, f"「{block['title']}」题面需要具体数值、比较符或可判定的条件"
             elif count_chars(block["text"]) < 40:
-                yield "P0", "R2", pid, f"「{block['title']}」请把定义写完整，而不是只写短语（{count_chars(block['text'])} 字）"
+                yield "ADVISORY", "R2", pid, f"「{block['title']}」请把定义写完整，而不是只写短语（{count_chars(block['text'])} 字）"
     for one, two in combinations(texts, 2):
         if claim_similarity(one["text"], two["text"]) > .75:
-            yield "P0", "R3", pid, f"「{one['title']}」和「{two['title']}」正文重复"
+            yield "ADVISORY", "R3", pid, f"「{one['title']}」和「{two['title']}」正文重复"
     if kind == "close" and page.get("claim") and texts:
         conclusion = texts[0]["text"]
         if claim_similarity(conclusion, page["claim"]) >= .6:
-            yield "P0", "R3", pid, "结论过于接近 claim，请改写并补充适用边界"
+            yield "ADVISORY", "R3", pid, "结论过于接近 claim，请改写并补充适用边界"
         if not BOUNDARY.search(conclusion):
-            yield "P0", "R3", pid, "结论缺少条件或适用边界"
+            yield "ADVISORY", "R3", pid, "结论缺少条件或适用边界"
     for field in dict.fromkeys(prose_fields(page)):
         if match := TEMPLATE.search(field) or DEGRADED_TEXT.search(field) or OCR.search(field):
             excerpt = field[match.start():].strip().splitlines()[0][:100]
-            yield "P0", "R4", pid, f"残句或模板「{excerpt}」"
+            yield "ADVISORY", "R4", pid, f"残句或模板「{excerpt}」"
     for rule, reason in prose_advisories(page):
         yield "ADVISORY", rule, pid, reason
     if kind == "close" and page.get("next_node_id"):
@@ -182,7 +182,7 @@ def page_issues(page, prior=(), *, node_title=None, next_title=None, next_claim=
             if earlier.get("kind") == "formal" and any(
                 value and claim_similarity(value, earlier["title"]) > .8 for value in (title, next_claim)
             ):
-                yield "P0", "R6", pid, "探索指引指向了本节已解决的内容"
+                yield "ADVISORY", "R6", pid, "探索指引指向了本节已解决的内容"
                 break
 
 

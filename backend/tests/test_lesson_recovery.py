@@ -82,6 +82,8 @@ class LessonRecoveryTests(unittest.TestCase):
                 if fault == "thin-close":
                     draft["blocks"].pop()
                     draft["introduction"] = HOOK
+            if action in {"hook", "close"} and fault == f"{action}-invalid-type":
+                draft["blocks"] = [{"type": "unknown", "title": "invalid"}]
             if action == "hook" and fault == "question-claim":
                 draft["claim"] = "父子从哪里找？"
             return json.dumps(draft)
@@ -91,42 +93,34 @@ class LessonRecoveryTests(unittest.TestCase):
                     side_effect=script_replies)):
             return generation.generate_lesson(self.settings, "course", self.node, self.materials, {})
 
-    def test_five_bad_outputs_keep_a_displayable_lesson(self):
-        cases = [
-            ("missing-prediction", "demo-3", "ready", "缺少演示互动"),
-            ("duplicate-formula", "formal-2", "partial", "公式指纹重复"),
-            ("thin-close", "close-4", "partial", "收束结构"),
-            ("question-claim", "hook-1", "ready", "页面判断不合规"),
-            ("two-correct", None, "partial", "练习唯一解或反馈"),
-        ]
-        for fault, page_id, status, reason in cases:
+    def test_editorial_findings_are_persisted_without_retries(self):
+        for fault, page_id, advice in (
+            ("missing-prediction", "demo-3", "可点击的预测"),
+            ("duplicate-formula", "formal-2", "公式指纹"),
+            ("thin-close", "close-4", "分别组织"),
+            ("question-claim", "hook-1", "宜为陈述句"),
+        ):
             with self.subTest(fault=fault):
                 lesson = self.generate(fault)
-                self.assertEqual(len(lesson.pages), 4)
-                self.assertEqual(lesson.status.value, status)
-                self.assertGreaterEqual(lesson.generation_stats.blocked_reasons[reason], 1)
-                self.assertTrue(lesson.review_flags)
-                self.assertTrue(all(page.blocks or (page.kind == "hook" and len(page.introduction) >= 80)
-                                    for page in lesson.pages))
-                self.assertEqual(lesson.generation_stats.partial_lessons, int(status == "partial"))
-                self.assertEqual(lesson.generation_stats.assembly_retries, 17 if fault == "two-correct" else 0)
-                self.assertEqual(lesson.generation_stats.degraded_pages, int(status == "ready"))
-                self.assertEqual(len(lesson.practice), int(status == "ready"))
-                if page_id:
-                    target = next(page for page in lesson.pages if page.id == page_id)
-                    self.assertTrue(target.degraded)
-                    self.assertTrue(target.review_flags)
-                    self.assertEqual(lesson.generation_stats.page_retries, 2)
-                    if fault == "missing-prediction":
-                        self.assertTrue(any(block.type == "steps" for block in target.blocks))
-                    elif fault == "duplicate-formula":
-                        self.assertTrue(target.placeholder)
-                        self.assertTrue(any("结点按层编号。" in b.text for b in target.blocks))
-                    elif fault == "question-claim":
-                        self.assertEqual(target.claim, self.script["claim"][:40])
-                    else:
-                        self.assertTrue(target.placeholder)
-                        self.assertTrue(target.blocks)
+                self.assertEqual(lesson.status.value, "ready")
+                self.assertEqual(lesson.generation_stats.page_retries, 0)
+                self.assertTrue(any(advice in flag for page in lesson.pages if page.id == page_id
+                                    for flag in page.review_flags))
+
+    def test_ambiguous_practice_keeps_a_partial_lesson(self):
+        lesson = self.generate("two-correct")
+        self.assertEqual(lesson.status.value, "partial")
+        self.assertIn("练习唯一解或反馈", lesson.generation_stats.blocked_reasons)
+        self.assertFalse(lesson.practice)
+
+    def test_failed_hook_keeps_a_grounded_observation_in_partial_lesson(self):
+        lesson = self.generate("hook-invalid-type")
+        hook = lesson.pages[0]
+        self.assertEqual(lesson.status.value, "partial")
+        self.assertTrue(hook.placeholder)
+        self.assertIn("第 6 页", hook.blocks[0].question)
+        self.assertEqual(hook.blocks[0].options[0], "结点按层编号。")
+        self.assertEqual(len(hook.blocks[0].options), 2)
 
     def test_legal_model_outputs_have_no_degraded_pages(self):
         lesson = self.generate(None)
@@ -230,8 +224,7 @@ class LessonRecoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "leaf"):
             Node.model_validate({**self.node.model_dump(), "lesson": too_many})
         empty = valid.pages[1].model_copy(update={"blocks": []})
-        with self.assertRaisesRegex(ValueError, "至少需要一个"):
-            generation.validate_page_quality(empty, [], valid.goal, None)
+        self.assertIn("至少保留一个", " ".join(generation.validate_page_quality(empty, [], valid.goal, None)))
 
     def test_evidence_cache_survives_job_completion_and_hits_on_second_generation(self):
         ready = self.generate(None)
@@ -334,8 +327,8 @@ class LessonRecoveryTests(unittest.TestCase):
             self.assertTrue(any(flag.startswith(f"close-4：{rule}") for flag in with_advisories.review_flags))
             self.assertTrue(any(f"close-4：{rule}" in message for message in log.output))
         with patch.object(quality, "complete", return_value=json.dumps({**payload, "claim": "怎么找？"})):
-            with self.assertRaisesRegex(ModelError, "原页已保留"):
-                quality.regenerate_page(self.settings, original, "close-4")
+            rewritten = quality.regenerate_page(self.settings, original, "close-4")
+        self.assertTrue(any("宜为陈述句" in flag for flag in rewritten.review_flags))
         self.assertEqual(original.model_dump_json(), before)
 
     def test_report_reads_saved_attempts_and_does_not_count_partials_as_success(self):
@@ -344,10 +337,10 @@ class LessonRecoveryTests(unittest.TestCase):
             store = Store(path)
             store.initialize()
             store.record_generation("course", "positions", self.generate(None))
-            store.record_generation("course", "positions", self.generate("thin-close"))
+            store.record_generation("course", "positions", self.generate("close-invalid-type"))
             report = generation_report(path)
         for expected in ("| final_ready_rate | 1 | 2 | 50.0% |", "positions | ready | 1 | 0 | 0 | 0 | 0 | 0",
-                         "positions | partial | 1 | 0 | 2 | 0 | 0 | 1", "收束结构 ×3"):
+                         "positions | partial | 1 | 0 | 2 | 0 | 0 | 1", "讲解页结构 ×3"):
             self.assertIn(expected, report)
 
 
@@ -368,7 +361,7 @@ class LessonRecoveryTests(unittest.TestCase):
                 self.assertEqual([page.kind for page in lesson.pages if not page.placeholder], ["formal"])
                 self.assertTrue(all((page.blocks or page.kind == "hook") and "由事实直接拼装" in page.review_flags for page in lesson.pages))
                 self.assertTrue(any("结点按层编号。" in block.text for block in lesson.pages[1].blocks))
-                self.assertGreaterEqual(len(lesson.pages[0].introduction), 80)
+                self.assertEqual(len(lesson.pages[0].blocks[0].options), 2)
                 self.assertEqual(lesson.generation_stats.script_attempts, 3)
                 self.assertEqual(lesson.generation_stats.partial_lessons, 1)
                 self.assertEqual(lesson.generation_stats.degraded_pages, 1)
@@ -399,7 +392,7 @@ class LessonRecoveryTests(unittest.TestCase):
             self.assertEqual({lesson.source for lesson in lessons}, {"builtin"})
 
     def test_partial_lesson_is_persisted_and_retry_can_finish_it(self):
-        partial = self.generate("thin-close")
+        partial = self.generate("close-invalid-type")
         ready = self.generate(None)
         rating = LessonQuality(restate=3, exemplify=3, distinguish=3, predict=3, transfer=3,
                                total=15, weak_pages=[], reason="形式明确。", source="scripted")

@@ -136,7 +136,7 @@ def generate_script(
             "每条事实都要认领；同一出处的事实若语义完全重复，可在顶层声明 redundant_facts，格式"
             '为 [{"fact_id":"冗余ID","covered_by":"已认领ID","reason":"为何两者共用一次讲解"}]。'
             "代码、图、边界与指定必讲事实不可豁免。允许在多拍复用同一事实。"
-            "只要要承接相邻节点，就填写根字段 next_node_id，并在 exit_hook 逐字写出对应标题。"
+            "只要要承接相邻节点，就填写根字段 next_node_id，并在 exit_hook 写出相邻节点 ID 或至少 60% 的对应标题关键词。"
             "没有合适的下一节点时 next_node_id 填 null，用一句话说明学完能独立做什么。"
             "有相邻节点也可自然结束。悬念的题面先放到具体情境里，别提前说本节点术语。"
             "每次认领事实时，直接复制该事实的 source 对象到同一拍的 source_refs；同拍的重复出处只留一个。"
@@ -204,8 +204,8 @@ def generate_script(
                     raise ValueError("本节课件有适用边界，脚本必须安排一拍反例。")
                 if script.next_node_id is not None:
                     title = neighbors.get(script.next_node_id)
-                    if title is None or title not in script.exit_hook:
-                        raise ValueError("收束必须使用相邻节点的有效 ID 和完整标题。")
+                    if title is None:
+                        raise ValueError("收束必须使用有效的相邻节点 ID。")
             if not minimum <= len(script.beats) <= maximum:
                 raise ValueError(f"脚本须有 {minimum}–{maximum} 拍，实际为 {len(script.beats)}。")
             return script

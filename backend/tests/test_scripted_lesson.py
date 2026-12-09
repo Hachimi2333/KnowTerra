@@ -104,8 +104,7 @@ class ScriptedLessonTests(unittest.TestCase):
         self.assertEqual(page_calls[3][1]["已用素材"][1]["块"][0]["标题"], "层次位置决定编号")
         self.assertEqual(lesson.pages[2].code.text, "Node *left;")
         self.assertEqual(lesson.practice[0][0].review_page, "demo-3")
-        self.assertEqual(len(lesson.review_flags), 1)
-        self.assertIn("demo-3：演示页第一块", lesson.review_flags[0])
+        self.assertTrue(any("demo-3：演示页第一块" in flag for flag in lesson.review_flags))
         self.assertEqual(lesson.practice[0][0].feedback, [None, "右引用会走向另一侧。"])
 
     def test_over_budget_or_uncovered_script_is_rejected_before_writing_pages(self):

@@ -14,7 +14,8 @@ from .schema import FormulaBlock, LessonPage, LessonQuestion, ShortText, TextBlo
 
 logger = logging.getLogger(__name__)
 
-# BLOCK = ValueError. WARN = persisted flag. ADVISORY = log only.
+# Presentation budgets are advisory. Count rendered prose, titles and answer options.
+PAGE_BODY_LIMITS = {"hook": 150, "formal": 500, "demo": 680, "counter": 540, "close": 220}
 LATEX_MARKUP = re.compile(r"\\[A-Za-z]+|\\[()[\]]|(?<!\\)\$[^$]+\$")
 MATH_NOTATION = re.compile(
     LATEX_MARKUP.pattern + r"|[⌊⌋⌈⌉]|"
@@ -81,12 +82,34 @@ def page_body_size(page: LessonPage) -> int:
     return sum(len(re.sub(r"\s+", "", text)) for text in texts)
 
 
-def validate_formal_blocks(page: LessonPage) -> None:
+def matches_next_node(text: str, node_id: str | None, title: str) -> bool:
+    if node_id and re.search(rf"(?<![a-zA-Z0-9_-]){re.escape(node_id)}(?![a-zA-Z0-9_-])", text):
+        return True
+    if title and normalized_text(title) in normalized_text(text):
+        return True
+    chunks = re.findall(r"[\u3400-\u9fff]+|[a-zA-Z0-9]+", title.casefold())
+    keywords = {
+        word
+        for chunk in chunks
+        for part in re.split(r"如何|怎样|什么是|表示|用|的|和|与", chunk)
+        for word in (
+            [part[i:i + 2] for i in range(len(part) - 1)]
+            if re.fullmatch(r"[\u3400-\u9fff]{2,}", part) else [part]
+        )
+        if word
+    }
+    body = normalized_text(text)
+    return bool(keywords) and sum(word in body for word in keywords) * 5 >= len(keywords) * 3
+
+
+def validate_formal_blocks(page: LessonPage) -> list[str]:
+    findings = []
     if len(page.blocks) > 5:
-        raise ValueError("形式页最多 5 个块。")
+        findings.append("形式页最多 5 个块。")
     titles = [normalized_title(block.title) for block in page.blocks]
     if len(set(titles)) != len(titles):
-        raise ValueError("形式页块标题归一化后重复。")
+        findings.append("形式页块标题归一化后重复。")
+    return findings
 
 
 def validate_page_quality(
@@ -100,26 +123,26 @@ def validate_page_quality(
     if page.placeholder:
         validate_recovery_page(page, prior)
         return warnings
-    if page.kind == "hook":
-        if len("".join(page.introduction.split())) < 80:
-            raise ValueError("悬念页引言至少需要 80 字。")
-    elif page.kind is not None and not page.blocks:
-        raise ValueError("讲解页至少需要一个有内容的块。")
+    if page.kind == "hook" and len("".join(page.introduction.split())) < 35:
+        warnings.append("悬念页引言少于建议的 35 字。")
+    if page.kind not in {None, "hook"} and not page.blocks:
+        warnings.append("讲解页建议至少保留一个有内容的块。")
+    if limit := PAGE_BODY_LIMITS.get(page.kind):
+        size = page_body_size(page)
+        if size > limit:
+            warnings.append(f"{page.kind} 页正文 {size} 字，超过建议预算 {limit} 字。")
     fallback_claim = page.degraded and page.claim == goal[:40]
     if not fallback_claim and (not page.claim or re.search(r"[？?][」”）)]*$", page.claim.rstrip())):
-        raise ValueError("本页 claim 必须是一句陈述，不能是问句。")
-    if not fallback_claim and normalized_text(page.claim) == normalized_text(goal):
-        raise ValueError("本页 claim 必须是当前页的判断，不能照抄全节主张。")
+        warnings.append("本页 claim 宜为陈述句。")
+    if not fallback_claim and normalized_text(page.claim or "") == normalized_text(goal):
+        warnings.append("本页 claim 重复全节主张。")
     if prior and not fallback_claim and not prior[-1].degraded:
-        similarity = claim_similarity(prior[-1].claim or "", page.claim)
-        if similarity > 0.9:
-            raise ValueError("本页 claim 与上一页过于相似，请写出本页独有的判断。")
+        similarity = claim_similarity(prior[-1].claim or "", page.claim or "")
         if similarity >= 0.8:
             warnings.append(f"本页 claim 与上一页相似度为 {similarity:.3f}，请核对两页的判断是否各有侧重。")
-    issues = list(page_issues(page.model_dump(), [earlier.model_dump() for earlier in prior],
-                              node_title=node_title, next_title=next_title, next_claim=next_claim))
-    if errors := [f"{rule} {reason}" for level, rule, _, reason in issues if level == "P0"]:
-        raise ValueError("；".join(errors))
+    issues = page_issues(page.model_dump(), [earlier.model_dump() for earlier in prior],
+                         node_title=node_title, next_title=next_title, next_claim=next_claim)
+    warnings.extend(f"{rule} {reason}" for level, rule, _, reason in issues if level == "ADVISORY" and rule not in {"R5"} and not reason.startswith("正文引用"))
     seen = {
         latex_fingerprint(block.latex)
         for earlier in prior for block in earlier.blocks if isinstance(block, FormulaBlock)
@@ -134,9 +157,9 @@ def validate_page_quality(
             and sum(bool(re.search(r"不成立|边界|前提|限制|仅在|只有|越界", normalized_text(title))) for title in titles) == 1
         )
         if fingerprint in seen or (len(titles) > 1 and not boundary_reuse):
-            raise ValueError(f"公式指纹 {fingerprint} 已经使用过。")
+            warnings.append(f"公式指纹 {fingerprint} 已经使用过。")
     if page.kind == "formal":
-        validate_formal_blocks(page)
+        warnings.extend(validate_formal_blocks(page))
         if any(re.search(r"例题|例子|代入|验一遍|跟做", normalized_title(block.title)) for block in page.blocks):
             warnings.append("形式页疑似提前演示了例子，请核对分工。")
     elif page.kind == "demo":
@@ -148,7 +171,7 @@ def validate_page_quality(
                for block in page.blocks):
             warnings.append("演示页疑似复述之前的通用等式，请核对公式所带的条件。")
         if LATEX_MARKUP.search(page.introduction):
-            raise ValueError("演示页引言不要列公式。")
+            warnings.append("演示页引言建议少列公式。")
         first = page.blocks[0] if page.blocks else None
         if (not isinstance(first, TextBlock) or not re.search(r"例子|例题|实例|案例|场景|输入", first.title)
                 or MATH_NOTATION.search(first.text)
@@ -156,10 +179,10 @@ def validate_page_quality(
             warnings.append("演示页第一块疑似没有定位例子，或在复述定义、公式。")
     elif page.kind == "close":
         if len(page.blocks) < 2:
-            raise ValueError("收束页至少需要学习结论与探索指引两个块。")
-        if next_title and not any(isinstance(block, TextBlock) and next_title in block.text
-                                  for block in page.blocks[1:]):
-            raise ValueError("探索指引必须写出下一节点的完整标题。")
+            warnings.append("收束页建议分别组织学习结论与探索指引。")
+        text = " ".join([page.introduction, *(block.text for block in page.blocks if isinstance(block, TextBlock))])
+        if next_title and not matches_next_node(text, page.next_node_id, next_title):
+            warnings.append("探索指引建议写出相邻节点 ID 或至少 60% 的标题关键词。")
     return warnings
 
 

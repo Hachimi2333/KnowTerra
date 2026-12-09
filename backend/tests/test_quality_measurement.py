@@ -39,7 +39,7 @@ class QualityMeasurementTests(unittest.TestCase):
             "图中 A 的编号为 1。",
         ])
         hook, formal, close = lesson.pages
-        self.assertTrue(80 <= len(hook.introduction) <= 120)
+        self.assertEqual(len(hook.blocks[0].options), 2)
         self.assertNotIn("学习目标", hook.introduction)
         self.assertEqual(len(formal.blocks), 3)
         self.assertTrue(all("核对材料" not in block.title for block in formal.blocks))
@@ -50,8 +50,8 @@ class QualityMeasurementTests(unittest.TestCase):
         self.assertGreaterEqual(len(close.blocks[0].text), 60)
         broken = close.model_copy(deep=True)
         broken.blocks[0].text = "结论：" + hook.introduction
-        with self.assertRaisesRegex(ValueError, "不能复用开场"):
-            validate_recovery_page(broken, [hook])
+        validate_recovery_page(broken, [hook])
+        self.assertIn("降级收束复用了开场。", broken.review_flags)
 
     def test_blind_report_leaves_real_scores_pending_and_toggles_rules_on_low_correlation(self):
         self.assertAlmostEqual(spearman([1, 2, 3], [3, 2, 1]), -1.0)

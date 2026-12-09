@@ -59,4 +59,4 @@ class ContentAuditTests(unittest.TestCase):
                 "blocks": [{"type": "text", "title": "先选一张卡", "text": premise}]}
         self.assertEqual(list(page_issues(page)), [])
         page["blocks"][0]["text"] = "请思考下面的问题"
-        self.assertIn("题面条件", {rule for level, rule, *_ in page_issues(page) if level == "P0"})
+        self.assertIn("题面条件", {rule for level, rule, *_ in page_issues(page) if level == "ADVISORY"})

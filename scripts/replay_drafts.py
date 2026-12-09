@@ -30,7 +30,9 @@ def page_findings(page, prior, node, goal, neighbors, claims):
                                       node_title=node.title, next_claim=claims.get(page.next_node_id)),
     ):
         try:
-            check()
+            for message in check():
+                if not any(message in {reason, f"{rule} {reason}"} for _, rule, reason in findings):
+                    findings.append(("ADVISORY", "页型建议", message))
         except ValueError as error:
             for message in str(error).split("；"):
                 if not any(message in {reason, f"{rule} {reason}"} for _, rule, reason in findings):
