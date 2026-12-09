@@ -2,23 +2,25 @@ import json
 import unittest
 from unittest.mock import patch
 
+from backend.tests.content_fixtures import CLOSE_BLOCKS, DEMO_INTRO, EXAMPLE_TEXT, FORMAL_BLOCKS, FORMAL_INTRO, HOOK
+
 from backend.knowterra import lesson_generation
 from backend.knowterra.lesson_quality import (
-    EMPTY_SLOT, EMPTY_SLOT_LIMIT, claim_similarity, latex_fingerprint, log_page_advisories,
+    claim_similarity, latex_fingerprint, log_page_advisories,
     validate_page_quality, validate_quiz_verdicts,
 )
 from backend.knowterra.model import Settings
 from backend.knowterra.schema import Lesson, LessonPage, LessonQuestion, Node
 
 
-def text(title, content="示例正文。"):
+def text(title, content=EXAMPLE_TEXT):
     return {"type": "text", "title": title, "text": content}
 
 
 def page(kind, blocks, claim="按编号找到目标结点。", **kwargs):
     return LessonPage.model_validate({
         "id": kind, "kind": kind, "title": "讲解示例",
-        "introduction": "下课后你在自习室拿出老师发的图，准备把几张写着字母的纸条放进一排空格。你把纸条依次填好，再回头找其中一张的后续位置。纸条在桌面上挨得很近，却没有一个记号告诉你下一步该看哪一格。你试着从头再读一遍，依然找不到可靠的线索。" if kind == "hook" else "从三个格子开始。",
+        "introduction": {"hook": HOOK, "demo": DEMO_INTRO, "formal": FORMAL_INTRO}.get(kind, "从三个格子开始。"),
         "claim": claim, "blocks": blocks, **kwargs,
     })
 
@@ -32,19 +34,20 @@ class LessonQualityTests(unittest.TestCase):
         return validate_page_quality(target, previous or [], "一整节的主张。", next_title)
 
     def test_formal_rejects_numbered_titles_with_different_suffixes(self):
-        blocks = [text(title) for title in ("是什么", "为什么需要", "边界条件", "1. 父子关系：父结点", "父子关系：右孩子")]
+        blocks = [*FORMAL_BLOCKS,
+                  text("1. 父子关系：父结点"),
+                  text("父子关系：右孩子", CLOSE_BLOCKS[0]["text"])]
         with self.assertRaisesRegex(ValueError, "标题归一化后重复"):
             self.check_page(page("formal", blocks))
 
-    def test_formal_requires_exactly_three_distinct_elements_and_limits_block_count(self):
-        cases = [
-            (["是什么", "为什么需要", "父子关系"], "恰好出现一次"),
-            (["是什么", "为什么需要", "边界条件", "采用的动机"], "恰好出现一次"),
-            (["是什么", "为什么需要", "边界条件", "公式甲", "公式乙", "公式丙"], "最多 5 个"),
-        ]
-        for titles, error in cases:
-            with self.subTest(titles=titles), self.assertRaisesRegex(ValueError, error):
-                self.check_page(page("formal", [text(title) for title in titles]))
+    def test_formal_requires_prose_three_elements_and_limits_block_count(self):
+        short = "把纸条放到格子里，再把编号写在结点上。这一段只写步骤，接下来把记录交给同桌核对。" * 3
+        with self.assertRaisesRegex(ValueError, "正文缺少"):
+            self.check_page(page("formal", [text("记录图上的编号", short)], introduction=short))
+        blocks = [*FORMAL_BLOCKS, text("甲的作用"), text("乙的位置", CLOSE_BLOCKS[0]["text"]),
+                  text("丙的位置", CLOSE_BLOCKS[1]["text"])]
+        with self.assertRaisesRegex(ValueError, "最多 5 个"):
+            self.check_page(page("formal", blocks))
 
     def test_demo_rejects_repeated_latex_with_formatting_changes(self):
         formula = {"type": "formula", "title": "式子", "latex": r"\left( i+1\right)", "text": "用于检查。"}
@@ -69,7 +72,7 @@ class LessonQualityTests(unittest.TestCase):
     def test_demo_requires_example_first_and_formula_free_introduction(self):
         self.assertIn("没有定位例子", self.check_page(page("demo", [text("旧定义")]))[0])
         with self.assertRaisesRegex(ValueError, "引言不要列公式"):
-            self.check_page(page("demo", [text("例子定位")], introduction=r"用 \lfloor i/2\rfloor。"))
+            self.check_page(page("demo", [text("例子定位")], introduction=DEMO_INTRO + r"用 \lfloor i/2\rfloor。"))
 
     def test_claim_must_be_a_different_declarative_judgment(self):
         with self.assertRaisesRegex(ValueError, "不能是问句"):
@@ -82,12 +85,13 @@ class LessonQualityTests(unittest.TestCase):
 
     def test_close_requires_the_claim_and_named_destination_in_separate_blocks(self):
         claim = "位置编号保存了结点位置。"
-        close = page("close", [text("学习结论", claim), text("探索指引", "下一站：父子序号。")], claim)
-        self.check_page(close, next_title="父子序号")
+        close = page("close", CLOSE_BLOCKS, claim)
+        self.check_page(close, next_title="结构不同的树")
         with self.assertRaisesRegex(ValueError, "完整标题"):
             self.check_page(close, next_title="左右孩子")
-        with self.assertRaisesRegex(ValueError, "复述本页 claim"):
-            self.check_page(page("close", [text("学习结论"), close.blocks[1]], claim), next_title="父子序号")
+        pasted = [{**CLOSE_BLOCKS[0], "text": claim + claim + claim + claim}, CLOSE_BLOCKS[1]]
+        with self.assertRaisesRegex(ValueError, "接近 claim"):
+            self.check_page(page("close", pasted, claim))
 
     def test_auditor_rejects_two_correct_choices_and_numeric_duplicates(self):
         raw = {
@@ -127,33 +131,23 @@ class LessonQualityTests(unittest.TestCase):
         self.assertEqual(sum(action.startswith("重写此题") for action in actions), 2)
         self.assertEqual(sum(action.startswith("丢弃此题") for action in actions), 1)
 
-    def test_counter_fixes_source_wording_without_blocking(self):
-        ref = ("ppt", 6)
-        draft = {"blocks": [text("修正", "补空结点把它补成完全二叉树再编号存储。")]}
-        flags = lesson_generation._prepare_counter(draft, {ref: "完全二叉树：按从上至下存储。"})
-        self.assertIn("保留空槽", flags[0])
-        self.assertIn(EMPTY_SLOT, draft["blocks"][0]["text"])
-        quote = {"blocks": [text("修正", "补成完全二叉树。")], "source_quotes": ["逐字片段"]}
-        flags = lesson_generation._prepare_counter(quote, {ref: "逐字片段\n补成完全二叉树。"})
-        self.assertIn("已保留", flags[0])
-        self.assertIn(EMPTY_SLOT_LIMIT, quote["blocks"][0]["text"])
-        self.assertEqual(quote["blocks"][-1], text("课件原文", "逐字片段"))
+    def test_counter_keeps_verified_quotes_as_context(self):
+        draft = {"blocks": [text("如何纠正")], "source_quotes": ["逐字片段"]}
+        self.assertEqual(lesson_generation._prepare_counter(draft, {("ppt", 6): "逐字片段"}), [])
+        self.assertEqual(len(draft["blocks"]), 1)
 
-    def test_valid_formal_accepts_v2_title_synonyms_and_a_normal_paraphrase(self):
-        formal = page("formal", [
-            text("指的是", "位置顺序决定数组编号。"), text("解决了什么"), text("限制"),
-            text("指针关系图"),
-        ])
+    def test_valid_formal_uses_specific_titles(self):
+        formal = page("formal", FORMAL_BLOCKS)
         self.assertEqual(self.check_page(formal), [])
         renamed = formal.model_copy(deep=True)
-        renamed.blocks[-1].title = "限制·补充"
-        with self.assertRaisesRegex(ValueError, "归一化后重复"):
+        renamed.blocks[-1].title = "边界条件"
+        with self.assertRaisesRegex(ValueError, "标题为栏目名"):
             self.check_page(renamed)
 
     def test_formal_boundary_can_refer_to_the_same_formula(self):
         formula = {"type": "formula", "title": "左孩子序号", "latex": r"2i", "text": "按位置求左孩子。"}
         formal = page("formal", [
-            text("是什么"), text("为什么需要"), formula,
+            *FORMAL_BLOCKS, formula,
             {**formula, "title": "不成立的情形", "text": "越界时这个位置没有孩子。"},
         ])
         self.assertEqual(self.check_page(formal), [])
@@ -162,9 +156,9 @@ class LessonQualityTests(unittest.TestCase):
         src = {"material_id": "ppt", "page": 6}
         def formula(latex):
             return {"type": "formula", "title": "编号", "latex": latex, "text": "位置编号。"}
-        first = page("formal", [text("是什么"), text("为什么需要"), text("边界"), formula("2i")],
+        first = page("formal", [*FORMAL_BLOCKS, formula("2i")],
                      "用层次位置表示左侧孩子。", sources=[src], stage="what")
-        demo = page("demo", [text("例题输入", "把编号为 2 的结点放入这棵树。"), formula("2i+1")],
+        demo = page("demo", [text("例题输入", EXAMPLE_TEXT), formula("2i+1")],
                     sources=[src], stage="interact")
         self.assertEqual(self.check_page(demo, [first]), [])
         self.assertNotEqual(latex_fingerprint("2i"), latex_fingerprint("2i+1"))
@@ -173,15 +167,15 @@ class LessonQualityTests(unittest.TestCase):
         self.assertEqual([p.sources[0].page for p in node.lesson.pages], [6, 6, 6])
 
     def test_demo_accepts_concrete_plain_text_numbers(self):
-        demo = page("demo", [text("案例输入", "从编号 2 的结点开始。")],
-                    introduction="例子用 n=9 和结点 B。")
+        demo = page("demo", [text("案例输入", EXAMPLE_TEXT)],
+                    introduction=DEMO_INTRO + "例子用 n=9 和结点 B。")
         self.assertEqual(self.check_page(demo), [])
 
     def test_similarity_warning_range_and_block_boundary(self):
         first = page("hook", [], "甲乙丙丁戊己庚辛壬癸")
         for claim, expected in [("甲乙丙丁戊己庚辛壬子", 0.8), ("甲乙丙丁戊己庚辛壬癸子", 0.9)]:
             self.assertEqual(claim_similarity(first.claim, claim), expected)
-            flags = self.check_page(page("close", [text("结论", claim), text("下一站")], claim), [first])
+            flags = self.check_page(page("close", CLOSE_BLOCKS, claim), [first])
             self.assertIn("相似度", flags[0])
 
     def test_long_lesson_and_intuition_symbols_are_advisory_only(self):
@@ -197,7 +191,7 @@ class LessonQualityTests(unittest.TestCase):
         draft = {"blocks": [text("规则", "适用条件是序号从一开始。")],
                  "source_quotes": ["这段并非原文。"]}
         flags = lesson_generation._prepare_counter(draft, {("ppt", 6): "按编号，从 1 起算。"})
-        self.assertEqual(len(flags), 2)
+        self.assertEqual(len(flags), 1)
         self.assertEqual(draft["blocks"], [text("规则", "适用条件是序号从一开始。")])
 
     def test_valid_quiz_allows_distinct_numeric_options(self):

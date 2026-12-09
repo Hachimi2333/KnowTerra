@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from backend.tests.content_fixtures import CLOSE_BLOCKS, DEMO_INTRO, EXAMPLE_TEXT, FORMAL_BLOCKS, FORMAL_INTRO, HOOK, question_variants
 from backend.knowterra import lesson_generation as generation, quality
 from backend.knowterra.main import create_app
 from backend.knowterra.model import ModelError, Settings
@@ -62,20 +63,23 @@ class LessonRecoveryTests(unittest.TestCase):
                 verdicts = OPTIONS if fault == "two-correct" else [{**v, "correct": index == 1} for index, v in enumerate(OPTIONS)]
                 return json.dumps({"verdicts": verdicts})
             if not prompt.startswith(generation._PAGE_FORMAT):
-                return json.dumps({"practice": [[QUIZ]]} if "2 组" in prompt else QUIZ)
+                return json.dumps({"practice": [question_variants(QUIZ)]} if "2 组" in prompt else QUIZ)
             action = json.loads(messages[1]["content"])["本拍目标"]
-            draft = {"title": "跟着这棵树", "introduction": "下课后你在自习室拿出老师发的图，准备把几张写着字母的纸条放进一排空格。你把纸条依次填好，再回头找其中一张的后续位置。纸条在桌面上挨得很近，却没有一个记号告诉你下一步该看哪一格。你试着从头再读一遍，依然找不到可靠的线索。" if action == "hook" else "看三格位置。", "claim": CLAIMS[action], "blocks": [],
-                     "fact_ids": [] if action in {"hook", "close"} else ["index"]}
+            draft = {"title": "跟着这棵树", "introduction": HOOK if action == "hook" else "看三格位置。",
+                     "claim": CLAIMS[action], "blocks": [], "fact_ids": [] if action in {"hook", "close"} else ["index"]}
             if action == "formal":
-                draft["formal"] = {"definition": "按层给结点编号。", "reason": "先有位置才有关系。", "boundary": "缺位保留空槽。"}
+                draft.update(introduction=FORMAL_INTRO, blocks=list(FORMAL_BLOCKS))
                 if fault == "duplicate-formula":
-                    draft["blocks"] = [FORMULA, {**FORMULA, "title": "另一个算式"}]
+                    draft["blocks"] += [FORMULA, {**FORMULA, "title": "另一个算式"}]
             if action == "demo":
-                draft["blocks"] = [text("例子定位"), STEPS, PREDICTION]
+                draft.update(introduction=DEMO_INTRO, blocks=[text("例子定位", EXAMPLE_TEXT), STEPS, PREDICTION])
                 if fault == "missing-prediction":
                     draft["blocks"].pop()
-            if action == "close" and fault == "thin-close":
-                draft.pop("claim")
+            if action == "close":
+                draft.update(introduction="现在把这趟路线收到一条规则里。", blocks=list(CLOSE_BLOCKS))
+                if fault == "thin-close":
+                    draft["blocks"].pop()
+                    draft["introduction"] = HOOK
             if action == "hook" and fault == "question-claim":
                 draft["claim"] = "父子从哪里找？"
             return json.dumps(draft)
@@ -103,7 +107,7 @@ class LessonRecoveryTests(unittest.TestCase):
                 self.assertTrue(all(page.blocks or (page.kind == "hook" and len(page.introduction) >= 80)
                                     for page in lesson.pages))
                 self.assertEqual(lesson.generation_stats.partial_lessons, int(status == "partial"))
-                self.assertEqual(lesson.generation_stats.assembly_retries, 4 if fault == "two-correct" else 0)
+                self.assertEqual(lesson.generation_stats.assembly_retries, 17 if fault == "two-correct" else 0)
                 self.assertEqual(lesson.generation_stats.degraded_pages, int(status == "ready"))
                 self.assertEqual(len(lesson.practice), int(status == "ready"))
                 if page_id:

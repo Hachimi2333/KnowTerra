@@ -3,6 +3,8 @@ import unittest
 from copy import deepcopy
 from unittest.mock import patch
 
+from backend.tests.content_fixtures import CLOSE_BLOCKS, DEMO_INTRO, EXAMPLE_TEXT, FORMAL_BLOCKS, FORMAL_INTRO, HOOK
+
 from backend.knowterra import lesson_generation as generation
 from backend.knowterra.lesson_script import generate_script
 from backend.knowterra.model import ModelError, Settings
@@ -53,27 +55,30 @@ class ScriptedLessonTests(unittest.TestCase):
                     {"correct": False, "basis": "右引用保存另一侧结点。"},
                 ]})
             if not prompt.startswith(generation._PAGE_FORMAT):
-                return json.dumps({"practice": [[{
+                item = {
                     "question": "另一棵树的左引用指向 P，应怎样找到它？",
                     "options": ["读左引用", "读右引用"], "answer_index": 0,
                     "explanation": "用保存的左孩子地址定位。", "review_page": "demo-3",
                     "feedback": {"1": "右引用会走向另一侧。"},
-                }]]})
+                }
+                return json.dumps({"practice": [[item, {**item, "question": "左右孩子都有时，有几条下行边？",
+                                                         "options": ["2", "1"]}]]})
             payload = json.loads(messages[1]["content"])
             action = payload["本拍目标"].split()[1]
             page_calls.append((action, payload))
             fact_ids = [fact["id"] for fact in payload["本拍核对事实"]]
-            draft = {"title": "看看孩子怎么找", "introduction": "下课后你在自习室拿出老师发的图，准备把几张写着字母的纸条放进一排空格。你把纸条依次填好，再回头找其中一张的后续位置。纸条在桌面上挨得很近，却没有一个记号告诉你下一步该看哪一格。你试着从头再读一遍，依然找不到可靠的线索。",
+            draft = {"title": "看看孩子怎么找", "introduction": HOOK,
                      "claim": f"{action} 的摘要。后一句不应传到下一页。", "fact_ids": fact_ids, "blocks": []}
             if action == "formal":
+                draft.update(introduction=FORMAL_INTRO, blocks=FORMAL_BLOCKS)
                 if len(messages) == 2:
                     draft["fact_ids"] = []
-                else:
-                    draft["formal"] = {"definition": "孩子引用记录目标结点地址。",
-                                       "reason": "从父节点找到孩子。", "boundary": "该侧为空时停止。"}
+            if action == "close":
+                draft.update(introduction="接下来把观察套到另一张图。", blocks=CLOSE_BLOCKS)
             if action == "demo":
+                draft["introduction"] = DEMO_INTRO
                 draft["blocks"] = [
-                    {"type": "text", "title": "旧定义", "text": "从根的左侧找一个孩子。"},
+                    {"type": "text", "title": "旧定义", "text": EXAMPLE_TEXT},
                     {"type": "steps", "title": "沿地址走", "steps": [
                         {"title": "找到起点", "text": "把当前节点作为起点。"},
                         {"title": "读指针", "text": "跟着左引用走。"},
@@ -94,9 +99,9 @@ class ScriptedLessonTests(unittest.TestCase):
         self.assertEqual([page.stage for page in lesson.pages], ["why", "what", "interact", "warning"])
         self.assertEqual(page_calls[3][1]["上一拍一句话"], "formal 的摘要。")
         self.assertEqual([source["text"] for source in page_calls[3][1]["本拍课件"]], ["Node *left;"])
-        self.assertEqual(lesson.pages[1].blocks[0].text, "结点有左右孩子指针。")
-        self.assertEqual(page_calls[1][1]["已核对模板"], {"definition": "结点有左右孩子指针。"})
-        self.assertEqual(page_calls[3][1]["已用素材"][1]["块"][0]["标题"], "是什么")
+        self.assertEqual(lesson.pages[1].blocks[0].title, "层次位置决定编号")
+        self.assertEqual(page_calls[1][1]["本拍核对事实"][0]["formal_quotes"], {"definition": "结点有左右孩子指针。"})
+        self.assertEqual(page_calls[3][1]["已用素材"][1]["块"][0]["标题"], "层次位置决定编号")
         self.assertEqual(lesson.pages[2].code.text, "Node *left;")
         self.assertEqual(lesson.practice[0][0].review_page, "demo-3")
         self.assertEqual(len(lesson.review_flags), 1)

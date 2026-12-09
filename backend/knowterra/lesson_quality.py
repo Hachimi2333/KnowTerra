@@ -15,16 +15,6 @@ from .schema import FormulaBlock, LessonPage, LessonQuestion, ShortText, TextBlo
 logger = logging.getLogger(__name__)
 
 # BLOCK = ValueError. WARN = persisted flag. ADVISORY = log only.
-FORMAL_FIELDS = (
-    ("definition", "是什么", r"是什么|指的是|定义"),
-    ("reason", "为什么需要", r"为什么|动机|需要|解决了"),
-    ("boundary", "边界条件", r"不成立|边界|前提|限制"),
-)
-PAGE_BODY_LIMITS = {"hook": 150, "formal": 500, "demo": 680, "counter": 540, "close": 220}
-EMPTY_SLOT = "为缺失位置保留空槽，使编号连续"
-EMPTY_SLOT_LIMIT = "空结点不是真实结点，原树结构不变，只是为了让下标连续"
-POSITIONAL_STORAGE = re.compile(r"完全二叉树.{0,28}顺序存储")
-FILL_COMPLETE_TREE = re.compile(r"补(?:成|齐成|全成|足成|空[结节]点.{0,5}补成)(?:一棵)?完全二叉树")
 LATEX_MARKUP = re.compile(r"\\[A-Za-z]+|\\[()[\]]|(?<!\\)\$[^$]+\$")
 MATH_NOTATION = re.compile(
     LATEX_MARKUP.pattern + r"|[⌊⌋⌈⌉]|"
@@ -97,15 +87,15 @@ def validate_formal_blocks(page: LessonPage) -> None:
     titles = [normalized_title(block.title) for block in page.blocks]
     if len(set(titles)) != len(titles):
         raise ValueError("形式页块标题归一化后重复。")
-    for _, label, pattern in FORMAL_FIELDS:
-        if sum(bool(re.search(pattern, normalized_text(block.title))) for block in page.blocks) != 1:
-            raise ValueError(f"形式页「{label}」要素必须恰好出现一次。")
 
 
 def validate_page_quality(
     page: LessonPage, prior: list[LessonPage], goal: str, next_title: str | None,
+    *, node_title: str | None = None, next_claim: str | None = None,
 ) -> list[str]:
     """Raise for BLOCK checks and return WARN findings for an otherwise usable page."""
+    from .lesson_content import page_issues
+
     warnings = []
     if page.placeholder:
         validate_recovery_page(page, prior)
@@ -126,6 +116,10 @@ def validate_page_quality(
             raise ValueError("本页 claim 与上一页过于相似，请写出本页独有的判断。")
         if similarity >= 0.8:
             warnings.append(f"本页 claim 与上一页相似度为 {similarity:.3f}，请核对两页的判断是否各有侧重。")
+    issues = list(page_issues(page.model_dump(), [earlier.model_dump() for earlier in prior],
+                              node_title=node_title, next_title=next_title, next_claim=next_claim))
+    if errors := [f"{rule} {reason}" for level, rule, _, reason in issues if level == "P0"]:
+        raise ValueError("；".join(errors))
     seen = {
         latex_fingerprint(block.latex)
         for earlier in prior for block in earlier.blocks if isinstance(block, FormulaBlock)
@@ -137,7 +131,7 @@ def validate_page_quality(
     for fingerprint, titles in current.items():
         boundary_reuse = (
             page.kind == "formal" and len(titles) == 2
-            and sum(bool(re.search(FORMAL_FIELDS[2][2], normalized_text(title))) for title in titles) == 1
+            and sum(bool(re.search(r"不成立|边界|前提|限制|仅在|只有|越界", normalized_text(title))) for title in titles) == 1
         )
         if fingerprint in seen or (len(titles) > 1 and not boundary_reuse):
             raise ValueError(f"公式指纹 {fingerprint} 已经使用过。")
@@ -163,12 +157,8 @@ def validate_page_quality(
     elif page.kind == "close":
         if len(page.blocks) < 2:
             raise ValueError("收束页至少需要学习结论与探索指引两个块。")
-        takeaways = [block for block in page.blocks if isinstance(block, TextBlock)
-                     and normalized_text(page.claim) in normalized_text(block.text)]
-        if not takeaways:
-            raise ValueError("收束页需要复述本页 claim 的结论块。")
-        if next_title and not any(isinstance(block, TextBlock) and block not in takeaways
-                                  and next_title in block.text for block in page.blocks):
+        if next_title and not any(isinstance(block, TextBlock) and next_title in block.text
+                                  for block in page.blocks[1:]):
             raise ValueError("探索指引必须写出下一节点的完整标题。")
     return warnings
 

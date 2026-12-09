@@ -362,6 +362,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             lesson = generate_lesson(
                 settings, project_id, node, materials, neighbors, evidence_store=store, report_phase=report_phase,
                 separate_practice=operation is not None,
+                neighbor_claims={candidate.id: candidate.lesson.goal for group in definition.regions
+                                 for candidate in group.nodes if candidate.id in neighbors
+                                 and candidate.lesson and candidate.lesson.goal},
             )
         except ModelError as error:
             raise HTTPException(error.status, str(error)) from error

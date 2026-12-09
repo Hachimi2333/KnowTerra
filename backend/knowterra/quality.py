@@ -1,11 +1,11 @@
 """Model-based review of a lesson, using only material visible before answering."""
 
 import json
-import re
 
 from .model import ModelError, Settings, complete, decode_object
+from .lesson_content import normalize_page_math, page_issues
 from .lesson_generation import _validate_page_action, _validate_practice
-from .lesson_quality import FORMAL_FIELDS, normalized_text, validate_page_quality
+from .lesson_quality import validate_page_quality
 from .schema import (
     QUALITY_DIMENSIONS, FormulaBlock, Lesson, LessonPage, LessonQuality, Node, QualityQuote, TextBlock,
 )
@@ -186,18 +186,12 @@ def regenerate_page(
             if not isinstance(original.blocks[index], (TextBlock, FormulaBlock)):
                 raise ValueError("该块包含结构化内容，请保留原样。")
             candidate["blocks"][index]["text"] = content
-        if original.kind == "close":
-            for index, block in enumerate(original.blocks):
-                if isinstance(block, TextBlock) and original.claim and normalized_text(original.claim) in normalized_text(block.text):
-                    candidate["blocks"][index]["text"] = draft["claim"]
-                elif isinstance(block, TextBlock) and block.title == "探索指引":
-                    candidate["blocks"][index]["text"] = block.text
+        raw_page = LessonPage.model_validate(candidate)
+        if errors := [reason for level, rule, _, reason in page_issues(raw_page.model_dump())
+                      if level == "P0" and rule == "R5"]:
+            raise ValueError("；".join(errors))
+        normalize_page_math(candidate)
         replacement = LessonPage.model_validate(candidate)
-        if replacement.kind == "formal":
-            definitions = [block.text for block in replacement.blocks if isinstance(block, TextBlock)
-                           and re.search(FORMAL_FIELDS[0][2], normalized_text(block.title))]
-            if any(len(definition) > 40 for definition in definitions):
-                raise ValueError("形式页定义不能超过 40 字。")
         # Keep all original media metadata. Verify code against the supplied source text.
         if replacement.code and materials is not None:
             key = (replacement.code.source.material_id, replacement.code.source.page)
@@ -212,7 +206,7 @@ def regenerate_page(
             if node:
                 _validate_page_action(page, node)
             next_title = (neighbors or {}).get(page.next_node_id)
-            warnings = validate_page_quality(page, pages[:index], goal, next_title)
+            warnings = validate_page_quality(page, pages[:index], goal, next_title, node_title=node.title if node else None)
             if page.id == page_id:
                 flags.extend(f"{page.id}：{warning}" for warning in warnings)
         checked = Lesson.model_validate({**lesson.model_dump(), "pages": pages, "review_flags": flags, "quality": None})
