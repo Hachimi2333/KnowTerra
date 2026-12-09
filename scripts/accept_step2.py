@@ -23,6 +23,8 @@ from backend.knowterra.schema import ProjectDefinition
 from backend.knowterra.tree_course import tree_project
 from backend.knowterra.traversal_course import traversal_project
 from backend.knowterra.store import Store
+from scripts.lesson_cost import COST_COLUMNS, cost_cells, lesson_cost
+from scripts.lesson_rules import RULES, render_rule_table, verify_rule_sites
 
 CASES = {
     "seq_order": ("1e74335b1c1448359b64f1d210260ed7", "seq_order"),
@@ -45,6 +47,9 @@ def assert_frozen(commit):
 def preflight(commit, settings, selected, rule_table):
     assert_frozen(commit)
     root = Path(__file__).resolve().parents[1]
+    verify_rule_sites(RULES, root)
+    if rule_table.read_text(encoding="utf-8-sig") != render_rule_table(RULES):
+        raise SystemExit("规则表与当前注册清单不一致")
     definitions = {"tree-representation": tree_project(), "binary-tree-traversal": traversal_project()}
     store = Store(settings.database)
     sources = {}
@@ -214,6 +219,7 @@ def capture(name, output, commit):
                   "cache": initial_cache, "offline_probe": cache, "cache_writes": writes,
                   "stats": lesson.generation_stats.model_dump(mode="json"),
                   "draft_count": len(records), "commit": commit}
+        result["cost"] = lesson_cost(result, records)
         save(output / f"{name}.json", result)
         print(name, result["status"], result["page_rejections"], "/", result["page_requests"], flush=True)
     finally:
@@ -243,6 +249,13 @@ def main():
         for job in jobs:
             job.result()
     assert_frozen(args.commit)
+    lines = [(args.output / "report-header.md").read_text(encoding="utf-8").strip(), "",
+             "| 节点 | 进入写页 | 状态 | " + COST_COLUMNS + " |", "|---|---|---|---:|---:|---|"]
+    for name in args.cases:
+        result = json.loads((args.output / f"{name}.json").read_text(encoding="utf-8"))
+        cells = [name, "是" if result["entered_writing"] else "否", result["status"], *cost_cells(result["cost"])]
+        lines.append("| " + " | ".join(cells) + " |")
+    (args.output / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

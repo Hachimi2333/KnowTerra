@@ -1,0 +1,705 @@
+[
+  {
+    "id": "Q01",
+    "site": "lesson_quality.py:108",
+    "grade": "advisory",
+    "condition": "'形式页最多 5 个块。'",
+    "recommended_chars": {
+      "formal": 40
+    },
+    "budget_basis": "形式块标题，最多五个各约 8 字。"
+  },
+  {
+    "id": "Q02",
+    "site": "lesson_quality.py:111",
+    "grade": "advisory",
+    "condition": "'形式页块标题归一化后重复。'",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "Q03",
+    "site": "lesson_quality.py:127",
+    "grade": "advisory",
+    "condition": "'悬念页引言少于建议的 35 字。'",
+    "recommended_chars": {
+      "hook": 60
+    },
+    "budget_basis": "开场情境，使用 35–60 字建议的上端。"
+  },
+  {
+    "id": "Q04",
+    "site": "lesson_quality.py:129",
+    "grade": "advisory",
+    "condition": "'讲解页建议至少保留一个有内容的块。'",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "Q05",
+    "site": "lesson_quality.py:133",
+    "grade": "advisory",
+    "condition": "f'{page.kind} 页正文 {size} 字，超过建议预算 {limit} 字。'",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "Q06",
+    "site": "lesson_quality.py:136",
+    "grade": "advisory",
+    "condition": "'本页 claim 宜为陈述句。'",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "Q07",
+    "site": "lesson_quality.py:138",
+    "grade": "advisory",
+    "condition": "'本页 claim 重复全节主张。'",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "Q08",
+    "site": "lesson_quality.py:142",
+    "grade": "advisory",
+    "condition": "f'本页 claim 与上一页相似度为 {similarity:.3f}，请核对两页的判断是否各有侧重。'",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "Q09",
+    "site": "lesson_quality.py:160",
+    "grade": "advisory",
+    "condition": "f'公式指纹 {fingerprint} 已经使用过。'",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "Q10",
+    "site": "lesson_quality.py:164",
+    "grade": "advisory",
+    "condition": "'形式页疑似提前演示了例子，请核对分工。'",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "Q11",
+    "site": "lesson_quality.py:172",
+    "grade": "advisory",
+    "condition": "'演示页疑似复述之前的通用等式，请核对公式所带的条件。'",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "Q12",
+    "site": "lesson_quality.py:174",
+    "grade": "advisory",
+    "condition": "'演示页引言建议少列公式。'",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "Q13",
+    "site": "lesson_quality.py:179",
+    "grade": "advisory",
+    "condition": "'演示页第一块疑似没有定位例子，或在复述定义、公式。'",
+    "recommended_chars": {
+      "demo": 70
+    },
+    "budget_basis": "演示首块只交代具体输入、目标及状态。"
+  },
+  {
+    "id": "Q14",
+    "site": "lesson_quality.py:182",
+    "grade": "advisory",
+    "condition": "'收束页建议分别组织学习结论与探索指引。'",
+    "recommended_chars": {
+      "close": 145
+    },
+    "budget_basis": "收束结论及边界约 85 字，下一步引导约 60 字；含块标题。"
+  },
+  {
+    "id": "Q15",
+    "site": "lesson_quality.py:185",
+    "grade": "advisory",
+    "condition": "'探索指引建议写出相邻节点 ID 或至少 60% 的标题关键词。'",
+    "recommended_chars": {},
+    "budget_basis": "相邻节点的称谓计入 Q14 的引导段。"
+  },
+  {
+    "id": "Q16",
+    "site": "lesson_quality.py:213",
+    "grade": "BLOCK",
+    "condition": "ValueError('独立核题必须逐项返回真假和依据。')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "Q17",
+    "site": "lesson_quality.py:216",
+    "grade": "BLOCK",
+    "condition": "ValueError(f'独立核题判定有 {len(correct)} 个正确选项，必须恰好一个。')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "Q18",
+    "site": "lesson_quality.py:218",
+    "grade": "BLOCK",
+    "condition": "ValueError('独立核题结果和出题答案不一致。')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "Q19",
+    "site": "lesson_quality.py:228",
+    "grade": "BLOCK",
+    "condition": "ValueError('题目有重复或等价选项。')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "C01",
+    "site": "lesson_content.py:71",
+    "grade": "advisory",
+    "condition": "('R5', f'正文含数学符号「{match.group()}」，请移入 formula 块')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "C02",
+    "site": "lesson_content.py:73",
+    "grade": "advisory",
+    "condition": "('R5', '数字与变量之间有多余空格')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "C03",
+    "site": "lesson_content.py:75",
+    "grade": "advisory",
+    "condition": "('R6', f'正文引用「{match.group()}」，请描述实际内容')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "C04",
+    "site": "lesson_content.py:124",
+    "grade": "advisory",
+    "condition": "('P1', 'R8', f'practice-{index}', f'正确答案 {frequency}/{len(group)} 为「{display}」')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "C05",
+    "site": "lesson_content.py:126",
+    "grade": "advisory",
+    "condition": "('P1', 'R8', f'practice-{index}', '正确答案的取值类型少于两种')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "C06",
+    "site": "lesson_content.py:129",
+    "grade": "BLOCK",
+    "condition": "('P0', 'R8', f'practice-{index}/{number}', '题干含「改为数字不变」病句')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "C07",
+    "site": "lesson_content.py:133",
+    "grade": "BLOCK",
+    "condition": "('P0', 'R8', f'practice-{index}/{number}', '错项反馈缺失')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "C08",
+    "site": "lesson_content.py:139",
+    "grade": "advisory",
+    "condition": "('DEGRADED', '—', pid, f\"降级页「{page['title']}」\")",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "C09",
+    "site": "lesson_content.py:148",
+    "grade": "advisory",
+    "condition": "('ADVISORY', 'R1', pid, f'正文缺少{label}')",
+    "recommended_chars": {
+      "formal": 180
+    },
+    "budget_basis": "定义、动机、适用条件各约 60 字；公式和条件集中写在对应块。"
+  },
+  {
+    "id": "C10",
+    "site": "lesson_content.py:151",
+    "grade": "advisory",
+    "condition": "('ADVISORY', 'R1', pid, f\"「{block['title']}」标题为栏目名，正文 {count_chars(block.get('text', ''))} 字\")",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "C11",
+    "site": "lesson_content.py:155",
+    "grade": "advisory",
+    "condition": "('ADVISORY', 'R2', pid, f'正文 {size} 字，少于 {MINIMUMS[kind]} 字')",
+    "recommended_chars": {
+      "formal": 80,
+      "demo": 65,
+      "counter": 150,
+      "close": 25
+    },
+    "budget_basis": "只计剩余情境或过渡。原正文总量提示与其他正文配额重叠，排除重复计量。"
+  },
+  {
+    "id": "C12",
+    "site": "lesson_content.py:159",
+    "grade": "advisory",
+    "condition": "('ADVISORY', '题面条件', pid, f\"「{block['title']}」题面需要具体数值、比较符或可判定的条件\")",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "C13",
+    "site": "lesson_content.py:161",
+    "grade": "advisory",
+    "condition": "('ADVISORY', 'R2', pid, f\"「{block['title']}」请把定义写完整，而不是只写短语（{count_chars(block['text'])} 字）\")",
+    "recommended_chars": {},
+    "budget_basis": "每块建议与已分配的正文重叠，边际占用为 0。"
+  },
+  {
+    "id": "C14",
+    "site": "lesson_content.py:164",
+    "grade": "advisory",
+    "condition": "('ADVISORY', 'R3', pid, f\"「{one['title']}」和「{two['title']}」正文重复\")",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "C15",
+    "site": "lesson_content.py:168",
+    "grade": "advisory",
+    "condition": "('ADVISORY', 'R3', pid, '结论过于接近 claim，请改写并补充适用边界')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "C16",
+    "site": "lesson_content.py:170",
+    "grade": "advisory",
+    "condition": "('ADVISORY', 'R3', pid, '结论缺少条件或适用边界')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "C17",
+    "site": "lesson_content.py:174",
+    "grade": "advisory",
+    "condition": "('ADVISORY', 'R4', pid, f'残句或模板「{excerpt}」')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "C18",
+    "site": "lesson_content.py:176",
+    "grade": "advisory",
+    "condition": "('ADVISORY', rule, pid, reason)",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "C19",
+    "site": "lesson_content.py:185",
+    "grade": "advisory",
+    "condition": "('ADVISORY', 'R6', pid, '探索指引指向了本节已解决的内容')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G01",
+    "site": "lesson_generation.py:98",
+    "grade": "BLOCK",
+    "condition": "ValueError('计划没有空间保留原图的叶子与兄弟关系。')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G02",
+    "site": "lesson_generation.py:264",
+    "grade": "BLOCK",
+    "condition": "ValueError('code.source_lines must select valid consecutive lines in the cited source')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G03",
+    "site": "lesson_generation.py:311",
+    "grade": "BLOCK",
+    "condition": "ValueError('讲解页缺少可核对的课件出处。')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G04",
+    "site": "lesson_generation.py:315",
+    "grade": "BLOCK",
+    "condition": "ValueError('图片只可引用本页已提供的课件原图。')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G05",
+    "site": "lesson_generation.py:319",
+    "grade": "BLOCK",
+    "condition": "ValueError('代码必须引用本拍课件。')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G06",
+    "site": "lesson_generation.py:322",
+    "grade": "BLOCK",
+    "condition": "ValueError('Code must occur in the cited source')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G07",
+    "site": "lesson_generation.py:324",
+    "grade": "BLOCK",
+    "condition": "ValueError('Related node is not a candidate')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G08",
+    "site": "lesson_generation.py:333",
+    "grade": "BLOCK",
+    "condition": "ValueError('Every extracted fact needs a coverage entry')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G09",
+    "site": "lesson_generation.py:338",
+    "grade": "BLOCK",
+    "condition": "ValueError(f'Fact {fact.id} needs a lesson page citing its source')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G10",
+    "site": "lesson_generation.py:340",
+    "grade": "advisory",
+    "condition": "f'事实 {fact.id} 宜放在讲解页。'",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G11",
+    "site": "lesson_generation.py:352",
+    "grade": "BLOCK",
+    "condition": "ValueError(f'Retain the source code for {fact.id}')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G12",
+    "site": "lesson_generation.py:365",
+    "grade": "BLOCK",
+    "condition": "ValueError('Every incorrect option requires its own feedback')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G13",
+    "site": "lesson_generation.py:374",
+    "grade": "advisory",
+    "condition": "'悬念页优先使用题面文字和观察题。'",
+    "recommended_chars": {
+      "hook": 85
+    },
+    "budget_basis": "一个观察题，计入块标题、题干和选项。"
+  },
+  {
+    "id": "G14",
+    "site": "lesson_generation.py:378",
+    "grade": "advisory",
+    "condition": "'悬念页宜先交代情境，再引出概念名。'",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G15",
+    "site": "lesson_generation.py:381",
+    "grade": "advisory",
+    "condition": "'演示页宜提供可以单步跟做的过程。'",
+    "recommended_chars": {
+      "demo": 330
+    },
+    "budget_basis": "跟做过程，含步骤标题与解释。"
+  },
+  {
+    "id": "G16",
+    "site": "lesson_generation.py:383",
+    "grade": "advisory",
+    "condition": "'演示页宜提供一个可点击的预测关卡。'",
+    "recommended_chars": {
+      "demo": 120
+    },
+    "budget_basis": "独立预测题，含题干和选项。"
+  },
+  {
+    "id": "G17",
+    "site": "lesson_generation.py:385",
+    "grade": "advisory",
+    "condition": "'反例页宜分步展示错误过程。'",
+    "recommended_chars": {
+      "counter": 335
+    },
+    "budget_basis": "错误步骤与正确做法的对照，含步骤标题。"
+  },
+  {
+    "id": "G18",
+    "site": "lesson_generation.py:417",
+    "grade": "advisory",
+    "condition": "'部分反例引文在课件中找不到原句，未标为课件原文。'",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G19",
+    "site": "lesson_generation.py:428",
+    "grade": "BLOCK",
+    "condition": "ValueError('必须返回 blocks 和 fact_ids 数组。')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G20",
+    "site": "lesson_generation.py:430",
+    "grade": "BLOCK",
+    "condition": "ValueError('本页的事实 ID 与脚本的分配不一致。')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G21",
+    "site": "lesson_generation.py:611",
+    "grade": "BLOCK",
+    "condition": "ValueError('R8 题干含「改为数字不变」病句，请写清改变哪项、哪项保持不变。')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G22",
+    "site": "lesson_generation.py:613",
+    "grade": "BLOCK",
+    "condition": "ValueError('测验必须引用给出的回跳页。')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G23",
+    "site": "lesson_generation.py:617",
+    "grade": "BLOCK",
+    "condition": "ValueError('每个错项必须有自己的反馈。')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G24",
+    "site": "lesson_generation.py:629",
+    "grade": "BLOCK",
+    "condition": "ValueError('独立核题只能返回逐选项判定和依据。')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G25",
+    "site": "lesson_generation.py:667",
+    "grade": "BLOCK",
+    "condition": "ModelError(f'迁移测验补题后仍未通过唯一解校验：{last_reason}')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G26",
+    "site": "lesson_generation.py:692",
+    "grade": "BLOCK",
+    "condition": "ValueError('需要非空的二维测验数组。')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G27",
+    "site": "lesson_generation.py:706",
+    "grade": "BLOCK",
+    "condition": "ValueError('；'.join(errors))",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G28",
+    "site": "lesson_generation.py:717",
+    "grade": "BLOCK",
+    "condition": "ModelError('迁移测验未通过组装校验。')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G29",
+    "site": "lesson_generation.py:719",
+    "grade": "BLOCK",
+    "condition": "AssertionError('迁移测验没有完成组装。')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G30",
+    "site": "lesson_generation.py:816",
+    "grade": "BLOCK",
+    "condition": "ValueError(f'第 {index + 1} 页（{page.kind}）：{error}')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G31",
+    "site": "lesson_generation.py:822",
+    "grade": "BLOCK",
+    "condition": "ModelError(f'逐拍微课未通过整节校验：{str(error)[:500]}')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G32",
+    "site": "lesson_generation.py:932",
+    "grade": "BLOCK",
+    "condition": "ModelError('没有可用于这节微课的课件出处。', 422)",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G33",
+    "site": "lesson_generation.py:938",
+    "grade": "BLOCK",
+    "condition": "ModelError('该节只有图像，请开启识图并确保课件原图可用。', 422)",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G34",
+    "site": "lesson_generation.py:984",
+    "grade": "BLOCK",
+    "condition": "ValueError('Fact IDs must be unique')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G35",
+    "site": "lesson_generation.py:990",
+    "grade": "BLOCK",
+    "condition": "ValueError('Unknown fact source')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G36",
+    "site": "lesson_generation.py:994",
+    "grade": "BLOCK",
+    "condition": "ValueError(f'Fact {fact.id} references an unavailable source line')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G37",
+    "site": "lesson_generation.py:998",
+    "grade": "BLOCK",
+    "condition": "ValueError(f'Fact {fact.id} must quote the cited text or use its actual line numbers')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G38",
+    "site": "lesson_generation.py:1000",
+    "grade": "BLOCK",
+    "condition": "ValueError(f'Image fact {fact.id} requires a supplied image')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G39",
+    "site": "lesson_generation.py:1008",
+    "grade": "BLOCK",
+    "condition": "ModelError('模型已响应，但课件证据未通过出处校验。请重试生成本节。')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G40",
+    "site": "lesson_generation.py:1010",
+    "grade": "BLOCK",
+    "condition": "AssertionError('Lesson extraction exhausted its attempts')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G41",
+    "site": "lesson_generation.py:1091",
+    "grade": "advisory",
+    "condition": "'建议覆盖完整教学阶段，并给出迁移练习。'",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G42",
+    "site": "lesson_generation.py:1096",
+    "grade": "advisory",
+    "condition": "'建议在交互页安排一个可点击的预测。'",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G43",
+    "site": "lesson_generation.py:1099",
+    "grade": "advisory",
+    "condition": "'建议提供整节目标，并标明各页教学阶段。'",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G44",
+    "site": "lesson_generation.py:1108",
+    "grade": "BLOCK",
+    "condition": "ModelError('模型已响应，但本节微课未通过结构或出处校验。请重试生成本节。')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "G45",
+    "site": "lesson_generation.py:1110",
+    "grade": "BLOCK",
+    "condition": "AssertionError('Lesson generation exhausted its attempts')",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "S01",
+    "site": "schema.py:218",
+    "grade": "BLOCK",
+    "condition": "LessonPage.blocks 必须符合 Block 联合类型；code 是页级字段",
+    "recommended_chars": {},
+    "budget_basis": "无独立正文配额。"
+  },
+  {
+    "id": "R01",
+    "site": "lesson_recovery.py:108",
+    "grade": "BLOCK",
+    "condition": "降级开场必须含可作答的 prediction 和至少两个选项",
+    "recommended_chars": {},
+    "budget_basis": "兜底观察题替换 G13 的观察题，和完整版互斥。"
+  }
+]
