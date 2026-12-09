@@ -283,8 +283,11 @@ class GenerationStats(BaseModel):
     elapsed_ms: int = Field(default=0, ge=0)
     # Aggregate non-whitespace rendered body characters for accepted split pairs only.
     split_pages: int = Field(default=0, ge=0)
-    body_chars_before: int = Field(default=0, ge=0)
-    body_chars_after: int = Field(default=0, ge=0)
+    # Null when no split happened; aggregation must skip null instead of averaging in zero.
+    body_chars_before: int | None = Field(default=None, ge=0)
+    body_chars_after: int | None = Field(default=None, ge=0)
+    # Screens accepted above 1.6x the suggested budget because the lesson page cap left no split room.
+    oversized_pages: int = Field(default=0, ge=0)
 
 
 QualityDimension = Literal["restate", "exemplify", "distinguish", "predict", "transfer"]

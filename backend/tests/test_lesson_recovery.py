@@ -505,3 +505,40 @@ class LessonRecoveryTests(unittest.TestCase):
             for index, page in enumerate(original.pages):
                 with self.subTest(snapshot=path, page=page.id):
                     generation.validate_page_quality(page, original.pages[:index], original.goal, None)
+
+    def test_w26_long_steps_are_split_into_balanced_blocks(self):
+        from backend.knowterra.lesson_recovery import split_steps_blocks
+
+        for count, expected in ((9, [5, 4]), (16, [8, 8]), (17, [6, 6, 5])):
+            flags = []
+            steps = [{"title": f"第 {i} 步", "text": "核对课件原图。"} for i in range(count)]
+            blocks = split_steps_blocks([{"type": "steps", "title": "跟做", "steps": steps}], flags)
+            with self.subTest(count=count):
+                self.assertEqual([len(block["steps"]) for block in blocks], expected)
+                self.assertEqual(sum(len(block["steps"]) for block in blocks), count)
+                self.assertTrue(blocks[-1]["title"].endswith("（续）") if len(blocks) > 1 else True)
+                self.assertEqual(flags, ["写页：步骤块已拆分"])
+
+    def test_w26_page_cap_keeps_oversize_close_screen_with_flag(self):
+        from backend.knowterra.lesson_quality import page_body_size
+        from backend.knowterra.lesson_script import Beat
+
+        statement = "收束时把两个指针关系合起来看，并不需要逐字重复主张。" * 12
+        raw = {"title": "这节怎么收", "introduction": "回看本页结论。", "fact_ids": [],
+               "claim": "同层结点按从左到右的顺序相连。",
+               "blocks": [{"type": "text", "title": "关系一", "text": statement},
+                          {"type": "text", "title": "关系二", "text": statement}]}
+        stats = generation.GenerationStats()
+        beat = Beat(action="close", purpose="收束。", source_refs=[REF])
+        with patch.object(generation, "complete", return_value=json.dumps(raw)) as provider:
+            page = generation.generate_page(
+                self.settings, self.node, generation.LessonScript.model_validate(self.script), beat, None,
+                number=6, sources=[], facts=[], snippets={("course", 6): "结点按层编号。"},
+                images={}, neighbors={}, prior=[], review_flags=[], stats=stats, split_pages=None,
+            )
+        self.assertEqual(provider.call_count, 1)
+        self.assertFalse(page.placeholder)
+        self.assertEqual(stats.oversized_pages, 1)
+        self.assertEqual(stats.body_chars_before, None)
+        self.assertIn("本节内容较长，可在本屏内滚动阅读。", page.review_flags)
+        self.assertGreater(page_body_size(page), 220)

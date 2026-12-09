@@ -374,6 +374,32 @@ def split_page(page: LessonPage, limit: int) -> list[LessonPage]:
     return [first, second]
 
 
+def _even_chunks(items: list, size: int) -> list[list]:
+    """Split into the fewest chunks of at most ``size`` items, balanced and never shorter than two."""
+    count = max(1, -(-len(items) // size))
+    per = max(2, -(-len(items) // count))
+    return [items[start:start + per] for start in range(0, len(items), per)]
+
+
+def split_steps_blocks(blocks: list[dict], flags: list[str]) -> list[dict]:
+    """Keep every step of an over-long steps block by continuing it in a second block."""
+    rebuilt = []
+    for block in blocks:
+        steps = block.get("steps") if block.get("type") == "steps" else None
+        if not isinstance(steps, list) or len(steps) <= 8:
+            rebuilt.append(block)
+            continue
+        title = block.get("title") or "跟做步骤"
+        for position, part in enumerate(_even_chunks(steps, 8)):
+            chunk = {**block, "steps": part}
+            if position:
+                chunk["title"] = f"{title}（续）"[:80]
+            rebuilt.append(chunk)
+        if "写页：步骤块已拆分" not in flags:
+            flags.append("写页：步骤块已拆分")
+    return rebuilt
+
+
 def normalize_failed_draft(draft: dict) -> tuple[dict, list[str]]:
     fixed = deepcopy(draft)
     flags = []
@@ -418,8 +444,6 @@ def normalize_failed_draft(draft: dict) -> tuple[dict, list[str]]:
                 fixed["blocks"][index] = {"type": "text", "title": block.get("title") or "核对代码",
                                            "text": "对照本页课件原代码，核对执行步骤。"}
                 flags.append("将代码块转为页级原代码")
-        if block.get("type") == "steps" and isinstance(block.get("steps"), list) and len(block["steps"]) > 8:
-            block["steps"] = block["steps"][:8]
-            flags.append("步骤块保留前 8 步，回看课件核对其余步骤")
-    fixed["blocks"] = [block for index, block in enumerate(fixed["blocks"]) if index not in removed_predictions]
+    kept = [block for index, block in enumerate(fixed["blocks"]) if index not in removed_predictions]
+    fixed["blocks"] = split_steps_blocks(kept, flags)
     return fixed, list(dict.fromkeys(flags))

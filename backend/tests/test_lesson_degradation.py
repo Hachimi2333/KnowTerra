@@ -85,8 +85,10 @@ class FullLessonFaultInjectionTests(unittest.TestCase):
         self.assertEqual(fixed["code"]["source"], {"material_id": "ppt", "page": 3})
         self.assertEqual(fixed["blocks"][0]["type"], "text")
         self.assertEqual(fixed["blocks"][1]["answer_index"], 0)
-        self.assertEqual(len(fixed["blocks"][2]["steps"]), 8)
-        self.assertTrue(flags)
+        self.assertEqual([block["type"] for block in fixed["blocks"][2:]], ["steps", "steps"])
+        self.assertEqual([len(block["steps"]) for block in fixed["blocks"][2:]], [5, 4])
+        self.assertTrue(fixed["blocks"][3]["title"].endswith("（续）"))
+        self.assertIn("写页：步骤块已拆分", flags)
         fixed, flags = generation.normalize_failed_draft({"blocks": [
             {"type": "prediction", "question": "开始编号？", "options": ["1", "2"], "answer": "1"},
             {"type": "text", "title": "位置", "text": "从左到右按层编号。"},
@@ -176,7 +178,7 @@ class FullLessonFaultInjectionTests(unittest.TestCase):
         self.assertEqual(stats.body_chars_after - stats.body_chars_before, 2)
         self.assertEqual(stats.page_retries, 0)
 
-    def test_w2_full_page_count_only_rewrites_oversize_once(self):
+    def test_w2_6_page_cap_keeps_oversize_screen_instead_of_placeholder(self):
         from backend.knowterra.lesson_quality import page_body_size
         ref = {"material_id": "ppt", "page": 3}
         node = Node(id="max-pages", title="编号", summary="按层编号。", source_refs=[ref])
@@ -184,10 +186,13 @@ class FullLessonFaultInjectionTests(unittest.TestCase):
         script = lesson_script.LessonScript.model_construct(claim="学习编号。")
         raw = {"title": "编号说明", "introduction": "核对课件。", "fact_ids": [],
                "blocks": [{"type": "text", "title": f"编号 {i}", "text": "甲" * 220} for i in range(4)]}
+        stats = generation.LessonGenerationStats()
         with patch.object(generation, "complete", return_value=json.dumps(raw)) as provider:
             page = generation.generate_page(Settings(), node, script, beat, None, number=2,
                 sources=[], facts=[], snippets={("ppt", 3): "按层编号。"}, images={}, neighbors={},
-                prior=[], review_flags=[], stats=generation.LessonGenerationStats(), split_pages=None)
-        self.assertEqual(provider.call_count, 2)
-        self.assertTrue(page.placeholder and page.blocks)
-        self.assertLessEqual(page_body_size(page), 500)
+                prior=[], review_flags=[], stats=stats, split_pages=None)
+        self.assertEqual(provider.call_count, 1)
+        self.assertFalse(page.placeholder)
+        self.assertEqual(stats.oversized_pages, 1)
+        self.assertIn("本节内容较长，可在本屏内滚动阅读。", page.review_flags)
+        self.assertGreater(page_body_size(page), 500)

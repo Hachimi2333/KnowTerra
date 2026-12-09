@@ -489,7 +489,7 @@ def prepare_page_screens(
     images: dict[tuple[str, int], str], *, node: Node, goal: str, prior: list[LessonPage],
     neighbors: dict[str, str], neighbor_claims: dict[str, str], can_split: bool,
     fixes: list[str] | None = None,
-) -> tuple[list[LessonPage], int, int, list[str]]:
+) -> tuple[list[LessonPage], int | None, int | None, list[str], int]:
     warnings = _prepare_counter(draft, snippets) if beat.action == "counter" else []
     page, advisories = prepare_page_draft(draft.copy(), beat, number, next_node_id, snippets)
     if not page.blocks and "写页：预测块缺答案下标" not in (fixes or ()):
@@ -500,6 +500,7 @@ def prepare_page_screens(
     limit = PAGE_BODY_LIMITS[page.kind]
     screens = split_page(page, limit) if can_split else [page]
     after = sum(map(page_body_size, screens))
+    oversized = 0
     for offset, screen in enumerate(screens):
         warnings.extend(_validate_page_action(screen, node))
         warnings.extend(validate_page_quality(
@@ -508,12 +509,14 @@ def prepare_page_screens(
         ))
         _validate_page_media(screen, snippets, images, neighbors, lock_to_page=True)
         if 5 * page_body_size(screen) > 8 * limit:
-            raise ValueError("正文超过建议预算的 1.6 倍，无法在保留正文和页数上限的条件下拆屏。")
+            # W2.6: page cap left no split room, so keep every character and let the screen scroll.
+            oversized += 1
+            warnings.append("本节内容较长，可在本屏内滚动阅读。")
     if len(screens) == 2:
         warnings.append("W2.5 沿正文块拆屏，保留完整讲解与课件出处。")
     page = screens[0]
     page.review_flags = list(dict.fromkeys(page.review_flags + warnings + advisories + (fixes or [])))
-    return screens, before, after, page.review_flags
+    return screens, (before if len(screens) == 2 else None), (after if len(screens) == 2 else None), page.review_flags, oversized
 
 
 
@@ -600,7 +603,7 @@ def generate_page(
         return findings
 
     def accept_draft(draft: dict, fixes: list[str] | None = None) -> LessonPage:
-        screens, before, after, flags = prepare_page_screens(
+        screens, before, after, flags, oversized = prepare_page_screens(
             draft, beat, number, script.next_node_id, snippets, images, node=node, goal=script.claim,
             prior=prior, neighbors=neighbors, neighbor_claims=neighbor_claims,
             can_split=split_pages is not None, fixes=fixes,
@@ -609,8 +612,10 @@ def generate_page(
         if continuation:
             split_pages.extend(continuation)
             stats.split_pages += 1
-            stats.body_chars_before += before
-            stats.body_chars_after += after
+            stats.body_chars_before = (stats.body_chars_before or 0) + before
+            stats.body_chars_after = (stats.body_chars_after or 0) + after
+        if oversized:
+            stats.oversized_pages += oversized
         for warning in flags:
             flag = f"{page.id}：{warning}"
             review_flags.append(flag)

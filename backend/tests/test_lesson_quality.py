@@ -268,10 +268,11 @@ class Step2ALegalSampleTests(unittest.TestCase):
         invalid = valid.model_copy(deep=True)
         invalid.blocks[1].steps.append(valid.blocks[1].steps[-1])
         result, _, stats, prompts = self.generate("demo", valid, invalid)
-        self.assertEqual(len(result.blocks[1].steps), 8)
+        step_blocks = [block for block in result.blocks if block.type == "steps"]
+        self.assertEqual([len(block.steps) for block in step_blocks], [5, 4])
         self.assertEqual(stats.page_retries, 0)
         self.assertIn(lesson_generation._STEP_COUNT_RULE, prompts[0][0])
-        self.assertTrue(any("保留前 8 步" in flag for flag in result.review_flags))
+        self.assertTrue(any("步骤块已拆分" in flag for flag in result.review_flags))
 
     def test_legal_formal_title_can_describe_a_rule_without_node_name_overlap(self):
         blocks = [{**FORMAL_BLOCKS[0], "title": "递归定义把先根固定成第一件事"}, *FORMAL_BLOCKS[1:]]
