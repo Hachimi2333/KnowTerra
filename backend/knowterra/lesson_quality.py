@@ -10,7 +10,7 @@ from hashlib import sha256
 from pydantic import BaseModel, ConfigDict, StrictBool, TypeAdapter
 
 from .lesson_recovery import validate_recovery_page
-from .schema import FormulaBlock, LessonPage, LessonQuestion, ShortText, TextBlock
+from .schema import FormulaBlock, LessonPage, Quiz, ShortText, TextBlock
 
 logger = logging.getLogger(__name__)
 
@@ -215,15 +215,21 @@ _OPTION_VERDICTS = TypeAdapter(list[OptionVerdict])
 _NUMERIC_VALUE = re.compile(r"[-+]?\d+(?:\.\d+)?")
 
 
-def validate_quiz_verdicts(question: LessonQuestion, raw_verdicts: object) -> None:
+class QuizVerdictError(ValueError):
+    def __init__(self, message: str, verdicts: list[OptionVerdict]):
+        super().__init__(message)
+        self.verdicts = [verdict.model_dump() for verdict in verdicts]
+
+
+def validate_quiz_verdicts(question: Quiz, raw_verdicts: object) -> None:
     verdicts = _OPTION_VERDICTS.validate_python(raw_verdicts)
     if len(verdicts) != len(question.options):
         raise ValueError("独立核题必须逐项返回真假和依据。")
     correct = [index for index, verdict in enumerate(verdicts) if verdict.correct]
     if len(correct) != 1:
-        raise ValueError(f"独立核题判定有 {len(correct)} 个正确选项，必须恰好一个。")
+        raise QuizVerdictError(f"独立核题判定有 {len(correct)} 个正确选项，必须恰好一个。", verdicts)
     if correct[0] != question.answer_index:
-        raise ValueError("独立核题结果和出题答案不一致。")
+        raise QuizVerdictError("独立核题结果和出题答案不一致。", verdicts)
     seen_text = set()
     seen_values = set()
     for option, verdict in zip(question.options, verdicts, strict=True):
@@ -233,7 +239,7 @@ def validate_quiz_verdicts(question: LessonQuestion, raw_verdicts: object) -> No
         }
         signature = verdict.correct, frozenset(values)
         if text in seen_text or (values and signature in seen_values):
-            raise ValueError("题目有重复或等价选项。")
+            raise QuizVerdictError("题目有重复或等价选项。", verdicts)
         seen_text.add(text)
         if values:
             seen_values.add(signature)

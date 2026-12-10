@@ -86,3 +86,43 @@ class LessonScriptTests(unittest.TestCase):
                 self.generate()
         self.assertEqual(request.call_count, 2)
         self.assertIn("第 1 拍引用了未提供的出处 foreign 第 3 页", str(error.exception.__cause__))
+
+
+    def test_restores_omitted_fact_to_matching_intermediate_beat(self):
+        for matching_counter in (True, False):
+            with self.subTest(matching_counter=matching_counter):
+                draft = deepcopy(self.fixture)
+                hook, formal, demo = draft["beats"]
+                formal["fact_ids"] = ["rule"]
+                demo["fact_ids"] = ["example"]
+                counter = {"action": "counter", "purpose": "对照边界。",
+                           "source_refs": [self.first if matching_counter else self.second],
+                           "fact_ids": ["rule" if matching_counter else "example"]}
+                close = {"action": "close", "purpose": "收束。", "source_refs": [self.first]}
+                draft["beats"] = [hook, formal, demo, counter, close]
+                facts = {
+                    "rule": (SourceRef(**self.first), "编号规则"),
+                    "example": (SourceRef(**self.second), "编号示例"),
+                    "boundary": (SourceRef(**self.first), "编号边界"),
+                }
+                with patch("backend.knowterra.lesson_script.complete", return_value=json.dumps(draft)) as request:
+                    result = generate_script(self.settings, self.node, self.materials, self.neighbors, facts=facts,
+                                             fact_kinds={"boundary": "boundary"}, require_counter=True)
+                request.assert_called_once()
+                owner = next(beat for beat in result.beats if "boundary" in beat.fact_ids)
+                self.assertEqual(owner.action, "counter" if matching_counter else "formal")
+
+    def test_missing_fact_with_no_eligible_source_still_rejects(self):
+        draft = deepcopy(self.fixture)
+        hook, formal, demo = draft["beats"]
+        hook["source_refs"] = [self.second]
+        for beat in (formal, demo):
+            beat.update(source_refs=[self.first], fact_ids=["rule"])
+        draft["beats"].append({"action": "close", "purpose": "收束。", "source_refs": [self.second]})
+        facts = {"rule": (SourceRef(**self.first), "规则"),
+                 "boundary": (SourceRef(**self.second), "边界")}
+        with patch("backend.knowterra.lesson_script.complete", return_value=json.dumps(draft)) as request:
+            with self.assertRaises(ModelError) as error:
+                generate_script(self.settings, self.node, self.materials, self.neighbors, facts=facts)
+        self.assertEqual(request.call_count, 3)
+        self.assertIn("脚本遗漏事实：boundary", str(error.exception.__cause__))

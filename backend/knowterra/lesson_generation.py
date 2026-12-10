@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator, model_v
 
 from .lesson_content import BROKEN_QUESTION, PAGE_REFERENCE, normalize_page_math, practice_issues, prose_advisories
 from .lesson_quality import (
-    PAGE_BODY_LIMITS, log_page_advisories, page_body_size, page_material, validate_page_quality, validate_quiz_verdicts,
+    PAGE_BODY_LIMITS, QuizVerdictError, log_page_advisories, page_body_size, page_material, validate_page_quality, validate_quiz_verdicts,
 )
 from .lesson_recovery import (
     PAGE_STAGES, grounded_opening, normalize_failed_draft, page_block_reason, placeholder_page,
@@ -26,7 +26,7 @@ from .lesson_script import Beat, LessonScript, fallback_script, generate_script
 from .model import ModelError, Settings, StreamDeadlineError, complete, decode_object, supports_maas_lesson_streaming
 from .schema import (
     BinaryTraversalBlock, BodyText, CodeNote, GenerationStats, Identifier, Lesson, LessonCode, LessonImage, LessonPage, LessonStatus,
-    LessonPageKind, LessonQuestion, Node, PredictionBlock, ShortText, SourceRef, StepsBlock, TextBlock, _LESSON_PAGE_LIMITS,
+    LessonPageKind, LessonQuestion, Node, PredictionBlock, Quiz, ShortText, SourceRef, StepsBlock, TextBlock, _LESSON_PAGE_LIMITS,
 )
 from .store import MaterialRecord, Store
 
@@ -488,13 +488,15 @@ def prepare_page_screens(
     draft: dict, beat: Beat, number: int, next_node_id: str | None, snippets: dict[tuple[str, int], str],
     images: dict[tuple[str, int], str], *, node: Node, goal: str, prior: list[LessonPage],
     neighbors: dict[str, str], neighbor_claims: dict[str, str], can_split: bool,
-    fixes: list[str] | None = None,
+    fixes: list[str] | None = None, audit_predictions: Callable[[LessonPage], None] | None = None,
 ) -> tuple[list[LessonPage], int | None, int | None, list[str], int]:
     warnings = _prepare_counter(draft, snippets) if beat.action == "counter" else []
     page, advisories = prepare_page_draft(draft.copy(), beat, number, next_node_id, snippets)
     if not page.blocks and "写页：预测块缺答案下标" not in (fixes or ()):
         _complete_opening(page, node, snippets)
     require_page_content(page)
+    if audit_predictions is not None:
+        audit_predictions(page)
     before = page_body_size(page)
     page = split_text_blocks(page)
     limit = PAGE_BODY_LIMITS[page.kind]
@@ -602,11 +604,40 @@ def generate_page(
         _validate_page_media(page, snippets, images, neighbors, lock_to_page=True)
         return findings
 
+    checked_predictions: dict[str, PredictionBlock | None] = {}
+
+    def check_predictions(page: LessonPage) -> None:
+        if page.kind not in {"hook", "demo"}:
+            return
+        grounded = grounded_opening(node, page.sources, snippets.values()) if page.kind == "hook" else None
+        blocks = []
+        for block in page.blocks:
+            if not isinstance(block, PredictionBlock) or block.model_dump() == grounded:
+                blocks.append(block)
+                continue
+            key = block.model_dump_json()
+            if key not in checked_predictions:
+                try:
+                    checked_predictions[key] = _repair_prediction(settings, block)
+                except (ValueError, ModelError) as error:
+                    logger.info("预测题未通过核验 %s：%s", page.id, error)
+                    checked_predictions[key] = None
+            if verified := checked_predictions[key]:
+                blocks.append(verified)
+            else:
+                page.review_flags.append("预测题未通过独立核验，已保留其余讲解。")
+        page.blocks = blocks
+        require_page_content(page)
+
+    def check_recovered(page: LessonPage) -> list[str]:
+        check_predictions(page)
+        return check(page)
+
     def accept_draft(draft: dict, fixes: list[str] | None = None) -> LessonPage:
         screens, before, after, flags, oversized = prepare_page_screens(
             draft, beat, number, script.next_node_id, snippets, images, node=node, goal=script.claim,
             prior=prior, neighbors=neighbors, neighbor_claims=neighbor_claims,
-            can_split=split_pages is not None, fixes=fixes,
+            can_split=split_pages is not None, fixes=fixes, audit_predictions=check_predictions,
         )
         page, *continuation = screens
         if continuation:
@@ -672,7 +703,7 @@ def generate_page(
     page = recover_page(reversed(candidates), kind=beat.action, budget=PAGE_BODY_LIMITS[beat.action] * 8 // 5,
                         node=node, refs=beat.source_refs, excerpts=excerpts, allowed_images=set(images),
                         prepare=lambda raw: prepare_page_draft(raw, beat, number, script.next_node_id, snippets)[0],
-                        validate=check)
+                        validate=check_recovered)
     if page is None:
         page = placeholder_page(beat.action, number, beat.source_refs, reason, node, excerpts,
                                 from_facts=bool(facts), goal=script.claim)
@@ -744,8 +775,13 @@ def _read_practice_question(draft: object, allowed_pages: dict[str, str]) -> Les
     return question
 
 
-def verify_single_answer(settings: Settings, question: LessonQuestion) -> None:
-    response = decode_object(complete(settings, [
+def _quiz_settings(settings: Settings) -> Settings:
+    # Keep the existing HTTP timeouts and streaming deadline in model.complete.
+    return replace(settings, disable_thinking=False)
+
+
+def verify_single_answer(settings: Settings, question: Quiz) -> None:
+    response = decode_object(complete(_quiz_settings(settings), [
         {"role": "system", "content": _QUIZ_AUDIT},
         {"role": "user", "content": json.dumps(
             {"题面": question.question, "选项": question.options}, ensure_ascii=False,
@@ -756,10 +792,44 @@ def verify_single_answer(settings: Settings, question: LessonQuestion) -> None:
     validate_quiz_verdicts(question, response["verdicts"])
 
 
+def _audit_prediction(settings: Settings, question: PredictionBlock) -> None:
+    """Solve the question independently and verify the published explanation separately."""
+    verify_single_answer(settings, question)
+    response = decode_object(complete(_quiz_settings(settings), [
+        {"role": "system", "content": (
+            "独立核对预测题解析是否推出所选答案。核查算式、计数口径和前后结论，不因末句正确而接受错误过程。"
+            '只返回 JSON {"consistent":true,"basis":"一句核对依据"}，解析有错误或自相矛盾填 false。'
+        )},
+        {"role": "user", "content": json.dumps({
+            "题面": question.question, "选项": question.options,
+            "选中项": question.options[question.answer_index], "解析": question.explanation,
+        }, ensure_ascii=False)},
+    ]))
+    if response.get("consistent") is not True or not isinstance(response.get("basis"), str) or not response["basis"].strip():
+        raise ValueError("预测题解析未通过一致性核验：" + str(response.get("basis", ""))[:200])
+
+
+def _repair_prediction(settings: Settings, block: PredictionBlock) -> PredictionBlock:
+    try:
+        _audit_prediction(settings, block)
+        return block
+    except ValueError as error:
+        corrected = PredictionBlock.model_validate(decode_object(complete(_quiz_settings(settings), [
+            {"role": "system", "content": "只修复这一道预测题，使题面自足、答案唯一且解析推导一致。返回原格式 JSON。"},
+            {"role": "user", "content": json.dumps({
+                "预测题": block.model_dump(), "原因": str(error)[:400],
+                **({"逐项核题": error.verdicts} if isinstance(error, QuizVerdictError) else {}),
+            }, ensure_ascii=False)},
+        ])))
+        _audit_prediction(settings, corrected)
+        return corrected
+
+
 def _repair_practice_question(
     settings: Settings, draft: object, goal: str, allowed_pages: dict[str, str], stats: GenerationStats | None = None,
 ) -> LessonQuestion:
     last_reason = ""
+    verdicts = None
     original = draft
     for attempt in range(5):
         try:
@@ -767,10 +837,11 @@ def _repair_practice_question(
                 if stats is not None:
                     record_assembly_retry(stats)
                 action = "重写此题" if attempt <= 2 else "丢弃此题，补一道不同的新题"
-                response = decode_object(complete(settings, [
+                response = decode_object(complete(_quiz_settings(settings), [
                     {"role": "system", "content": f"{action}，只返回单题 JSON 对象。{_PRACTICE_FORMAT}"},
                     {"role": "user", "content": json.dumps({
-                        **({"上次草稿": draft, "拒绝原因": last_reason} if attempt <= 2 else {
+                        **({"上次草稿": draft, "拒绝原因": last_reason,
+                            **({"逐项核题": verdicts} if verdicts is not None else {})} if attempt <= 2 else {
                             "已废弃的题干": original.get("question") if isinstance(original, dict) else None,
                             "补题要求": "另选一个明确的输入，询问一个确切结果，别沿用已废弃的问法。",
                         }),
@@ -784,11 +855,13 @@ def _repair_practice_question(
         except ValueError as error:
             if stats:
                 record_block(stats, "练习", "练习唯一解或反馈")
+            verdicts = error.verdicts if isinstance(error, QuizVerdictError) else None
             last_reason = str(error)[:400]
             logger.info("测验题未通过第 %s 次校验：%s", attempt + 1, last_reason)
         except ModelError as error:
             if error.status not in {503, 504}:
                 raise
+            verdicts = None
             last_reason = "模型暂时不可用，重新核题。"
     raise ModelError(f"迁移测验补题后仍未通过唯一解校验：{last_reason}")
 
@@ -811,7 +884,7 @@ def _generate_scripted_practice(
         if attempt:
             record_assembly_retry(stats)
         try:
-            practice = decode_object(complete(settings, messages)).get("practice")
+            practice = decode_object(complete(_quiz_settings(settings), messages)).get("practice")
             if not isinstance(practice, list) or not 1 <= len(practice) <= 12 or any(
                 not isinstance(group, list) or not 1 <= len(group) <= 20 for group in practice
             ):
@@ -877,6 +950,7 @@ def _generate_scripted_lesson(
         script = generate_script(
             settings, node, materials, neighbors,
             facts={key: (fact.source, fact.detail) for key, fact in facts.items()},
+            fact_kinds={key: fact.kind for key, fact in facts.items()},
             require_counter=any(fact.kind == "boundary" for fact in facts.values()),
             protected_fact_ids=frozenset(fact.id for fact in facts.values()
                                         if fact.kind in {"code", "figure", "boundary"} or fact.detail == _SIBLING_CORRECTION),

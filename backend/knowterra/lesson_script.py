@@ -161,6 +161,7 @@ def generate_script(
     settings: Settings, node: Node, materials: list[MaterialRecord], neighbors: dict[str, str],
     *,
     facts: dict[str, tuple[SourceRef, str]] | None = None,
+    fact_kinds: dict[str, str] | None = None,
     require_counter: bool = False,
     counter_focus: str | None = None,
     protected_fact_ids: frozenset[str] = frozenset(),
@@ -235,7 +236,7 @@ def generate_script(
                 if facts is None:
                     continue
                 needs_facts = beat.action not in {"hook", "close"}
-                if needs_facts != bool(beat.fact_ids) or len(set(beat.fact_ids)) != len(beat.fact_ids):
+                if (not needs_facts and beat.fact_ids) or len(set(beat.fact_ids)) != len(beat.fact_ids):
                     raise ValueError(f"第 {number} 拍的事实分配不符页型，或出现重复 ID。")
                 for fact_id in beat.fact_ids:
                     if fact_id not in facts or facts[fact_id][0] not in beat.source_refs:
@@ -255,8 +256,20 @@ def generate_script(
                             or facts[entry.fact_id][0] != facts[entry.covered_by][0]):
                         raise ValueError(f"冗余声明无效：{entry.fact_id} → {entry.covered_by}。")
                     exempted.add(entry.fact_id)
+                for fact_id in sorted(set(facts) - assigned - exempted):
+                    order = ("counter", "formal", "demo", "transfer") if (
+                        fact_kinds and fact_kinds.get(fact_id) == "boundary"
+                    ) else ("formal", "demo", "counter", "transfer")
+                    eligible = [beat for beat in script.beats if beat.action in order
+                                and facts[fact_id][0] in beat.source_refs and len(beat.fact_ids) < 60]
+                    if eligible:
+                        target = min(eligible, key=lambda beat: order.index(beat.action))
+                        target.fact_ids.append(fact_id)
+                        assigned.add(fact_id)
                 if missing := set(facts) - assigned - exempted:
                     raise ValueError(f"脚本遗漏事实：{', '.join(sorted(missing))}。")
+                if any(beat.action not in {"hook", "close"} and not beat.fact_ids for beat in script.beats):
+                    raise ValueError("中间拍必须认领至少一条已核对的事实。")
                 if not {"hook", "formal", "demo", "close"} <= {beat.action for beat in script.beats}:
                     raise ValueError("脚本必须包含悬念、形式、演示和收束。")
                 if require_counter and not any(beat.action == "counter" for beat in script.beats):

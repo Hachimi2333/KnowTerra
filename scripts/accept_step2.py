@@ -26,7 +26,7 @@ from backend.knowterra.store import Store
 from scripts.lesson_cost import COST_COLUMNS, cost_cells, lesson_cost
 from scripts.lesson_rules import RULES, render_rule_table, verify_rule_sites
 
-RULE_TABLE_SHA256 = "94d9621d15a0582d923e5bfd0b49b0512a226b84672159c3af802d45050ff2e3"
+RULE_TABLE_SHA256 = "fdd8eba802ce502732467a234a6cfaa6d86186f61a4e5cb72eaef5b39e01cdb9"
 
 CASES = {
     "seq_order": ("1e74335b1c1448359b64f1d210260ed7", "seq_order"),
@@ -128,13 +128,18 @@ def capture(name, output, commit):
             phase = "script-0" if script else (
                 "evidence-0" if prompt.startswith(generation.EXTRACTION) else context.get("page", "practice-0")
             )
+            prediction_page = getattr(active, "prediction_page", None)
+            if prediction_page:
+                phase = f"{prediction_page}-prediction"
             with lock:
                 attempt_counts[phase] += 1
                 number = attempt_counts[phase]
             path = directory / f"{phase}-attempt{number}.json"
             metadata = {"stage": phase, "model": config.model, "commit": commit, "rules": [],
-                        **(context if not script and "page" in context else {})}
-            if phase == "practice-0":
+                        **(context if not script and not prediction_page and "page" in context else {})}
+            if prediction_page:
+                metadata["prediction_page"] = prediction_page
+            if phase == "practice-0" or prediction_page:
                 metadata["request"] = {"system": prompt, "input": messages[1]["content"]}
             active.draft = (path.with_suffix(".meta.json"), metadata)
             start = monotonic()
@@ -175,10 +180,23 @@ def capture(name, output, commit):
                 context.clear()
         return page
 
+    def capture_prediction(original):
+        @wraps(original)
+        def prediction(settings, block):
+            page_draft = getattr(active, "draft", None)
+            active.prediction_page = context["page"]
+            try:
+                return original(settings, block)
+            finally:
+                active.prediction_page = None
+                active.draft = page_draft
+        return prediction
+
     def trace(frame, event, arg):
         if event == "call":
             if frame.f_code.co_name not in {"generate_script", "generate_page", "extract_plan",
-                                           "_repair_practice_question", "_generate_scripted_practice"}:
+                                           "_repair_practice_question", "_generate_scripted_practice",
+                                           "_audit_prediction", "_repair_prediction"}:
                 return None
             return trace
         if event == "exception" and getattr(active, "draft", None) is not None:
@@ -188,6 +206,8 @@ def capture(name, output, commit):
                 reason = str(error)
                 if reason not in info["rules"]:
                     info["rules"].append(reason)
+                    if isinstance(error, generation.QuizVerdictError):
+                        info["verdicts"] = error.verdicts
                     if frame.f_code.co_name == "_generate_scripted_practice":
                         info["traceback"] = "".join(traceback.format_exception(*arg))
                     save(path, info)
@@ -199,6 +219,7 @@ def capture(name, output, commit):
             patch.object(generation, "complete", capture_complete(generation.complete)),
             patch.object(lesson_script, "complete", capture_complete(lesson_script.complete, script=True)),
             patch.object(generation, "generate_page", capture_page(generation.generate_page)),
+            patch.object(generation, "_repair_prediction", capture_prediction(generation._repair_prediction)),
         ):
             sys.settrace(trace)
             settrace(trace)
@@ -244,6 +265,7 @@ def capture(name, output, commit):
                   "blocked_stages": blocked_stages,
                   "cache": initial_cache, "offline_probe": cache, "cache_writes": writes,
                   "stats": lesson.generation_stats.model_dump(mode="json"),
+                  "prediction_requests": sum("prediction_page" in record for record in records),
                   "draft_count": len(records), "commit": commit}
         result["cost"] = lesson_cost(result, records)
         save(output / f"{name}.json", result)

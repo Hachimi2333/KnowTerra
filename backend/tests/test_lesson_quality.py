@@ -6,7 +6,7 @@ from backend.tests.content_fixtures import CLOSE_BLOCKS, DEMO_INTRO, EXAMPLE_TEX
 
 from backend.knowterra import lesson_generation
 from backend.knowterra.lesson_quality import (
-    claim_similarity, latex_fingerprint, log_page_advisories,
+    QuizVerdictError, claim_similarity, latex_fingerprint, log_page_advisories,
     matches_next_node, validate_page_quality, validate_quiz_verdicts,
 )
 from backend.knowterra.model import Settings
@@ -323,3 +323,14 @@ class Step2ALegalSampleTests(unittest.TestCase):
             "feedback": ["没有代入正确编号。", None, "这是右槽下标。", "多算了两个位置。"],
         })
         validate_quiz_verdicts(question, verdicts(False, True, False, False))
+
+
+class QuizVerdictDiagnosticsTests(unittest.TestCase):
+    def test_mismatch_and_multiple_answers_retain_ordered_evidence(self):
+        item = LessonQuestion(question="哪个是偶数？", options=["1", "2"], answer_index=1,
+                              explanation="2 是偶数。", review_page="formal-2")
+        for judgments in (verdicts(True, False), verdicts(True, True)):
+            with self.subTest(judgments=judgments), self.assertRaises(QuizVerdictError) as error:
+                validate_quiz_verdicts(item, judgments)
+            self.assertEqual(error.exception.verdicts, judgments)
+        validate_quiz_verdicts(item, verdicts(False, True))

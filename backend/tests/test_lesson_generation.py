@@ -3,6 +3,8 @@ import unittest
 from copy import deepcopy
 from unittest.mock import patch
 
+from backend.knowterra import lesson_generation as generation
+from backend.knowterra.lesson_script import Beat, LessonScript
 from backend.knowterra.lesson_generation import EvidenceFact, EvidencePlan, _attach_evidence_code, _resolve_code_lines, generate_lesson
 from backend.knowterra.model import ModelError, Settings
 from backend.knowterra.schema import LessonCode, LessonPage, Node, PredictionBlock, SourcePage, SourceRef
@@ -159,3 +161,70 @@ class GeneratedLessonCharacterizationTests(unittest.TestCase):
         self.assertIn(question["review_page"], {page["id"] for page in lesson["pages"]})
         self.assertEqual(question["review_page"], "rule")
         self.assertEqual(question["feedback"], ["把编号起点弄混了。", None, "这个下标属于右孩子。"])
+
+
+class QuestionAuditTests(unittest.TestCase):
+    question = {"type": "prediction", "title": "核对结果", "question": "3 + 4 等于几？",
+                "options": ["7", "19"], "answer_index": 0, "explanation": "3 + 4 等于 7。"}
+    verdicts = [{"correct": True, "basis": "3 + 4 = 7。"}, {"correct": False, "basis": "19 不是和。"}]
+
+    def test_practice_retry_receives_diagnostics_and_uses_default_reasoning(self):
+        draft = {**self.question, "question": "位置编号 3 + 4 等于几？", "answer_index": 1,
+                 "review_page": "formal-2", "feedback": ["两数相加得 7。", "19 超过求和值。"]}
+        with patch.object(generation, "complete", side_effect=map(json.dumps, [
+            {"verdicts": self.verdicts}, {**draft, "answer_index": 0}, {"verdicts": self.verdicts},
+        ])) as request:
+            result = generation._repair_practice_question(
+                Settings(stream=True, disable_thinking=True), draft, "核对编号", {"formal-2": "位置编号用来定位。"})
+        self.assertEqual(result.answer_index, 0)
+        self.assertEqual(request.call_count, 3)
+        payload = json.loads(request.call_args_list[1].args[1][1]["content"])
+        self.assertEqual(payload["逐项核题"], self.verdicts)
+        self.assertTrue(all(call.args[0].stream and not call.args[0].disable_thinking
+                            for call in request.call_args_list))
+        self.assertEqual(set(json.loads(request.call_args_list[0].args[1][1]["content"])), {"题面", "选项"})
+
+    def generate_prediction(self, audit_responses, *, kind, explanation=None):
+        ref = SourceRef(material_id="slides", page=3)
+        node = Node(id="storage", title="位置", summary="定位结点。", source_refs=[ref])
+        script = LessonScript.model_construct(claim="核对位置。", next_node_id=None)
+        beat = Beat(action=kind, purpose="独立求和。", source_refs=[ref])
+        block = {**self.question, "explanation": explanation or self.question["explanation"]}
+        draft = {"title": "求和", "introduction": "先把两个位置编号相加。", "fact_ids": [],
+                 "blocks": [{"type": "text", "title": "纸上的编号", "text": "写出编号 3 和 4。"}, block]}
+        stats = generation.LessonGenerationStats()
+        with patch.object(generation, "complete", side_effect=map(json.dumps, [draft, *audit_responses])) as request:
+            page = generation.generate_page(Settings(), node, script, beat, None, number=1, sources=[],
+                facts=[], snippets={("slides", 3): "位置编号可用整数表示。"}, images={}, neighbors={},
+                prior=[], review_flags=[], stats=stats)
+        return page, stats, request
+
+    def test_hook_and_demo_accept_valid_prediction(self):
+        for kind in ("hook", "demo"):
+            with self.subTest(kind=kind):
+                page, stats, request = self.generate_prediction([
+                    {"verdicts": self.verdicts}, {"consistent": True, "basis": "和为 7。"},
+                ], kind=kind)
+                self.assertEqual(page.blocks[-1].model_dump(), self.question)
+                self.assertEqual(stats.page_retries, 0)
+                self.assertEqual(request.call_count, 3)
+
+    def test_inconsistent_explanation_is_repaired_without_rewriting_the_page(self):
+        page, stats, request = self.generate_prediction([
+            {"verdicts": self.verdicts}, {"consistent": False, "basis": "解析同时给出 19 与 7。"}, self.question,
+            {"verdicts": self.verdicts}, {"consistent": True, "basis": "和为 7。"},
+        ], kind="hook", explanation="3 + 4 = 19，所以选 7。")
+        self.assertEqual(page.blocks[-1].explanation, self.question["explanation"])
+        self.assertEqual(stats.page_retries, 0)
+        self.assertIn("解析同时给出 19 与 7", request.call_args_list[3].args[1][1]["content"])
+
+    def test_multi_answer_prediction_cannot_escape_after_failed_repair(self):
+        multiple = [{"correct": True, "basis": "独立判定为真。"}] * 2
+        page, stats, request = self.generate_prediction([
+            {"verdicts": multiple}, self.question, {"verdicts": multiple},
+        ], kind="demo")
+        self.assertEqual([block.type for block in page.blocks], ["text"])
+        self.assertFalse(page.placeholder)
+        self.assertEqual(stats.page_retries, 0)
+        self.assertTrue(any("预测题未通过独立核验" in flag for flag in page.review_flags))
+        self.assertIn("逐项核题", request.call_args_list[2].args[1][1]["content"])
