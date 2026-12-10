@@ -688,7 +688,7 @@
   },
   {
     "id": "S01",
-    "site": "schema.py:222",
+    "site": "schema.py:224",
     "grade": "BLOCK",
     "condition": "LessonPage.blocks 必须符合 Block 联合类型；code 是页级字段",
     "recommended_chars": {},

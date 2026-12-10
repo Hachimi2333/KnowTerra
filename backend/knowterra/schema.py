@@ -16,6 +16,8 @@ BodyText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1,
 PageNumber = Annotated[int, Field(ge=1, le=200)]
 LessonPageKind = Literal["hook", "intuition", "formal", "demo", "counter", "transfer", "close"]
 NodeLevel = Literal["domain", "chapter", "section", "leaf"]
+NODE_LEVEL_ORDER: tuple[NodeLevel, ...] = ("domain", "chapter", "section", "leaf")
+_NODE_LEVEL_RANK = {level: rank for rank, level in enumerate(NODE_LEVEL_ORDER)}
 _LESSON_KIND_ORDER = {kind: index for index, kind in enumerate(get_args(LessonPageKind))}
 _LESSON_PAGE_LIMITS: dict[NodeLevel, tuple[int, int]] = {
     "domain": (3, 6),
@@ -382,6 +384,7 @@ class Node(BaseModel):
     title: ShortText
     summary: BodyText
     level: NodeLevel = "leaf"
+    parent_id: Identifier | None = None
     source_pages: Annotated[list[PageNumber], Field(max_length=12)] = Field(default_factory=list)
     source_refs: Annotated[list[SourceRef], Field(max_length=12)] = Field(default_factory=list)
     blocks: Annotated[list[Block], Field(max_length=6)] = Field(default_factory=list)
@@ -446,16 +449,68 @@ class ProjectDefinition(BaseModel):
 
     exploration_map: ExplorationMap | None = None
 
+    def _nodes_by_id(self) -> dict[str, Node]:
+        return {node.id: node for region in self.regions for node in region.nodes}
+
+    def ancestors(self, node_id: str) -> list[Node]:
+        """Return the ancestors from the root through the immediate parent."""
+        nodes = self._nodes_by_id()
+        chain = []
+        parent_id = nodes[node_id].parent_id
+        while parent_id is not None:
+            parent = nodes[parent_id]
+            chain.append(parent)
+            parent_id = parent.parent_id
+        return list(reversed(chain))
+
+    def direct_children(self, node_id: str) -> list[Node]:
+        """Return direct children in project order. Unknown node IDs raise KeyError."""
+        nodes = self._nodes_by_id()
+        if node_id not in nodes:
+            raise KeyError(node_id)
+        return [node for node in nodes.values() if node.parent_id == node_id]
+
+    def node_counts_by_level(self) -> dict[NodeLevel, int]:
+        counts = Counter(node.level for node in self._nodes_by_id().values())
+        return {level: counts[level] for level in NODE_LEVEL_ORDER}
+
+    @staticmethod
+    def _validate_hierarchy(nodes: dict[str, Node]) -> None:
+        parents = {node.id: node.parent_id for node in nodes.values() if node.parent_id is not None}
+        for child_id, parent_id in parents.items():
+            if parent_id == child_id:
+                raise ValueError(f"Node {child_id} cannot be its own parent")
+            if parent_id not in nodes:
+                raise ValueError(f"Parent {parent_id} of node {child_id} does not exist in this project")
+            if nodes[child_id].level == "domain":
+                raise ValueError(f"Domain node {child_id} cannot have a parent")
+
+        checked = set()
+        for child_id in parents:
+            chain = set()
+            current = child_id
+            while current in parents and current not in checked:
+                if current in chain:
+                    raise ValueError(f"Node hierarchy contains a cycle involving {current}")
+                chain.add(current)
+                current = parents[current]
+            checked.update(chain)
+
+        for child_id, parent_id in parents.items():
+            if _NODE_LEVEL_RANK[nodes[parent_id].level] >= _NODE_LEVEL_RANK[nodes[child_id].level]:
+                raise ValueError(f"Parent {parent_id} must have a higher level than node {child_id}")
+
     @model_validator(mode="after")
     def valid_graph(self):
         region_ids = {region.id for region in self.regions}
         if len(region_ids) != len(self.regions):
             raise ValueError("Region IDs must be unique")
-        nodes = [node for region in self.regions for node in region.nodes]
-        node_ids = {node.id for node in nodes}
-        if len(node_ids) != len(nodes):
+        nodes = self._nodes_by_id()
+        node_ids = set(nodes)
+        if len(nodes) != sum(len(region.nodes) for region in self.regions):
             raise ValueError("Node IDs must be unique")
-        for node in nodes:
+        self._validate_hierarchy(nodes)
+        for node in nodes.values():
             if node.lesson and any(page.next_node_id and
                                    (page.next_node_id not in node_ids or page.next_node_id == node.id)
                                    for page in node.lesson.pages):
