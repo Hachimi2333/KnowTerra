@@ -3,10 +3,11 @@ import json
 from collections import defaultdict
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import ValidationError
 from fastapi.staticfiles import StaticFiles
@@ -85,7 +86,12 @@ def _exploration_overview(definition: ProjectDefinition, progress: dict, weak_co
     return summary, links
 
 
-def _tutor_pedagogy(store: Store, project_id: str, node: Node, page_id: str | None) -> dict:
+def _request_learner(learner_id: str | None = None, x_learner_id: str | None = Header(default=None)) -> str:
+    return (learner_id or "").strip() or (x_learner_id or "").strip() or "default"
+
+
+def _tutor_pedagogy(store: Store, project_id: str, node: Node, page_id: str | None,
+                    learner_id: str = "default") -> dict:
     context = {}
     cached = store.latest_lesson_evidence(project_id, node.id)
     if cached:
@@ -110,7 +116,7 @@ def _tutor_pedagogy(store: Store, project_id: str, node: Node, page_id: str | No
             context["claims"] = claims
 
     mistakes = []
-    for attempt in store.recent_wrong_answers(project_id, node.id):
+    for attempt in store.recent_wrong_answers(project_id, node.id, learner_id=learner_id):
         result = attempt["result"]
         selected_option = result.get("selected_option")
         mistake = {key: result[key] for key in ("hint", "explanation", "review_page") if result.get(key)}
@@ -178,13 +184,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return [block.public_payload() if isinstance(block, LabBlock) else block.model_dump(mode="json")
                 for block in blocks]
 
-    def project_payload(row):
+    def project_payload(row, learner_id: str = "default"):
         definition = definition_of(row)
         materials = store.list_materials(row["id"])
         primary_material_id = materials[0]["id"] if materials else ""
         data = definition.model_dump(mode="json")
-        progress = store.progress(row["id"])
-        weak_counts = store.wrong_answer_counts(row["id"])
+        progress = store.progress(row["id"], learner_id)
+        weak_counts = store.wrong_answer_counts(row["id"], learner_id)
         data["exploration_summary"], data["cross_links"] = _exploration_overview(definition, progress, weak_counts)
         if definition.exploration_map is None and row["format"] != "example":
             data["exploration_map"] = ExplorationMap(
@@ -281,8 +287,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return store.list_projects()
 
     @app.get("/api/projects/{project_id}")
-    def project(project_id: str):
-        return project_payload(get_project_row(project_id))
+    def project(project_id: str, learner_id: str = Depends(_request_learner)):
+        return project_payload(get_project_row(project_id), learner_id)
 
     @app.delete("/api/projects/{project_id}")
     async def delete_project(project_id: str):
@@ -716,9 +722,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "duplicate_definitions": detect_duplicate_definitions(nodes)}
 
     @app.post("/api/projects/{project_id}/nodes/{node_id}/lesson-job", status_code=202)
-    async def request_lesson(project_id: str, node_id: str, retry: bool = False, experiment: bool = False):
+    async def request_lesson(project_id: str, node_id: str, retry: bool = False, experiment: bool = False,
+                             learner_id: str = Depends(_request_learner)):
         if experiment:
-            return experiment_job(project_id, node_id, request=True, retry=retry)
+            return experiment_job(project_id, node_id, request=True, retry=retry, learner_id=learner_id)
         row = get_project_row(project_id)
         node, _ = get_node(definition_of(row), node_id)
         partial = node.lesson is not None and node.lesson.status != LessonStatus.ready
@@ -729,9 +736,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return lesson_queue.request((project_id, node_id), retry=retry, partial=partial).payload()
 
     @app.get("/api/projects/{project_id}/nodes/{node_id}/lesson-job")
-    async def lesson_status(project_id: str, node_id: str, experiment: bool = False):
+    async def lesson_status(project_id: str, node_id: str, experiment: bool = False,
+                            learner_id: str = Depends(_request_learner)):
         if experiment:
-            return experiment_job(project_id, node_id)
+            return experiment_job(project_id, node_id, learner_id=learner_id)
         row = get_project_row(project_id)
         node, _ = get_node(definition_of(row), node_id)
         job = lesson_queue.jobs.get((project_id, node_id))
@@ -739,14 +747,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return job.payload()
         if node.lesson:
             return {"state": "ready", "error": None, "lesson_status": node.lesson.status,
-                    "project": project_payload(row)}
+                    "project": project_payload(row, learner_id)}
         return job.payload() if job else {"state": "idle", "error": None}
 
-    def experiment_job(project_id: str, node_id: str, *, request: bool = False, retry: bool = False):
+    def experiment_job(project_id: str, node_id: str, *, request: bool = False, retry: bool = False,
+                       learner_id: str = "default"):
         row = get_project_row(project_id)
         node, _ = get_node(definition_of(row), node_id)
         if has_generated_experiment(node):
-            return {"state": "ready", "error": None, "project": project_payload(row)}
+            return {"state": "ready", "error": None, "project": project_payload(row, learner_id)}
         if (row["format"] != "custom" or node.lesson is None or lab_kind(node.title) is None
                 or not any(page.stage == "interact" for page in node.lesson.pages)):
             raise HTTPException(422, "这一节暂不支持生成可执行实验。")
@@ -759,14 +768,73 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return job.payload() if job else {"state": "idle", "error": None}
 
     @app.post("/api/projects/{project_id}/nodes/{node_id}/lesson")
-    async def build_lesson(project_id: str, node_id: str):
-        state = await request_lesson(project_id, node_id, retry=True)
+    async def build_lesson(project_id: str, node_id: str, learner_id: str = Depends(_request_learner)):
+        state = await request_lesson(project_id, node_id, retry=True, learner_id=learner_id)
         if state["state"] != "ready":
             job = lesson_queue.jobs[project_id, node_id]
             await job.done.wait()
             if job.state == "failed":
                 raise HTTPException(job.error_status, job.error)
-        return project_payload(get_project_row(project_id))
+        return project_payload(get_project_row(project_id), learner_id)
+
+    @app.get("/api/projects/{project_id}/analytics")
+    def project_analytics(project_id: str):
+        definition = definition_of(get_project_row(project_id))
+        nodes = {node.id: node for region in definition.regions for node in region.nodes}
+        learner_count, progress_by_node, wrong_counts, mistakes = store.class_analytics(project_id)
+        heatmap, low_quality_pages = [], []
+        for node in nodes.values():
+            progress = progress_by_node.get(node.id, {})
+            explored, mastered = progress.get("explored", 0), progress.get("mastered", 0)
+            lesson = node.lesson
+            quality = lesson.quality if lesson else None
+            heatmap.append({
+                "node_id": node.id, "title": node.title, "level": node.level,
+                "explored_count": explored, "mastered_count": mastered,
+                "explored_rate": explored / learner_count if learner_count else 0.0,
+                "mastered_rate": mastered / learner_count if learner_count else 0.0,
+                "avg_attempts": progress.get("attempts", 0) / learner_count if learner_count else 0.0,
+                "wrong_count": wrong_counts.get(node.id, 0),
+                "reviewed_by_teacher": lesson.reviewed_by_teacher if lesson else False,
+                "published_at": lesson.published_at if lesson else None,
+                "quality_total": quality.total if quality else None,
+            })
+            if not quality:
+                continue
+            weak_pages = set(quality.weak_pages)
+            listed = [page for page in lesson.pages if page.id in weak_pages]
+            if not listed and quality.total is not None and quality.total < 20:
+                # The score flags the lesson as a whole when no valid page was identified.
+                listed = lesson.pages
+            low_quality_pages.extend({
+                "node_id": node.id, "node_title": node.title, "page_id": page.id,
+                "quality_total": quality.total, "reason": quality.reason,
+            } for page in listed)
+        low_quality_pages.sort(key=lambda page: (page["quality_total"] is None, page["quality_total"]))
+        return {
+            "project_id": project_id, "learner_count": learner_count, "node_heatmap": heatmap,
+            "low_quality_pages": low_quality_pages,
+            "top_misconceptions": [
+                {**mistake, "node_title": nodes[mistake["node_id"]].title}
+                for mistake in mistakes if mistake["node_id"] in nodes
+            ][:5],
+        }
+
+    @app.post("/api/projects/{project_id}/nodes/{node_id}/lesson/publish")
+    def publish_lesson(project_id: str, node_id: str):
+        row = get_project_row(project_id)
+        definition = definition_of(row)
+        node, _ = get_node(definition, node_id)
+        lesson = node.lesson
+        if lesson is None:
+            raise HTTPException(404, "这个节点还没有生成讲解。")
+        if not lesson.reviewed_by_teacher or lesson.published_at is None:
+            lesson.reviewed_by_teacher = True
+            lesson.published_at = lesson.published_at or datetime.now(timezone.utc).isoformat()
+            if not store.update_definition(project_id, row["definition"], definition):
+                raise HTTPException(409, "工程已更新，请重试发布。")
+        return {"node_id": node_id, "reviewed_by_teacher": lesson.reviewed_by_teacher,
+                "published_at": lesson.published_at, "status": lesson.status}
 
     @app.get("/api/projects/{project_id}/nodes/{node_id}/lesson-quality")
     async def lesson_quality(project_id: str, node_id: str):
@@ -782,7 +850,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "review_flags": node.lesson.review_flags}
 
     @app.post("/api/projects/{project_id}/nodes/{node_id}/lesson/pages/{page_id}/regenerate")
-    async def rewrite_lesson_page(project_id: str, node_id: str, page_id: str):
+    async def rewrite_lesson_page(project_id: str, node_id: str, page_id: str,
+                                  learner_id: str = Depends(_request_learner)):
         row = get_project_row(project_id)
         definition = definition_of(row)
         node, _ = get_node(definition, node_id)
@@ -796,21 +865,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                             node=node, materials=materials, neighbors=related_titles(definition, node_id))
         except ModelError as error:
             raise HTTPException(error.status, str(error)) from error
+        if lesson.pages != node.lesson.pages:
+            lesson.reviewed_by_teacher = False
+            lesson.published_at = None
         node.lesson = lesson
         if not store.update_definition(project_id, row["definition"], definition):
             raise HTTPException(409, "工程已更新，原页已保留，请重试重写。")
         schedule_quality(project_id, node_id)
-        return project_payload(get_project_row(project_id))
+        return project_payload(get_project_row(project_id), learner_id)
 
     @app.get("/api/projects/{project_id}/nodes/{node_id}/lesson-review")
-    def lesson_review(project_id: str, node_id: str):
+    def lesson_review(project_id: str, node_id: str, learner_id: str = Depends(_request_learner)):
         node, _ = get_node(definition_of(get_project_row(project_id)), node_id)
-        latest = store.latest_lesson_attempt(project_id, node_id, node.lesson.first_practice_revision) if node.lesson else None
+        latest = (store.latest_lesson_attempt(project_id, node_id, node.lesson.first_practice_revision, learner_id)
+                  if node.lesson else None)
         wrong = next((item for item in latest or [] if not item["correct"]), None)
         if wrong:
             return {"state": "review", "page": wrong["review_page"],
                     "hint": wrong.get("hint") or wrong["explanation"]}
-        progress = store.progress(project_id).get(node_id)
+        progress = store.progress(project_id, learner_id).get(node_id)
         state = "passed" if latest or (progress and progress["explored"]) else "learning" if progress else "unseen"
         return {"state": state, "page": None, "hint": None}
 
@@ -847,15 +920,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return practice_job_status(project_id, node_id, request=True, retry=retry)
 
     @app.get("/api/projects/{project_id}/nodes/{node_id}/practice/{set_index}")
-    def get_practice(project_id: str, node_id: str, set_index: int):
+    def get_practice(project_id: str, node_id: str, set_index: int, learner_id: str = Depends(_request_learner)):
         questions, revision = lesson_questions(project_id, node_id, set_index)
         return {
             "questions": [question.model_dump(exclude={"answer_index", "explanation", "feedback"}) for question in questions],
-            "result": store.lesson_attempt(project_id, node_id, set_index, revision),
+            "result": store.lesson_attempt(project_id, node_id, set_index, revision, learner_id),
         }
 
     @app.post("/api/projects/{project_id}/nodes/{node_id}/practice/{set_index}")
-    def submit_practice(project_id: str, node_id: str, set_index: int, request: LessonAnswers):
+    def submit_practice(project_id: str, node_id: str, set_index: int, request: LessonAnswers,
+                        learner_id: str = Depends(_request_learner)):
         questions, revision = lesson_questions(project_id, node_id, set_index)
         if len(request.options) != len(questions) or any(
             option >= len(question.options) for question, option in zip(questions, request.options)
@@ -870,11 +944,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             }
             for question, option in zip(questions, request.options)
         ]
-        progress = store.save_lesson_attempt(project_id, node_id, set_index, result, revision)
+        progress = store.save_lesson_attempt(project_id, node_id, set_index, result, revision, learner_id)
         return {"result": result, "progress": progress}
 
     @app.post("/api/projects/{project_id}/nodes/{node_id}/progress")
-    def progress(project_id: str, node_id: str, request: ProgressRequest):
+    def progress(project_id: str, node_id: str, request: ProgressRequest, learner_id: str = Depends(_request_learner)):
         node, _ = get_node(definition_of(get_project_row(project_id)), node_id)
         has_practice = bool(node.lesson.practice or node.lesson.practice_pending) if node.lesson else node.quiz is not None
         if request.action == "mark" and has_practice:
@@ -882,12 +956,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if request.action == "mark" and not node.lesson and not node.blocks:
             raise HTTPException(422, "这一节的微课还在准备中。")
         if request.action != "answer":
-            return {"progress": store.update_progress(project_id, node_id, request.action)}
+            return {"progress": store.update_progress(project_id, node_id, request.action, learner_id=learner_id)}
         quiz = node.quiz
         if quiz is None or request.option is None or request.option >= len(quiz.options):
             raise HTTPException(422, "请选择有效的测验选项。")
         correct = quiz.answer_index == request.option
-        state = store.update_progress(project_id, node_id, request.action, correct, request.option)
+        state = store.update_progress(project_id, node_id, request.action, correct, request.option, learner_id)
         return {"progress": state, "correct": correct, "explanation": quiz.explanation if correct else ""}
 
     @app.get("/api/projects/{project_id}/sessions")
@@ -924,7 +998,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"deleted": True}
 
     @app.post("/api/projects/{project_id}/sessions/{session_id}/messages")
-    def send_message(project_id: str, session_id: str, request: SendMessageRequest):
+    def send_message(project_id: str, session_id: str, request: SendMessageRequest,
+                     learner_id: str = Depends(_request_learner)):
         row = get_project_row(project_id)
         session = store.get_session(project_id, session_id)
         if session is None:
@@ -940,7 +1015,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             answer = tutor_answer(
                 settings, definition.title, node, materials, request.question, history,
-                pedagogy_context=_tutor_pedagogy(store, project_id, node, request.page_id) if node else None,
+                pedagogy_context=_tutor_pedagogy(store, project_id, node, request.page_id, learner_id) if node else None,
             )
         except ModelError as error:
             raise HTTPException(error.status, str(error)) from error

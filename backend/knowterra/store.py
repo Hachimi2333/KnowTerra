@@ -22,6 +22,25 @@ def _builtin_project(definition: ProjectDefinition) -> ProjectDefinition:
     return definition
 
 
+def _builtin_definition_json(db: sqlite3.Connection, project_id: str, definition: ProjectDefinition) -> str:
+    # Built-ins refresh their bundled content at startup. Keep review marks for unchanged lessons.
+    row = db.execute("SELECT definition FROM projects WHERE id = ? AND format = 'example'", (project_id,)).fetchone()
+    if row and '"reviewed_by_teacher"' in row["definition"]:
+        try:
+            previous = ProjectDefinition.model_validate_json(row["definition"])
+        except ValueError:
+            return definition.model_dump_json()
+        reviewed = {node.id: node.lesson for region in previous.regions for node in region.nodes
+                    if node.lesson and node.lesson.reviewed_by_teacher}
+        for region in definition.regions:
+            for node in region.nodes:
+                stored = reviewed.get(node.id)
+                if stored and stored.model_copy(update={"reviewed_by_teacher": False, "published_at": None}) == node.lesson:
+                    node.lesson.reviewed_by_teacher = True
+                    node.lesson.published_at = stored.published_at
+    return definition.model_dump_json()
+
+
 # Handle both legacy result arrays and revision-tagged attempts.
 _WRONG_ANSWERS = """
     FROM lesson_attempts AS attempt
@@ -89,6 +108,17 @@ class Store:
                     selected_option INTEGER,
                     PRIMARY KEY (project_id, node_id)
                 );
+                -- Keep the six-column legacy table as the default learner partition.
+                CREATE TABLE IF NOT EXISTS learner_progress (
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    node_id TEXT NOT NULL,
+                    explored INTEGER NOT NULL DEFAULT 0,
+                    mastered INTEGER NOT NULL DEFAULT 0,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    selected_option INTEGER,
+                    learner_id TEXT NOT NULL CHECK (learner_id != 'default'),
+                    PRIMARY KEY (project_id, node_id, learner_id)
+                );
                 CREATE TABLE IF NOT EXISTS material_uploads (
                     material_id TEXT PRIMARY KEY REFERENCES materials(id) ON DELETE CASCADE,
                     contents BLOB NOT NULL
@@ -144,6 +174,11 @@ class Store:
                     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
             """)
+            db.execute("BEGIN IMMEDIATE")
+            if "learner_id" not in self._table_columns(db, "lesson_attempts"):
+                db.execute("ALTER TABLE lesson_attempts ADD COLUMN learner_id TEXT NOT NULL DEFAULT 'default'")
+            db.execute("""CREATE INDEX IF NOT EXISTS lesson_attempts_by_learner
+                          ON lesson_attempts(project_id, learner_id, node_id, set_index)""")
             job_columns = {row["name"] for row in db.execute("PRAGMA table_info(lesson_jobs)")}
             if "retries" not in job_columns:
                 db.execute("ALTER TABLE lesson_jobs ADD COLUMN retries INTEGER NOT NULL DEFAULT 0")
@@ -160,7 +195,7 @@ class Store:
                 seed=True,
             )
             if not seeded:
-                definition = example.model_dump_json()
+                definition = _builtin_definition_json(db, EXAMPLE_ID, example)
                 db.execute(
                     "UPDATE projects SET title = ?, definition = ? WHERE id = ? AND format = 'example' AND (title != ? OR definition != ?)",
                     (example.title, definition, EXAMPLE_ID, example.title, definition),
@@ -186,7 +221,7 @@ class Store:
             ):
                 seeded_lesson = self._insert_project(db, project_id, definition, "example", [material], seed=True)
                 if not seeded_lesson:
-                    serialized = definition.model_dump_json()
+                    serialized = _builtin_definition_json(db, project_id, definition)
                     db.execute(
                         "UPDATE projects SET title = ?, definition = ? WHERE id = ? AND format = 'example' AND definition != ?",
                         (definition.title, serialized, project_id, serialized),
@@ -454,64 +489,84 @@ class Store:
             "selected_option": row["selected_option"],
         }
 
-    def progress(self, project_id: str):
+    @staticmethod
+    def _progress_partition(learner_id: str):
+        if learner_id == "default":
+            return "progress", "", ()
+        return "learner_progress", ", learner_id", (learner_id,)
+
+    def progress(self, project_id: str, learner_id: str = "default"):
+        table, _, learner = self._progress_partition(learner_id)
+        scope = " AND learner_id = ?" if learner else ""
         with self.connection() as db:
-            rows = db.execute("SELECT * FROM progress WHERE project_id = ?", (project_id,)).fetchall()
+            rows = db.execute(f"SELECT * FROM {table} WHERE project_id = ?{scope}", (project_id, *learner))
             return {row["node_id"]: self.progress_record(row) for row in rows}
 
-    def update_progress(self, project_id: str, node_id: str, action: str, correct: bool = False, option: int | None = None):
+    def update_progress(
+        self, project_id: str, node_id: str, action: str, correct: bool = False,
+        option: int | None = None, learner_id: str = "default",
+    ):
         with self.connection() as db:
-            return self._write_progress(db, project_id, node_id, action, correct, option)
+            return self._write_progress(db, project_id, node_id, action, correct, option, learner_id)
 
-    def _write_progress(self, db, project_id, node_id, action, correct=False, option=None):
+    def _write_progress(self, db, project_id, node_id, action, correct=False, option=None, learner_id="default"):
+        table, key, learner = self._progress_partition(learner_id)
+        scope = " AND learner_id = ?" if learner else ""
+        values = ", ?" if learner else ""
         explored = action == "mark" or correct
-        db.execute("""
-            INSERT INTO progress VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(project_id, node_id) DO UPDATE SET
-                explored = MAX(progress.explored, excluded.explored),
-                mastered = MAX(progress.mastered, excluded.mastered),
-                attempts = progress.attempts + excluded.attempts,
-                selected_option = CASE WHEN progress.mastered AND NOT excluded.mastered
-                    THEN progress.selected_option ELSE COALESCE(excluded.selected_option, progress.selected_option) END
-            """, (project_id, node_id, explored, correct, action == "answer", option))
-        row = db.execute("SELECT * FROM progress WHERE project_id = ? AND node_id = ?", (project_id, node_id)).fetchone()
+        db.execute(f"""
+            INSERT INTO {table} (project_id, node_id, explored, mastered, attempts, selected_option{key})
+            VALUES (?, ?, ?, ?, ?, ?{values})
+            ON CONFLICT(project_id, node_id{key}) DO UPDATE SET
+                explored = MAX({table}.explored, excluded.explored),
+                mastered = MAX({table}.mastered, excluded.mastered),
+                attempts = {table}.attempts + excluded.attempts,
+                selected_option = CASE WHEN {table}.mastered AND NOT excluded.mastered
+                    THEN {table}.selected_option ELSE COALESCE(excluded.selected_option, {table}.selected_option) END
+            """, (project_id, node_id, explored, correct, action == "answer", option, *learner))
+        row = db.execute(
+            f"SELECT * FROM {table} WHERE project_id = ? AND node_id = ?{scope}", (project_id, node_id, *learner),
+        ).fetchone()
         return self.progress_record(row)
 
-    def wrong_answer_counts(self, project_id: str) -> dict[str, int]:
+    def wrong_answer_counts(self, project_id: str, learner_id: str = "default") -> dict[str, int]:
         with self.connection() as db:
             rows = db.execute(
-                "SELECT attempt.node_id, count(*) AS count " + _WRONG_ANSWERS + " GROUP BY attempt.node_id",
-                (project_id,),
-            ).fetchall()
+                "SELECT attempt.node_id, count(*) AS count " + _WRONG_ANSWERS
+                + " AND attempt.learner_id = ? GROUP BY attempt.node_id",
+                (project_id, learner_id),
+            )
             return {row["node_id"]: row["count"] for row in rows}
 
-    def recent_wrong_answers(self, project_id: str, node_id: str, limit: int = 5) -> list[dict]:
+    def recent_wrong_answers(self, project_id: str, node_id: str, limit: int = 5, learner_id: str = "default") -> list[dict]:
         with self.connection() as db:
             rows = db.execute(
                 """SELECT attempt.set_index, coalesce(json_extract(attempt.result, '$.revision'), 0) AS revision,
                           answer.key AS question_index, answer.value AS result """ + _WRONG_ANSWERS
-                + " AND attempt.node_id = ? ORDER BY attempt.rowid DESC, answer.key DESC LIMIT ?",
-                (project_id, node_id, limit),
+                + " AND attempt.node_id = ? AND attempt.learner_id = ?"
+                  " ORDER BY attempt.rowid DESC, answer.key DESC LIMIT ?",
+                (project_id, node_id, learner_id, limit),
             ).fetchall()
         return [{"set_index": row["set_index"], "revision": row["revision"], "question_index": row["question_index"],
                  "result": json.loads(row["result"])} for row in rows]
 
-    def lesson_attempt(self, project_id, node_id, set_index, revision=0):
+    def lesson_attempt(self, project_id, node_id, set_index, revision=0, learner_id: str = "default"):
         with self.connection() as db:
             row = db.execute(
                 """SELECT result FROM lesson_attempts WHERE project_id = ? AND node_id = ? AND set_index = ?
-                   AND coalesce(json_extract(result, '$.revision'), 0) = ? ORDER BY rowid DESC LIMIT 1""",
-                (project_id, node_id, set_index, revision),
+                   AND learner_id = ? AND coalesce(json_extract(result, '$.revision'), 0) = ?
+                   ORDER BY rowid DESC LIMIT 1""",
+                (project_id, node_id, set_index, learner_id, revision),
             ).fetchone()
             return self._lesson_result(row)
 
-    def latest_lesson_attempt(self, project_id, node_id, first_revision=0):
+    def latest_lesson_attempt(self, project_id, node_id, first_revision=0, learner_id: str = "default"):
         with self.connection() as db:
             row = db.execute(
-                """SELECT result FROM lesson_attempts WHERE project_id = ? AND node_id = ?
+                """SELECT result FROM lesson_attempts WHERE project_id = ? AND node_id = ? AND learner_id = ?
                    AND coalesce(json_extract(result, '$.revision'), 0) =
                        CASE WHEN set_index = 0 THEN ? ELSE 0 END ORDER BY rowid DESC LIMIT 1""",
-                (project_id, node_id, first_revision),
+                (project_id, node_id, learner_id, first_revision),
             ).fetchone()
             return self._lesson_result(row)
 
@@ -522,13 +577,66 @@ class Store:
         data = json.loads(row["result"])
         return data["answers"] if isinstance(data, dict) else data
 
-    def save_lesson_attempt(self, project_id, node_id, set_index, result, revision=0):
+    def save_lesson_attempt(self, project_id, node_id, set_index, result, revision=0, learner_id: str = "default"):
         with self.connection() as db:
             db.execute(
-                "INSERT INTO lesson_attempts (project_id, node_id, set_index, result) VALUES (?, ?, ?, ?)",
-                (project_id, node_id, set_index, json.dumps({"revision": revision, "answers": result}, ensure_ascii=False)),
+                """INSERT INTO lesson_attempts (project_id, node_id, set_index, result, learner_id)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (project_id, node_id, set_index, json.dumps({"revision": revision, "answers": result}, ensure_ascii=False),
+                 learner_id),
             )
-            return self._write_progress(db, project_id, node_id, "answer", all(item["correct"] for item in result))
+            return self._write_progress(
+                db, project_id, node_id, "answer", all(item["correct"] for item in result), learner_id=learner_id,
+            )
+
+    def class_analytics(self, project_id: str):
+        with self.connection() as db:
+            db.execute("BEGIN")
+            learner_count = db.execute("""
+                SELECT count(*) FROM (
+                    SELECT 'default' AS learner_id FROM progress WHERE project_id = :project
+                    UNION SELECT learner_id FROM learner_progress WHERE project_id = :project
+                    UNION SELECT learner_id FROM lesson_attempts WHERE project_id = :project
+                )
+                """, {"project": project_id}).fetchone()[0]
+            progress = {
+                row["node_id"]: dict(row) for row in db.execute("""
+                    WITH activity AS (
+                        SELECT node_id, 'default' AS learner_id, explored, mastered, attempts
+                        FROM progress WHERE project_id = :project
+                        UNION ALL
+                        SELECT node_id, learner_id, explored, mastered, attempts
+                        FROM learner_progress WHERE project_id = :project
+                        UNION ALL
+                        SELECT node_id, learner_id, 0, 0, count(*)
+                        FROM lesson_attempts WHERE project_id = :project GROUP BY node_id, learner_id
+                    ), per_learner AS (
+                        -- Submission history can outlive its progress row in older databases.
+                        -- Use the larger count per learner because both sources track the same submissions.
+                        SELECT node_id, max(explored != 0) AS explored, max(mastered != 0) AS mastered,
+                               max(attempts) AS attempts FROM activity GROUP BY node_id, learner_id
+                    )
+                    SELECT node_id, sum(explored) AS explored, sum(mastered) AS mastered,
+                           sum(attempts) AS attempts FROM per_learner GROUP BY node_id
+                    """, {"project": project_id})
+            }
+            wrong_counts = {}
+            misconceptions = []
+            rows = db.execute("""
+                SELECT attempt.node_id, json_extract(answer.value, '$.review_page') AS review_page,
+                       coalesce(nullif(trim(json_extract(answer.value, '$.hint')), ''),
+                                nullif(trim(json_extract(answer.value, '$.explanation')), '')) AS hint,
+                       count(*) AS count
+                """ + _WRONG_ANSWERS + """
+                GROUP BY attempt.node_id, review_page, hint
+                ORDER BY count DESC, attempt.node_id, review_page, hint
+                """, (project_id,))
+            for row in rows:
+                node_id = row["node_id"]
+                wrong_counts[node_id] = wrong_counts.get(node_id, 0) + row["count"]
+                if row["hint"]:
+                    misconceptions.append(dict(row))
+        return learner_count, progress, wrong_counts, misconceptions
 
     def list_sessions(self, project_id: str):
         with self.connection() as db:

@@ -336,6 +336,8 @@ class Lesson(BaseModel):
     first_practice_revision: Annotated[int, Field(ge=0)] = 0
     practice_pending: bool = False
     review_flags: list[str] = Field(default_factory=list)
+    reviewed_by_teacher: bool = False
+    published_at: str | None = None
     practice: list[Annotated[list[LessonQuestion], Field(min_length=1, max_length=20)]] = Field(default_factory=list, max_length=12)
 
     @model_validator(mode="after")
