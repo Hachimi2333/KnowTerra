@@ -1,0 +1,252 @@
+import { LoaderCircle, Maximize2, MessageSquare, Minimize2, X } from 'lucide-react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import { api, ApiError, errorText, type KnowledgeNode, type LessonJob, type NodeProgress, type Project, type Region } from '@/lib/api'
+import { LessonReader } from './LessonReader'
+import { DocumentCard } from './DocumentCard'
+
+const generationStatus: Record<NonNullable<LessonJob['phase']>, string> = {
+  sources: '正在准备课件原图和文字。',
+  evidence: '正在核对课件出处和关键知识。',
+  composition: '正在编排这一节的讲解、实验和测验。',
+  saving: '正在保存微课。',
+}
+
+interface DocumentFloatingViewerProps {
+  project: Project
+  region: Region
+  regionIndex: number
+  node: KnowledgeNode
+  canCloseOnEscape?: boolean
+  fallbackFocus?: RefObject<HTMLButtonElement | null>
+  tutorVisible?: boolean
+  onClose: () => void
+  onAskNode: (node: KnowledgeNode, draft?: string) => void
+  modelConfigured: boolean
+  onLessonCreated: (next: Project, nodeId: string) => void
+  onRelated: (nodeId: string) => void
+  onSource: (materialId: string, page: number) => void
+  onProgress: (projectId: string, nodeId: string, progress: NodeProgress) => void
+}
+
+export function DocumentFloatingViewer({
+  project,
+  region,
+  regionIndex,
+  node,
+  canCloseOnEscape = true,
+  fallbackFocus,
+  tutorVisible,
+  onClose,
+  onAskNode,
+  modelConfigured,
+  onLessonCreated,
+  onRelated,
+  onSource,
+  onProgress,
+}: DocumentFloatingViewerProps) {
+  const closeButton = useRef<HTMLButtonElement>(null)
+  const [fullscreen, setFullscreen] = useState(false)
+  const [retry, setRetry] = useState(0)
+  const [requested, setRequested] = useState(false)
+  const [job, setJob] = useState<LessonJob>({ state: 'queued', error: null })
+  const [reconnecting, setReconnecting] = useState(false)
+  const shouldPrepare = !node.lesson && modelConfigured &&
+    (requested || (project.format === 'custom' && node.blocks.length === 0))
+
+  useEffect(() => {
+    if (!shouldPrepare) return
+    const controller = new AbortController()
+    let timer: number | undefined
+    let connectionFailures = 0
+
+    function recover(cause: unknown, again: () => Promise<void>) {
+      if (controller.signal.aborted) return
+      if (cause instanceof ApiError && (cause.status === undefined || [502, 503, 504].includes(cause.status))) {
+        setReconnecting(true)
+        connectionFailures += 1
+        timer = window.setTimeout(() => void again(), Math.min(5000, 1500 * connectionFailures))
+      } else {
+        setReconnecting(false)
+        setJob({ state: 'failed', error: errorText(cause) })
+      }
+    }
+
+    async function poll() {
+      try {
+        const next = await api.lessonJob(project.id, node.id, controller.signal)
+        if (controller.signal.aborted) return
+        connectionFailures = 0
+        setReconnecting(false)
+        if (next.state === 'ready' && next.project) {
+          onLessonCreated(next.project, node.id)
+          return
+        }
+        if (next.state === 'idle') {
+          // The request may have been interrupted before the server accepted it.
+          await submit(false)
+          return
+        }
+        setJob(next)
+        if (next.state !== 'failed') timer = window.setTimeout(() => void poll(), 1500)
+      } catch (cause) {
+        recover(cause, poll)
+      }
+    }
+
+    async function submit(retryFailed: boolean) {
+      try {
+        const next = await api.requestLesson(project.id, node.id, retryFailed)
+        if (controller.signal.aborted) return
+        connectionFailures = 0
+        setReconnecting(false)
+        setJob(next)
+        if (next.state !== 'failed') await poll()
+      } catch (cause) {
+        recover(cause, () => submit(retryFailed))
+      }
+    }
+
+    void submit(retry > 0)
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+    }
+  }, [shouldPrepare, retry, project.id, node.id, onLessonCreated])
+
+  useEffect(() => {
+    const opener = document.activeElement
+    closeButton.current?.focus({ preventScroll: true })
+    return () => {
+      requestAnimationFrame(() => {
+        if (document.activeElement !== document.body) return
+        if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true })
+        else fallbackFocus?.current?.focus({ preventScroll: true })
+      })
+    }
+  }, [fallbackFocus])
+
+  useEffect(() => {
+    if (!canCloseOnEscape) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (fullscreen) setFullscreen(false)
+      else onClose()
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [canCloseOnEscape, fullscreen, onClose])
+
+  return (
+    <div
+      className="absolute inset-0 z-20 flex items-center justify-center terra-sanctum-backdrop p-3 sm:p-6"
+      role="dialog"
+      data-tutor-open={tutorVisible || undefined}
+      data-fullscreen={fullscreen || undefined}
+      aria-label={node.title}
+      onPointerDown={event => {
+        if (event.target === event.currentTarget && event.button === 0) onClose()
+      }}
+    >
+      <Card
+        className={`terra-sanctum dark flex max-h-full w-full flex-col gap-0 overflow-hidden py-0 ${node.lesson ? 'h-full max-h-[52rem]' : ''}`}
+        style={{ maxWidth: fullscreen ? undefined : node.lesson ? '76rem' : '48rem' }}
+      >
+        <div className="terra-sanctum-header flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2.5 sm:px-4">
+          <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+            <span className="truncate">{region.title}</span>
+            <span>/</span>
+            <span className="truncate font-medium text-foreground">{node.title}</span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {!node.lesson && modelConfigured && !shouldPrepare && (
+              <Button type="button" size="sm" onClick={() => setRequested(true)}>生成微课</Button>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7 gap-1.5 text-xs"
+              aria-label="关联到问答"
+              onClick={() => onAskNode(node)}
+            >
+              <MessageSquare className="size-3.5" />
+              <span className="hidden sm:inline">关联到问答</span>
+            </Button>
+            <Button type="button" variant="ghost" size="icon-sm" aria-pressed={fullscreen}
+              aria-label={fullscreen ? '退出全屏阅读' : '全屏阅读'}
+              title={fullscreen ? '退出全屏阅读' : '全屏阅读'}
+              onClick={() => setFullscreen(open => !open)}>
+              {fullscreen ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              ref={closeButton}
+              aria-label="关闭文档"
+              onClick={onClose}
+            >
+              <X className="size-4" />
+            </Button>
+          </div>
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain" role="region" aria-label="课程阅读区" data-lesson-scroll tabIndex={0}>
+          <div className="p-4 sm:p-5">
+            {node.lesson ? (
+              <LessonReader key={node.id} project={project} node={node} lesson={node.lesson}
+                onProgress={onProgress} onSource={onSource} onRelated={onRelated}
+                onExperimentReady={onLessonCreated}
+                onAsk={modelConfigured ? question => onAskNode(node, question) : undefined} />
+            ) : node.blocks.length === 0 || shouldPrepare ? (
+              <section className="space-y-4" aria-label="微课准备状态">
+                <h2 className="text-2xl font-bold">{node.title}</h2>
+                <p className="text-sm leading-relaxed text-muted-foreground">{node.summary}</p>
+                {shouldPrepare ? job.state === 'failed' ? (
+                  <Alert variant="destructive">
+                    <AlertDescription className="flex flex-wrap items-center gap-3">
+                      {job.error || '微课暂时无法生成。'}
+                      <Button type="button" size="sm" variant="outline" onClick={() => {
+                        setJob({ state: 'queued', error: null })
+                        setRetry(current => current + 1)
+                      }}>重试生成</Button>
+                    </AlertDescription>
+                  </Alert>
+                ) : (
+                  <p role="status" className="flex items-center gap-2 text-sm">
+                    <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                    {reconnecting ? '本地服务暂时断开，正在恢复连接。'
+                      : job.retrying ? '模型服务暂时繁忙，本节会自动重试。'
+                        : job.state === 'queued' ? '本节已优先排队，你可以继续探索地图。'
+                          : generationStatus[job.phase ?? 'composition']}
+                  </p>
+                ) : <p className="text-sm text-muted-foreground">配置模型后即可生成这一节的微课。</p>}
+                <div className="flex flex-wrap gap-2" aria-label="课件依据">
+                  {node.source_refs.map(source => (
+                    <Button key={`${source.material_id}:${source.page}`} type="button" size="sm" variant="outline"
+                      onClick={() => onSource(source.material_id, source.page)}>
+                      {project.materials.find(material => material.id === source.material_id)?.filename ?? '课件'} · 第 {source.page} 页
+                    </Button>
+                  ))}
+                </div>
+              </section>
+            ) : (
+              <DocumentCard
+                project={project}
+                region={region}
+                regionIndex={regionIndex}
+                node={node}
+                className="border-t-0 border-r-0 border-b-0 shadow-none"
+                onSource={onSource}
+                onProgress={onProgress}
+              />
+            )}
+          </div>
+        </div>
+      </Card>
+    </div>
+  )
+}

@@ -79,7 +79,7 @@ function ReadingPage({ project, page, onRelated, onSource, experiment, onOpenLab
   )
 }
 
-export function ExperimentGeneration({ projectId, nodeId, onReady }: {
+function ExperimentGeneration({ projectId, nodeId, onReady }: {
   projectId: string; nodeId: string; onReady: (project: Project, nodeId: string) => void
 }) {
   const [job, setJob] = useState<LessonJob>({ state: 'idle', error: null })
@@ -128,7 +128,7 @@ export function ExperimentGeneration({ projectId, nodeId, onReady }: {
   </div>
 }
 
-export function PracticeGeneration({ projectId, nodeId, onReady }: {
+function PracticeGeneration({ projectId, nodeId, onReady }: {
   projectId: string; nodeId: string; onReady: (count: number) => void
 }) {
   const [job, setJob] = useState<LessonJob>({ state: 'queued', error: null })
@@ -172,7 +172,7 @@ export function PracticeGeneration({ projectId, nodeId, onReady }: {
   </p>
 }
 
-export function PracticeReader({ projectId, nodeId, count, onReview, onProgress, onAsk, onResult }: {
+function PracticeReader({ projectId, nodeId, count, onReview, onProgress, onAsk, onResult }: {
   projectId: string; nodeId: string; count: number
   onReview: (id: string, hint: string) => void; onProgress: UpdateProgress
   onAsk?: (question: string) => void
