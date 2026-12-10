@@ -25,13 +25,30 @@ class LessonJob:
     retry_at: float = 0
     phase: str | None = None
     done: asyncio.Event = field(default_factory=asyncio.Event)
+    ready_pages: int = 0
+    total_pages: int = 0
+    preview_pages: list[dict] = field(default_factory=list)
+    chapter_id: str | None = None
+    after: LessonKey | None = None
+
+    def preview(self, page: dict, completed: int, total: int) -> None:
+        if self.state == "running":
+            self.ready_pages, self.total_pages = completed, total
+            self.preview_pages.append(page)
+
+    def reset_preview(self) -> None:
+        self.ready_pages = self.total_pages = 0
+        self.preview_pages.clear()
 
     def payload(self):
         payload = {"state": self.state, "error": self.error}
         if self.state == "queued" and self.retry_at > time():
             payload["retrying"] = True
-        if self.state == "running" and self.phase:
-            payload["phase"] = self.phase
+        if self.state == "running":
+            if self.phase:
+                payload["phase"] = self.phase
+            payload.update(ready_pages=self.ready_pages, total_pages=self.total_pages,
+                           preview_pages=list(self.preview_pages))
         return payload
 
 
@@ -72,10 +89,33 @@ class LessonQueue:
                 self.jobs[key] = job
         self._dispatch()
 
+    def enqueue_chapter(self, keys: list[LessonKey], chapter_id: str) -> list[LessonKey]:
+        """Schedule one chapter in dependency order, retrying terminal jobs on an explicit request."""
+        previous = None
+        queued = []
+        for key in keys:
+            job = self.jobs.get(key)
+            if job is None or job.state in {"ready", "failed"}:
+                self.jobs[key] = job = LessonJob()
+            if job.state == "queued":
+                job.chapter_id = chapter_id
+                job.after = previous
+                self._save(key, job)
+                queued.append(key)
+            previous = key
+        self._dispatch()
+        return queued
+
+    def _unblocked(self, job: LessonJob) -> bool:
+        # Chapter jobs stay ordered even when a queued node is promoted to the foreground.
+        predecessor = self.jobs.get(job.after) if job.after else None
+        return predecessor is None or predecessor.state in {"ready", "failed"}
+
     def request(self, key: LessonKey, *, retry: bool, partial: bool = False) -> LessonJob:
         job = self.jobs.get(key)
         if job is None or (retry and (job.state == "failed" or (partial and job.state == "ready"))):
-            job = self.jobs[key] = LessonJob()
+            job = self.jobs[key] = LessonJob(chapter_id=job.chapter_id if job else None,
+                                             after=job.after if job else None)
         if job.state == "queued":
             job.foreground = True
             self._save(key, job)
@@ -103,7 +143,7 @@ class LessonQueue:
         if future is not None:
             self.wake = asyncio.get_running_loop().call_later(future - now, self._dispatch)
         foreground_active = any(foreground for foreground, _ in self.active.values())
-        pending = [(key, job) for key, job in queued if job.retry_at <= now]
+        pending = [(key, job) for key, job in queued if job.retry_at <= now and self._unblocked(job)]
         if not foreground_active:
             next_foreground = next(((key, job) for key, job in reversed(pending) if job.foreground), None)
             if next_foreground:
@@ -114,6 +154,7 @@ class LessonQueue:
                 self._start(*next_background)
 
     def _start(self, key: LessonKey, job: LessonJob):
+        job.reset_preview()
         job.phase = "sources"
         job.state = "running"
         self.active[key] = (job.foreground, asyncio.create_task(self._run(key, job)))
@@ -137,6 +178,7 @@ class LessonQueue:
             job.state, job.error = "failed", "微课生成失败，请重试。"
             self._save(key, job)
         finally:
+            job.reset_preview()
             self.active.pop(key, None)
             if job.state != "queued":
                 job.done.set()

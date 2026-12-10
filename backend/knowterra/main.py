@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from .bst import generate_practice, operation_for, walkthrough
+from .chapter_orchestrator import chapter_glossary, chapter_nodes, detect_duplicate_definitions, is_ready
 from .course_images import prepare_course_images, remove_course_images, render_missing_pdf_images
 from .documents import MAX_UPLOAD_BYTES, DocumentError, extract_document
 from .example import EXAMPLE_ID
@@ -26,6 +27,7 @@ from .schema import (
     CreateSessionRequest,
     ExplorationMap,
     LessonAnswers,
+    LessonPage,
     LessonStatus,
     ProgressRequest,
     PredictionBlock,
@@ -330,12 +332,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         linked.update(edge.source for edge in definition.edges if edge.target == node_id)
         return {item.id: item.title for region in definition.regions for item in region.nodes if item.id in linked}
 
-    def prepare_lesson(project_id: str, node_id: str, report_phase: Callable[[str], None]):
+    def prepare_lesson(project_id: str, node_id: str, report_phase: Callable[[str], None],
+                       report_page: Callable[[LessonPage, int, int], None], chapter_id: str | None):
         row = get_project_row(project_id)
         definition = definition_of(row)
         node, region = get_node(definition, node_id)
-        if node.lesson and (not settings.scripted_lessons or node.lesson.status == LessonStatus.ready):
+        if is_ready(node) or (node.lesson and not settings.scripted_lessons and chapter_id is None):
             return
+        ancestors = definition.ancestors(node_id)
+        scope = chapter_id or next((item.id for item in reversed(ancestors) if item.level == "chapter"), region.id)
+        try:
+            earlier = chapter_nodes(definition, scope)
+        except KeyError:
+            earlier = []
+        before = next((index for index, item in enumerate(earlier) if item.id == node_id), 0)
+        glossary = chapter_glossary(earlier[:before])
         previous_lesson = node.lesson.model_dump_json() if node.lesson else None
         operation = operation_for(node.title, f"{definition.title} {region.title}")
         materials = store.list_material_records(project_id)
@@ -362,9 +373,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             lesson = generate_lesson(
                 settings, project_id, node, materials, neighbors, evidence_store=store, report_phase=report_phase,
                 separate_practice=operation is not None,
+                on_page_ready=report_page, chapter_context={"chapter_glossary": glossary} if glossary else None,
                 hierarchy_context={
                     "level": node.level,
-                    "ancestors": [ancestor.title for ancestor in definition.ancestors(node_id)],
+                    "ancestors": [ancestor.title for ancestor in ancestors],
                     "direct_children": [child.title for child in definition.direct_children(node_id)],
                 },
                 neighbor_claims={candidate.id: candidate.lesson.goal for group in definition.regions
@@ -526,7 +538,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         def report_phase(phase: str):
             loop.call_soon_threadsafe(setattr, job, "phase", phase)
 
-        await run_in_threadpool(prepare_lesson, project_id, node_id, report_phase)
+        def report_page(page: LessonPage, completed: int, total: int):
+            public_page = {**page.model_dump(mode="json"), "blocks": blocks_payload(page.blocks)}
+            loop.call_soon_threadsafe(job.preview, public_page, completed, total)
+
+        await run_in_threadpool(prepare_lesson, project_id, node_id, report_phase, report_page, job.chapter_id)
         if settings.scripted_lessons:
             schedule_quality(project_id, node_id)
 
@@ -558,6 +574,45 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 else:
                     counts[job.state if job else "idle"] += 1
         return counts
+
+    def resolve_chapter(project_id: str, chapter_id: str):
+        definition = definition_of(get_project_row(project_id))
+        try:
+            return chapter_nodes(definition, chapter_id)
+        except KeyError as error:
+            raise HTTPException(404, "找不到这个章节或区域。") from error
+
+    @app.post("/api/projects/{project_id}/chapters/{chapter_id}/orchestrate", status_code=202)
+    async def orchestrate_chapter(project_id: str, chapter_id: str):
+        nodes = resolve_chapter(project_id, chapter_id)
+        skipped = [node.id for node in nodes if is_ready(node)]
+        pending = [(project_id, node.id) for node in nodes if not is_ready(node)]
+        if pending and not settings.configured:
+            raise HTTPException(503, "请先配置模型，再生成微课。")
+        queued = lesson_queue.enqueue_chapter(pending, chapter_id) if pending else []
+        return {"chapter_id": chapter_id, "ordered_nodes": [node.id for node in nodes],
+                "skipped_ready": skipped, "queued_nodes": [node_id for _, node_id in queued]}
+
+    @app.get("/api/projects/{project_id}/chapters/{chapter_id}/orchestrate")
+    async def chapter_status(project_id: str, chapter_id: str):
+        nodes = resolve_chapter(project_id, chapter_id)
+        summary = dict.fromkeys(("ready", "running", "queued", "failed", "pending"), 0)
+        statuses = []
+        for node in nodes:
+            job = lesson_queue.jobs.get((project_id, node.id))
+            if is_ready(node):
+                state = "ready"
+            elif job and job.state in {"queued", "running", "failed"}:
+                state = job.state
+            else:
+                state = "pending"
+            summary[state] += 1
+            statuses.append({"node_id": node.id, "title": node.title, "state": state,
+                             "lesson_status": node.lesson.status if node.lesson else None,
+                             "error": job.error if job and state == "failed" else None})
+        return {"chapter_id": chapter_id, "nodes": statuses, "summary": summary,
+                "chapter_glossary": chapter_glossary(nodes),
+                "duplicate_definitions": detect_duplicate_definitions(nodes)}
 
     @app.post("/api/projects/{project_id}/nodes/{node_id}/lesson-job", status_code=202)
     async def request_lesson(project_id: str, node_id: str, retry: bool = False, experiment: bool = False):

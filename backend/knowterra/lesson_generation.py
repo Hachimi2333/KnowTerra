@@ -14,6 +14,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
+from .chapter_orchestrator import ChapterContext
 from .lesson_content import BROKEN_QUESTION, PAGE_REFERENCE, normalize_page_math, practice_issues, prose_advisories
 from .lesson_quality import (
     PAGE_BODY_LIMITS, QuizVerdictError, log_page_advisories, page_body_size, page_material, validate_page_quality, validate_quiz_verdicts,
@@ -610,6 +611,7 @@ def generate_page(
     neighbor_claims: dict[str, str] | None = None,
     split_pages: list[LessonPage] | None = None,
     hierarchy_context: HierarchyContext | None = None,
+    chapter_context: ChapterContext | None = None,
 ) -> LessonPage:
     neighbor_claims = neighbor_claims or {}
     prompt = "\n".join((_PAGE_FORMAT, LEVEL_GUIDANCE[node.level], PAGE_PLAYBOOKS[beat.action]))
@@ -628,6 +630,9 @@ def generate_page(
     if beat.action == "hook":
         prompt += "\n用 35–60 字写情境，再给一个具体观察题。用 prediction 块给 2–3 个互斥选项。字段必须齐全：{type:\"prediction\",title,question,options,answer_index,explanation}。answer_index 是从 0 开始的整数下标。不要提前揭晓答案。"
     if beat.action == "formal":
+        if chapter_context and chapter_context.get("chapter_glossary"):
+            prompt += ("\n本章前节已定义以下概念，直接引用即可，不要重复展开定义。"
+                       "仍须保留本页认领的课件事实、出处及适用条件。")
         prompt += (
             "\n直接通过 introduction 与 blocks 写连续讲解。2–4 块即可，每块用具体内容作标题。"
             "正文用完整句子交代关系（例如‘A 是……’）、解决的实际麻烦（如‘这样就能……’）、"
@@ -655,6 +660,8 @@ def generate_page(
         "层级上下文": hierarchy_payload(node, hierarchy_context),
         "已用素材": [_used_page_material(page, beat.action) for page in prior],
     }
+    if beat.action == "formal" and chapter_context:
+        payload["chapter_glossary"] = chapter_context.get("chapter_glossary", [])
     if beat.action == "hook":
         payload["悬念页禁用标题词"] = node.title
     if beat.action == "close":
@@ -1019,6 +1026,8 @@ def _generate_scripted_lesson(
     plan: EvidencePlan, evidence: list[dict], snippets: dict[tuple[str, int], str], images: dict[tuple[str, int], str],
     *, separate_practice: bool, stats: GenerationStats, neighbor_claims: dict[str, str] | None = None,
     hierarchy_context: HierarchyContext | None = None,
+    on_page_ready: Callable[[LessonPage, int, int], None] | None = None,
+    chapter_context: ChapterContext | None = None,
 ) -> Lesson:
     facts = {fact.id: fact for fact in plan.facts}
     review_flags = []
@@ -1074,12 +1083,16 @@ def _generate_scripted_lesson(
             facts=[facts[fact_id] for fact_id in beat.fact_ids],
             snippets={key: snippets[key] for key in refs}, images={key: value for key, value in images.items() if key in refs},
             neighbors=neighbors, prior=pages, review_flags=review_flags, stats=stats, neighbor_claims=neighbor_claims,
-            split_pages=overflow, hierarchy_context=hierarchy_context,
+            split_pages=overflow, hierarchy_context=hierarchy_context, chapter_context=chapter_context,
         )
         pages.append(page)
         if overflow:
             pages.extend(overflow)
             room -= len(overflow)
+        if on_page_ready is not None:
+            for screen in (page, *(overflow or ())):
+                if not screen.placeholder:
+                    on_page_ready(screen, number, len(script.beats))
         if not page.placeholder:
             for fact_id in beat.fact_ids:
                 fact = facts[fact_id]
@@ -1150,17 +1163,21 @@ def generate_lesson(
     separate_practice: bool = False,
     neighbor_claims: dict[str, str] | None = None,
     hierarchy_context: HierarchyContext | None = None,
+    on_page_ready: Callable[[LessonPage, int, int], None] | None = None,
+    chapter_context: ChapterContext | None = None,
 ) -> Lesson:
     if not settings.scripted_lessons:
         return _generate_lesson(settings, project_id, node, materials, neighbors, evidence_store=evidence_store,
                                 report_phase=report_phase, separate_practice=separate_practice,
-                                hierarchy_context=hierarchy_context)
+                                hierarchy_context=hierarchy_context, on_page_ready=on_page_ready,
+                                chapter_context=chapter_context)
     started = monotonic()
     stats = LessonGenerationStats()
     try:
         lesson = _generate_lesson(settings, project_id, node, materials, neighbors, evidence_store=evidence_store,
                                   report_phase=report_phase, separate_practice=separate_practice, stats=stats,
-                                  neighbor_claims=neighbor_claims, hierarchy_context=hierarchy_context)
+                                  neighbor_claims=neighbor_claims, hierarchy_context=hierarchy_context,
+                                  on_page_ready=on_page_ready, chapter_context=chapter_context)
     except (ModelError, ValueError, OSError) as error:
         record_block(stats, "写页", "课件证据、脚本或整节组装")
         reason = str(error) if isinstance(error, ModelError) else "课件证据或讲解未能组装。"
@@ -1208,6 +1225,8 @@ def _generate_lesson(
     neighbor_claims: dict[str, str] | None = None,
     stats: GenerationStats | None = None,
     hierarchy_context: HierarchyContext | None = None,
+    on_page_ready: Callable[[LessonPage, int, int], None] | None = None,
+    chapter_context: ChapterContext | None = None,
 ) -> Lesson:
     use_streaming = supports_maas_lesson_streaming(settings)
     extraction_settings = replace(settings, stream=True) if use_streaming else settings
@@ -1359,7 +1378,7 @@ def _generate_lesson(
         return _generate_scripted_lesson(
             composition_settings, node, materials, neighbors, plan, evidence, snippets, images,
             separate_practice=separate_practice, stats=stats, neighbor_claims=neighbor_claims,
-            hierarchy_context=hierarchy_context,
+            hierarchy_context=hierarchy_context, on_page_ready=on_page_ready, chapter_context=chapter_context,
         )
     code_sources = {(fact.source.material_id, fact.source.page) for fact in plan.facts if fact.kind == "code"}
     lesson_sources = [
@@ -1369,6 +1388,9 @@ def _generate_lesson(
     ]
     lesson_input = {**task, "课件依据": lesson_sources, "已核对出处的证据": plan.model_dump(mode="json"),
                     "层级上下文": hierarchy_payload(node, hierarchy_context), "教学定位": LEVEL_GUIDANCE[node.level]}
+    if chapter_context:
+        lesson_input["chapter_glossary"] = chapter_context.get("chapter_glossary", [])
+        lesson_input["章内术语要求"] = "沿用本章前节已定义的术语，引用已有定义并保留本节事实与出处。"
     messages = [
         {"role": "system", "content": INSTRUCTIONS + (
             "\n本次只编排讲解。保留 interact 页和相关课件解释，互动预测由程序提供。忽略测验输出要求，根对象 practice 填 []。"
@@ -1412,6 +1434,10 @@ def _generate_lesson(
             for page in lesson.pages:
                 _validate_page_media(page, snippets, images, neighbors)
             _validate_practice(lesson)
+            if on_page_ready is not None:
+                for number, page in enumerate(lesson.pages, 1):
+                    if not page.placeholder:
+                        on_page_ready(page, number, len(lesson.pages))
             return lesson
         except (ValidationError, ValueError) as error:
             if attempt:
