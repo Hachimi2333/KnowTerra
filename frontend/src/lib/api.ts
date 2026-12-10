@@ -94,17 +94,37 @@ export interface LessonCode {
   notes: Array<{ line: number; detail: string }>
 }
 
+export type LessonPageKind =
+  | 'hook' | 'intuition' | 'formal' | 'demo' | 'counter' | 'transfer' | 'close'
+
+export type NodeLevel = 'domain' | 'chapter' | 'section' | 'leaf'
+
 export interface LessonPage {
   id: string
   title: string
   introduction: string
   stage?: 'why' | 'what' | 'how' | 'interact' | 'warning' | null
+  kind?: LessonPageKind | null
+  claim?: string | null
   sources?: SourceRef[]
   next_node_id?: string | null
   images: LessonImage[]
   code: LessonCode | null
   blocks: Block[]
   trace: { values: number[]; target: number } | null
+  degraded?: boolean
+  placeholder?: boolean
+  review_flags?: string[] // 内部审计文案，学生端禁止原样展示！
+}
+
+export interface Lesson {
+  pages: LessonPage[]
+  practice_count: number
+  practice_pending?: boolean
+  goal?: string | null
+  status?: 'ready' | 'partial' | 'failed'
+  source?: 'scripted' | 'legacy' | 'builtin'
+  review_flags?: string[] // 学生端禁止原样展示
 }
 
 export interface PracticeFeedback {
@@ -164,6 +184,8 @@ export interface KnowledgeNode {
   id: string
   title: string
   summary: string
+  level?: NodeLevel
+  parent_id?: string | null
   icon?: string | null
   icon_svg?: string | null
   ponder?: PonderScene | null
@@ -171,7 +193,7 @@ export interface KnowledgeNode {
   source_refs: SourceRef[]
   blocks: Block[]
   quiz: { question: string; options: string[] } | null
-  lesson?: { pages: LessonPage[]; practice_count: number; practice_pending?: boolean; goal?: string | null } | null
+  lesson?: Lesson | null
   can_generate_lab?: boolean
 }
 
@@ -208,7 +230,11 @@ export interface LessonJob {
   state: 'idle' | 'queued' | 'running' | 'ready' | 'failed'
   error: string | null
   retrying?: boolean
-  phase?: 'sources' | 'evidence' | 'composition' | 'saving'
+  phase?: 'sources' | 'evidence' | 'composition' | 'saving' | string | null
+  lesson_status?: 'ready' | 'partial' | 'failed'
+  ready_pages?: number
+  total_pages?: number
+  preview_pages?: LessonPage[]
   project?: Project
   count?: number
 }

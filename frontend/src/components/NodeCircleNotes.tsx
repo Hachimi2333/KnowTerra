@@ -1,8 +1,8 @@
 import {
-  AlertCircle, ArrowLeft, ArrowRight, BookOpen, CheckCircle2, ChevronLeft, ChevronRight,
+  AlertCircle, ArrowLeft, BookOpen, CheckCircle2, ChevronLeft, ChevronRight,
   CircleHelp, FileText, FlaskConical, GitBranch, ListOrdered, LoaderCircle, MessageSquare, Sigma,
 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -13,12 +13,14 @@ import { Separator } from '@/components/ui/separator'
 import {
   api, errorText, sourceLabel,
   type Block, type KnowledgeNode, type LabBlock, type LessonJob, type LessonPage,
-  type NodeProgress, type Project,
+  type LessonPageKind, type NodeProgress, type Project,
 } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { DocumentSection } from './DocumentCard'
-import { AnnotatedCode, AnnotatedSlide, SearchTrace } from './LessonMedia'
-import { ExperimentGeneration, PracticeGeneration, PracticeReader } from './LessonReader'
+import {
+  LESSON_KIND_META, LessonPageBadges, LessonPageBody, LessonPartialAlert,
+  LessonPreviewProgress, PracticeGeneration, PracticeReader, lessonPhaseLabel, resolvePageKind,
+} from './LessonReader'
 import { LessonText } from './LessonText'
 import { BuiltInLab, builtInLabs } from './labs/BuiltInLab'
 
@@ -27,10 +29,13 @@ export type StickyNoteCategory = 'reading' | 'formula' | 'steps' | 'diagram' | '
 export interface NodeStickyNote {
   id: string
   category: StickyNoteCategory
+  kind?: LessonPageKind | null
   tag: string
   title: string
   preview: string
   done?: boolean
+  degraded?: boolean
+  placeholder?: boolean
   block?: Block
   labBlocks?: LabBlock[]
   builtInLabId?: string
@@ -40,12 +45,25 @@ export interface NodeStickyNote {
   isSummary?: boolean
 }
 
-const STAGE_TAG: Record<string, string> = {
-  why: '引入',
-  what: '概念',
-  how: '推导',
-  interact: '实验',
-  warning: '易错',
+function pageStickyCategory(page: LessonPage, kind: LessonPageKind | null): StickyNoteCategory {
+  if (page.stage === 'interact' || page.trace || page.blocks.some(
+    block => block.type === 'lab' || block.type === 'binary-traversal' || block.type === 'tree-representation',
+  )) {
+    return 'lab'
+  }
+  switch (kind) {
+    case 'formal':
+      return 'formula'
+    case 'demo':
+      return 'steps'
+    case 'intuition':
+    case 'transfer':
+      return 'diagram'
+    case 'counter':
+      return 'quiz'
+    default:
+      return 'reading'
+  }
 }
 
 function blockCategory(block: Block): { category: StickyNoteCategory; tag: string; preview: string } {
@@ -79,26 +97,35 @@ export function buildNodeNotes(
   projectFormat: Project['format'],
   node: KnowledgeNode,
   mastered = false,
+  previewPages: LessonPage[] = [],
 ): NodeStickyNote[] {
   const notes: NodeStickyNote[] = []
+  const rawPages = node.lesson?.pages?.length ? node.lesson.pages : previewPages
 
-  if (node.lesson && node.lesson.pages.length > 0) {
-    node.lesson.pages.forEach((page, index) => {
-      const category: StickyNoteCategory = page.stage === 'interact'
-        ? 'lab'
-        : page.stage === 'how'
-          ? 'steps'
-          : 'reading'
+  if (rawPages.length > 0) {
+    const seenIds = new Set<string>()
+    const pages = rawPages.filter(page => {
+      if (seenIds.has(page.id)) return false
+      seenIds.add(page.id)
+      return true
+    })
+    pages.forEach((page, index) => {
+      const kind = resolvePageKind(page)
+      const category = pageStickyCategory(page, kind)
+      const tag = kind ? LESSON_KIND_META[kind].shortTag : `第 ${index + 1} 页`
       notes.push({
         id: `page:${page.id}`,
         category,
-        tag: (page.stage && STAGE_TAG[page.stage]) || `第 ${index + 1} 页`,
+        kind,
+        tag,
         title: page.title,
-        preview: page.introduction,
+        preview: page.placeholder ? '该页暂不可用' : (page.claim || page.introduction),
+        degraded: Boolean(page.degraded && !page.placeholder),
+        placeholder: Boolean(page.placeholder),
         lessonPage: page,
       })
     })
-    if (node.lesson.practice_count > 0 || node.lesson.practice_pending) {
+    if (node.lesson && (node.lesson.practice_count > 0 || node.lesson.practice_pending)) {
       notes.push({
         id: 'lesson-practice',
         category: 'quiz',
@@ -106,7 +133,7 @@ export function buildNodeNotes(
         title: '随堂测验',
         preview: node.lesson.practice_count > 0
           ? `共 ${node.lesson.practice_count} 组练习题，检验本节掌握情况`
-          : '正在生成随堂练习题',
+          : '练习题生成中',
         done: mastered,
         isLessonPractice: true,
       })
@@ -300,8 +327,16 @@ function SketchWavyRule() {
   )
 }
 
-function NoteCategoryIcon({ category, done }: { category: StickyNoteCategory; done?: boolean }) {
+function NoteCategoryIcon({ category, kind, done }: {
+  category: StickyNoteCategory
+  kind?: LessonPageKind | null
+  done?: boolean
+}) {
   if (done) return <CheckCircle2 className="size-3.5 shrink-0 text-primary" />
+  if (kind) {
+    const Icon = LESSON_KIND_META[kind].icon
+    return <Icon className="size-3.5 shrink-0" />
+  }
   switch (category) {
     case 'formula':
       return <Sigma className="size-3.5 shrink-0" />
@@ -420,7 +455,7 @@ export function NodeStickyNoteGrid({ notes, onSelectNote }: NodeStickyNoteGridPr
               <div className="flex items-center justify-between gap-1.5">
                 <div className="flex min-w-0 items-center gap-1.5">
                   <Badge variant="secondary" className={cn('h-5 shrink-0 gap-1 rounded-sm px-1.5 text-[10.5px] font-medium', style.badge)}>
-                    <NoteCategoryIcon category={note.category} done={note.done} />
+                    <NoteCategoryIcon category={note.category} kind={note.kind} done={note.done} />
                     {note.tag}
                   </Badge>
                   <span className="truncate text-[12.5px] font-bold leading-snug">
@@ -428,7 +463,7 @@ export function NodeStickyNoteGrid({ notes, onSelectNote }: NodeStickyNoteGridPr
                   </span>
                 </div>
                 <span className="shrink-0 font-mono text-[10px] opacity-65">
-                  #{String(idx + 1).padStart(2, '0')}
+                  {note.placeholder ? '暂缺' : note.degraded ? '简' : `#${String(idx + 1).padStart(2, '0')}`}
                 </span>
               </div>
               <SketchWavyRule />
@@ -455,27 +490,50 @@ function LessonGenerationInline({
 }) {
   const [job, setJob] = useState<LessonJob>({ state: 'queued', error: null })
   const [attempt, setAttempt] = useState(0)
+  const [elapsedSec, setElapsedSec] = useState(0)
 
   useEffect(() => {
+    const startedAt = Date.now()
+    setElapsedSec(0)
+    const tick = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - startedAt) / 1000))
+    }, 1000)
     const controller = new AbortController()
     let timer: number | undefined
     function fail(cause: unknown) {
       if (!controller.signal.aborted) setJob({ state: 'failed', error: errorText(cause) })
     }
+    function finish(next: LessonJob) {
+      if (next.project) {
+        onReady(next.project, nodeId)
+        return
+      }
+      void api.lessonJob(projectId, nodeId, controller.signal).then(latest => {
+        if (controller.signal.aborted) return
+        if (latest.project) onReady(latest.project, nodeId)
+        else void api.project(projectId).then(full => {
+          if (!controller.signal.aborted) onReady(full, nodeId)
+        }).catch(fail)
+      }).catch(fail)
+    }
     function update(next: LessonJob) {
       if (controller.signal.aborted) return
       setJob(next)
-      if (next.state === 'ready' && next.project) onReady(next.project, nodeId)
+      if (next.state === 'ready') {
+        finish(next)
+        return
+      }
       if (next.state === 'queued' || next.state === 'running') {
         timer = window.setTimeout(() => {
           void api.lessonJob(projectId, nodeId, controller.signal).then(update).catch(fail)
-        }, 1800)
+        }, 1500)
       }
     }
     void api.requestLesson(projectId, nodeId, attempt > 0).then(update).catch(fail)
     return () => {
       controller.abort()
       window.clearTimeout(timer)
+      window.clearInterval(tick)
     }
   }, [projectId, nodeId, attempt, onReady])
 
@@ -503,11 +561,12 @@ function LessonGenerationInline({
   }
 
   return (
-    <div className="flex items-center gap-2 rounded-md border border-dashed bg-muted/40 px-3 py-2.5 text-xs text-muted-foreground" role="status">
-      <LoaderCircle className="size-3.5 shrink-0 animate-spin text-primary" />
-      <span>
-        {job.retrying ? '模型繁忙，正在自动重试微课生成…' : '正在生成本节微课便签…'}
+    <div className="flex items-center justify-between gap-2 rounded-md border border-dashed bg-muted/40 px-3 py-2.5 text-xs text-muted-foreground" role="status">
+      <span className="flex items-center gap-2">
+        <LoaderCircle className="size-3.5 shrink-0 animate-spin text-primary" />
+        <span>{lessonPhaseLabel(job)}</span>
       </span>
+      {elapsedSec > 0 && <span className="font-mono tabular-nums">{elapsedSec}s</span>}
     </div>
   )
 }
@@ -519,8 +578,12 @@ interface ExpandedStickyNoteProps {
   activeNoteId: string
   closing?: boolean
   modelConfigured?: boolean
+  liveJob?: LessonJob | null
+  elapsedSec?: number
+  onRetryLesson?: () => void
   onSelectNote: (noteId: string) => void
   onFocusNodeById?: (nodeId: string) => void
+  onReturnOverview?: () => void
   onBackToGrid: () => void
   onAskNode: (node: KnowledgeNode, draft?: string) => void
   onSource: (materialId: string, page: number) => void
@@ -535,8 +598,12 @@ export function ExpandedStickyNote({
   activeNoteId,
   closing = false,
   modelConfigured = false,
+  liveJob,
+  elapsedSec = 0,
+  onRetryLesson,
   onSelectNote,
   onFocusNodeById,
+  onReturnOverview,
   onBackToGrid,
   onAskNode,
   onSource,
@@ -550,22 +617,23 @@ export function ExpandedStickyNote({
   const [result, setResult] = useState<{ correct: boolean; explanation?: string } | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const [activeCodeLine, setActiveCodeLine] = useState<number | null>(null)
   const [generatedPracticeCount, setGeneratedPracticeCount] = useState(0)
+  const [reviewBanner, setReviewBanner] = useState<{ pageId: string; hint: string } | null>(null)
   const inFlight = useRef(false)
   const activeTabRef = useRef<HTMLButtonElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     setSelection(saved?.selected_option ?? null)
     setResult(null)
     setError('')
-    setActiveCodeLine(null)
     setGeneratedPracticeCount(0)
+    setReviewBanner(null)
   }, [node.id, saved?.selected_option])
 
   useEffect(() => {
-    setActiveCodeLine(null)
     activeTabRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' })
+    if (scrollRef.current) scrollRef.current.scrollTop = 0
   }, [activeNoteId])
 
   const materialMap = new Map(project.materials.map(item => [item.id, item]))
@@ -575,10 +643,19 @@ export function ExpandedStickyNote({
       ? node.source_pages.map(page => ({ material_id: project.materials[0].id, page }))
       : []
 
+  const pageTitles = useMemo(
+    () => Object.fromEntries((node.lesson?.pages ?? []).map(item => [item.id, item.title])),
+    [node.lesson?.pages],
+  )
+
   const lessonPracticeCount = (node.lesson?.practice_count ?? 0) || generatedPracticeCount
   const hasQuizOrPractice = Boolean(node.quiz || lessonPracticeCount > 0 || node.lesson?.practice_pending)
   const needsCustomLesson = Boolean(
     project.format === 'custom' && !node.lesson && node.blocks.length === 0 && modelConfigured && onLessonCreated,
+  )
+  const previewPages = liveJob?.state === 'running' ? (liveJob.preview_pages ?? []) : []
+  const isStreamingPreview = Boolean(
+    !node.lesson && liveJob && (liveJob.state === 'queued' || liveJob.state === 'running') && previewPages.length > 0,
   )
 
   async function submitProgress(action: 'mark' | 'answer') {
@@ -603,9 +680,8 @@ export function ExpandedStickyNote({
   if (!note) return null
   const style = NOTE_STYLE[note.category]
   const pageSources = note.lessonPage?.sources?.length ? note.lessonPage.sources : refs
-  const nextNode = note.lessonPage?.next_node_id
-    ? project.regions.flatMap(region => region.nodes).find(item => item.id === note.lessonPage?.next_node_id)
-    : undefined
+  const hasNextNote = activeIndex < notes.length - 1
+  const showFooterSources = !note.isLessonPractice && !(note.isSummary && needsCustomLesson) && pageSources.length > 0
 
   return (
     <Card
@@ -629,11 +705,15 @@ export function ExpandedStickyNote({
               <ArrowLeft className="size-3.5" />
               便签墙
             </Button>
-            <div className="flex items-center gap-1.5">
-              <Badge variant="secondary" className={cn('h-5 gap-1 rounded-sm px-2 text-[11px]', style.badge)}>
-                <NoteCategoryIcon category={note.category} done={note.done} />
-                {note.tag}
-              </Badge>
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
+              {note.lessonPage ? (
+                <LessonPageBadges page={note.lessonPage} />
+              ) : (
+                <Badge variant="secondary" className={cn('h-5 gap-1 rounded-sm px-2 text-[11px]', style.badge)}>
+                  <NoteCategoryIcon category={note.category} kind={note.kind} done={note.done} />
+                  {note.tag}
+                </Badge>
+              )}
               <Button
                 type="button"
                 variant="outline"
@@ -646,6 +726,12 @@ export function ExpandedStickyNote({
               </Button>
             </div>
           </div>
+
+          {node.lesson?.goal && (
+            <p className="line-clamp-2 text-xs leading-snug text-muted-foreground">
+              {node.lesson.goal}
+            </p>
+          )}
 
           {notes.length > 1 && (
             <div className="terra-no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
@@ -670,15 +756,43 @@ export function ExpandedStickyNote({
           )}
         </CardHeader>
 
-        <div className="terra-sketch-lined terra-thin-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">
+        <div ref={scrollRef} className="terra-sketch-lined terra-thin-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">
+          {node.lesson?.status === 'partial' && (note.lessonPage || note.isLessonPractice) && (
+            <LessonPartialAlert className="mb-3" />
+          )}
+
           {note.block && <DocumentSection block={note.block} />}
 
           {note.isSummary && (
             <div className="space-y-3">
               <CardTitle className="text-lg">{node.title}</CardTitle>
               <LessonText className="text-sm leading-7 text-foreground/90" text={node.summary} />
-              {needsCustomLesson && onLessonCreated && (
-                <LessonGenerationInline projectId={project.id} nodeId={node.id} onReady={onLessonCreated} />
+              {needsCustomLesson && (
+                liveJob !== undefined ? (
+                  liveJob?.state === 'failed' ? (
+                    <Alert variant="destructive">
+                      <AlertCircle className="size-4" />
+                      <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                        <span>{liveJob.error || '本节微课生成失败。'}</span>
+                        {onRetryLesson && (
+                          <Button type="button" variant="outline" size="sm" onClick={onRetryLesson}>
+                            重试生成
+                          </Button>
+                        )}
+                      </AlertDescription>
+                    </Alert>
+                  ) : (
+                    <div className="flex items-center justify-between gap-2 rounded-md border border-dashed bg-muted/40 px-3 py-2.5 text-xs text-muted-foreground" role="status">
+                      <span className="flex items-center gap-2">
+                        <LoaderCircle className="size-3.5 shrink-0 animate-spin text-primary" />
+                        <span>{lessonPhaseLabel(liveJob ?? { state: 'queued', error: null })}</span>
+                      </span>
+                      {elapsedSec > 0 && <span className="font-mono tabular-nums">{elapsedSec}s</span>}
+                    </div>
+                  )
+                ) : onLessonCreated ? (
+                  <LessonGenerationInline projectId={project.id} nodeId={node.id} onReady={onLessonCreated} />
+                ) : null
               )}
             </div>
           )}
@@ -686,44 +800,20 @@ export function ExpandedStickyNote({
           {note.lessonPage && (
             <div className="space-y-4">
               <CardTitle className="text-lg">{note.lessonPage.title}</CardTitle>
-              <LessonText className="text-sm leading-7 text-foreground/90" text={note.lessonPage.introduction} />
-              {note.lessonPage.images.map((slide, idx) => (
-                <AnnotatedSlide key={idx} projectId={project.id} slide={slide} />
-              ))}
-              {note.lessonPage.trace && <SearchTrace trace={note.lessonPage.trace} onLine={setActiveCodeLine} />}
-              {note.lessonPage.blocks.map((blk, idx) => (
-                <DocumentSection
-                  key={idx}
-                  block={blk}
-                  onLine={blk.type === 'binary-traversal' && blk.code_lines ? setActiveCodeLine : undefined}
-                  codeText={blk.type === 'binary-traversal' && blk.code_lines ? note.lessonPage?.code?.text : undefined}
-                />
-              ))}
-              {note.lessonPage.code && (
-                <AnnotatedCode
-                  projectId={project.id}
-                  sourceCode={note.lessonPage.code}
-                  activeLine={activeCodeLine}
-                  onLine={setActiveCodeLine}
-                />
-              )}
-              {node.can_generate_lab && note.lessonPage.stage === 'interact' && onLessonCreated && (
-                <ExperimentGeneration projectId={project.id} nodeId={node.id} onReady={onLessonCreated} />
-              )}
-              {nextNode && onFocusNodeById && (
-                <div className="pt-1">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="gap-1.5 text-xs"
-                    onClick={() => onFocusNodeById(nextNode.id)}
-                  >
-                    <span>继续探索 · {nextNode.title}</span>
-                    <ArrowRight className="size-3.5" />
-                  </Button>
-                </div>
-              )}
+              <LessonPageBody
+                project={project}
+                page={note.lessonPage}
+                hideHeader
+                hideSources
+                reviewHint={reviewBanner?.pageId === note.lessonPage.id ? reviewBanner.hint : null}
+                canGenerateLab={Boolean(node.can_generate_lab)}
+                nodeId={node.id}
+                onSource={onSource}
+                onRelated={targetId => onFocusNodeById?.(targetId)}
+                onNextPage={hasNextNote ? () => onSelectNote(notes[activeIndex + 1].id) : undefined}
+                onReturnOverview={onReturnOverview ?? onBackToGrid}
+                onExperimentReady={onLessonCreated}
+              />
             </div>
           )}
 
@@ -741,10 +831,13 @@ export function ExpandedStickyNote({
                   projectId={project.id}
                   nodeId={node.id}
                   count={lessonPracticeCount}
+                  practicePending={Boolean(node.lesson?.practice_pending)}
+                  pageTitles={pageTitles}
                   onProgress={onProgress}
                   onAsk={draft => onAskNode(node, draft)}
                   onResult={() => {}}
-                  onReview={pageId => {
+                  onReview={(pageId, hint) => {
+                    setReviewBanner({ pageId, hint })
                     const targetNoteId = `page:${pageId}`
                     if (notes.some(item => item.id === targetNoteId)) {
                       onSelectNote(targetNoteId)
@@ -851,7 +944,7 @@ export function ExpandedStickyNote({
             </div>
           )}
 
-          {pageSources.length > 0 && (
+          {(showFooterSources || (!hasQuizOrPractice && !saved?.explored && !isStreamingPreview)) && (
             <>
               <Separator className="my-4 border-dashed" />
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -874,7 +967,7 @@ export function ExpandedStickyNote({
                     )
                   })}
                 </div>
-                {!hasQuizOrPractice && !saved?.explored && (
+                {!hasQuizOrPractice && !saved?.explored && !isStreamingPreview && !note.isLessonPractice && (
                   <Button
                     type="button"
                     variant="secondary"
@@ -890,6 +983,15 @@ export function ExpandedStickyNote({
             </>
           )}
         </div>
+
+        {isStreamingPreview && liveJob && (
+          <LessonPreviewProgress
+            job={liveJob}
+            previewCount={previewPages.length}
+            elapsedSec={elapsedSec}
+            className="shrink-0 border-dashed"
+          />
+        )}
 
         {notes.length > 1 && (
           <div className="flex shrink-0 items-center justify-between border-t border-dashed border-border bg-muted/35 px-4 py-2 dark:bg-muted/25">
@@ -912,7 +1014,7 @@ export function ExpandedStickyNote({
               variant="ghost"
               size="sm"
               className="h-7 gap-1 text-xs"
-              disabled={activeIndex >= notes.length - 1}
+              disabled={!hasNextNote}
               onClick={() => onSelectNote(notes[activeIndex + 1].id)}
             >
               下一便签

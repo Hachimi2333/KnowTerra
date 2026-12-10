@@ -6,7 +6,7 @@ import {
 } from '@xyflow/react'
 import {
   CheckCircle2, ChevronLeft, ChevronRight, Circle, CircleHelp,
-  Compass, Maximize2, MessageSquare,
+  Compass, LoaderCircle, Maximize2, MessageSquare,
 } from 'lucide-react'
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
@@ -14,9 +14,10 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import type { KnowledgeNode, NodeProgress, Project, Region } from '@/lib/api'
+import { api, errorText, type KnowledgeNode, type LessonJob, type NodeProgress, type Project, type Region } from '@/lib/api'
 import { regionTone } from '@/lib/region-colors'
 import { cn } from '@/lib/utils'
+import { lessonPhaseLabel } from './LessonReader'
 import { buildNodeNotes, ExpandedStickyNote, NodeStickyNoteGrid } from './NodeCircleNotes'
 import { NodeIcon } from './NodeIcon'
 import { PonderStage } from './PonderStage'
@@ -50,6 +51,10 @@ interface AtlasRuntimeState {
   autoPlaySignal: { nodeId: string; seq: number } | null
   visibleInteriorIds: Set<string>
   connected: Set<string>
+  liveLessonJob: { nodeId: string; job: LessonJob; startedAt: number } | null
+  elapsedSec: number
+  onRetryLesson: (nodeId: string) => void
+  onReturnOverview: () => void
 }
 
 const AtlasRuntimeContext = createContext<AtlasRuntimeState | null>(null)
@@ -84,9 +89,14 @@ const TechTreeNodeCircle = memo(function TechTreeNodeCircle({ data }: NodeProps<
   const isFocused = runtime?.focusedNodeId === data.node.id
   const canInteractInside = Boolean(inCircleMode && isFocused && isZoomedIn)
   const showInterior = Boolean(inCircleMode && runtime?.visibleInteriorIds.has(data.node.id))
+  const nodeLiveJob = runtime?.liveLessonJob?.nodeId === data.node.id ? runtime.liveLessonJob.job : null
+  const livePreviewPages = useMemo(
+    () => (nodeLiveJob?.state === 'running' ? (nodeLiveJob.preview_pages ?? []) : []),
+    [nodeLiveJob],
+  )
   const notes = useMemo(
-    () => (showInterior ? buildNodeNotes(data.projectFormat, data.node, mastered) : []),
-    [showInterior, data.projectFormat, data.node, mastered],
+    () => (showInterior ? buildNodeNotes(data.projectFormat, data.node, mastered, livePreviewPages) : []),
+    [showInterior, data.projectFormat, data.node, mastered, livePreviewPages],
   )
   const activeExpanded = showInterior && runtime?.expandedNote?.nodeId === data.node.id
     ? runtime.expandedNote
@@ -197,6 +207,19 @@ const TechTreeNodeCircle = memo(function TechTreeNodeCircle({ data }: NodeProps<
                     {mastered ? '已掌握' : '已探索'}
                   </Badge>
                 )}
+                {data.node.lesson?.status === 'partial' && (
+                  <Badge variant="outline" className="h-5 border-amber-500/45 bg-background/85 px-2 text-[11px] text-amber-700 dark:text-amber-300">
+                    部分待完善
+                  </Badge>
+                )}
+                {nodeLiveJob && (nodeLiveJob.state === 'queued' || nodeLiveJob.state === 'running') && (
+                  <Badge variant="outline" className="h-5 gap-1 bg-background/85 px-2 text-[11px]">
+                    <LoaderCircle className="size-3 animate-spin text-primary" />
+                    {livePreviewPages.length > 0 && nodeLiveJob.total_pages
+                      ? `已就绪 ${nodeLiveJob.ready_pages ?? livePreviewPages.length}/${nodeLiveJob.total_pages} 页`
+                      : lessonPhaseLabel(nodeLiveJob)}
+                  </Badge>
+                )}
                 <Button
                   type="button"
                   variant="outline"
@@ -218,7 +241,7 @@ const TechTreeNodeCircle = memo(function TechTreeNodeCircle({ data }: NodeProps<
                 {data.node.title}
               </h3>
               <p className="line-clamp-1 max-w-[520px] text-xs text-muted-foreground">
-                {data.node.summary}
+                {data.node.lesson?.goal || data.node.summary}
               </p>
             </div>
 
@@ -262,8 +285,12 @@ const TechTreeNodeCircle = memo(function TechTreeNodeCircle({ data }: NodeProps<
               activeNoteId={activeExpanded.noteId}
               closing={isClosing}
               modelConfigured={data.modelConfigured}
+              liveJob={nodeLiveJob}
+              elapsedSec={nodeLiveJob ? runtime.elapsedSec : 0}
+              onRetryLesson={() => runtime.onRetryLesson(data.node.id)}
               onSelectNote={noteId => data.onSelectNote(data.node, data.region, noteId)}
               onFocusNodeById={data.onFocusNodeById}
+              onReturnOverview={runtime.onReturnOverview}
               onBackToGrid={() => data.onSelectNote(data.node, data.region, null)}
               onAskNode={data.onAskNode}
               onSource={data.onSource}
@@ -389,6 +416,15 @@ function OverviewAtlasInner({
   const [autoPlaySignal, setAutoPlaySignal] = useState<{ nodeId: string; seq: number } | null>(null)
   const [ponderHoldingId, setPonderHoldingId] = useState<string | null>(null)
   const [ponderCharge, setPonderCharge] = useState(0)
+  const [liveLessonJob, setLiveLessonJob] = useState<{
+    nodeId: string
+    job: LessonJob
+    startedAt: number
+  } | null>(null)
+  const [retryRequest, setRetryRequest] = useState<{ nodeId: string; seq: number }>({ nodeId: '', seq: 0 })
+  const [elapsedSec, setElapsedSec] = useState(0)
+  const onLessonCreatedRef = useRef(onLessonCreated)
+  onLessonCreatedRef.current = onLessonCreated
 
   const inCircleRef = useRef(false)
   const isZoomedInRef = useRef(false)
@@ -478,6 +514,8 @@ function OverviewAtlasInner({
     () => new Map(orderedEntries.map(entry => [entry.node.id, entry] as const)),
     [orderedEntries],
   )
+  const entryByIdRef = useRef(entryById)
+  entryByIdRef.current = entryById
 
   const computeCircleZoom = useCallback(() => {
     const rect = surfaceRef.current?.getBoundingClientRect()
@@ -606,6 +644,9 @@ function OverviewAtlasInner({
     isZoomedInRef.current = false
     setIsZoomedIn(false)
     setAutoPlaySignal(null)
+    setLiveLessonJob(null)
+    setRetryRequest({ nodeId: '', seq: 0 })
+    setElapsedSec(0)
     updateVisibleInteriors(new Set())
     setFocused(null)
     requestAnimationFrame(() => {
@@ -623,6 +664,9 @@ function OverviewAtlasInner({
     isZoomedInRef.current = false
     setIsZoomedIn(false)
     setAutoPlaySignal(null)
+    setLiveLessonJob(null)
+    setRetryRequest({ nodeId: '', seq: 0 })
+    setElapsedSec(0)
     updateVisibleInteriors(new Set())
     setFocused(null)
     requestAnimationFrame(() => {
@@ -640,6 +684,9 @@ function OverviewAtlasInner({
     isZoomedInRef.current = false
     setIsZoomedIn(false)
     setAutoPlaySignal(null)
+    setLiveLessonJob(null)
+    setRetryRequest({ nodeId: '', seq: 0 })
+    setElapsedSec(0)
     updateVisibleInteriors(new Set())
     focusedRef.current = null
     setFocusedNodeId(null)
@@ -999,6 +1046,113 @@ function OverviewAtlasInner({
     return set
   }, [highlightId, activeEdges])
 
+  const activeJobTargetId = (inCircleMode && isZoomedIn && focusedNodeId)
+    ? focusedNodeId
+    : (expandedNote && !expandedNote.closing ? expandedNote.nodeId : null)
+  const activeJobNode = activeJobTargetId ? entryById.get(activeJobTargetId)?.node ?? null : null
+  const needsLiveLesson = Boolean(
+    project.format === 'custom'
+    && modelConfigured
+    && activeJobNode
+    && !activeJobNode.lesson
+    && activeJobNode.blocks.length === 0,
+  )
+
+  useEffect(() => {
+    if (!needsLiveLesson || !activeJobTargetId) {
+      setLiveLessonJob(prev => {
+        if (!prev) return null
+        const node = entryByIdRef.current.get(prev.nodeId)?.node
+        return node?.lesson || prev.nodeId !== activeJobTargetId ? null : prev
+      })
+      return
+    }
+
+    const targetId = activeJobTargetId
+    const isExplicitRetry = retryRequest.nodeId === targetId && retryRequest.seq > 0
+    const startedAt = Date.now()
+    setElapsedSec(0)
+    setLiveLessonJob(prev => (
+      !isExplicitRetry && prev?.nodeId === targetId && prev.job.state !== 'failed'
+        ? prev
+        : { nodeId: targetId, job: { state: 'queued', error: null }, startedAt }
+    ))
+
+    const controller = new AbortController()
+    let timer: number | undefined
+
+    function fail(cause: unknown) {
+      if (controller.signal.aborted) return
+      setLiveLessonJob(prev => ({
+        nodeId: targetId,
+        job: { state: 'failed', error: errorText(cause) },
+        startedAt: prev?.nodeId === targetId ? prev.startedAt : startedAt,
+      }))
+    }
+
+    function finish(next: LessonJob) {
+      if (next.project) {
+        onLessonCreatedRef.current?.(next.project, targetId)
+        setLiveLessonJob(prev => (prev?.nodeId === targetId ? null : prev))
+        return
+      }
+      void api.lessonJob(project.id, targetId, controller.signal).then(latest => {
+        if (controller.signal.aborted) return
+        if (latest.project) {
+          onLessonCreatedRef.current?.(latest.project, targetId)
+          setLiveLessonJob(prev => (prev?.nodeId === targetId ? null : prev))
+          return
+        }
+        void api.project(project.id).then(full => {
+          if (controller.signal.aborted) return
+          onLessonCreatedRef.current?.(full, targetId)
+          setLiveLessonJob(prev => (prev?.nodeId === targetId ? null : prev))
+        }).catch(fail)
+      }).catch(fail)
+    }
+
+    function update(next: LessonJob) {
+      if (controller.signal.aborted) return
+      if (next.state === 'ready') {
+        finish(next)
+        return
+      }
+      setLiveLessonJob(prev => ({
+        nodeId: targetId,
+        job: next,
+        startedAt: prev?.nodeId === targetId && !isExplicitRetry ? prev.startedAt : startedAt,
+      }))
+      if (next.state === 'queued' || next.state === 'running') {
+        timer = window.setTimeout(() => {
+          void api.lessonJob(project.id, targetId, controller.signal).then(update).catch(fail)
+        }, 1500)
+      }
+    }
+
+    void api.requestLesson(project.id, targetId, isExplicitRetry).then(update).catch(fail)
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+    }
+  }, [project.id, activeJobTargetId, needsLiveLesson, retryRequest])
+
+  const liveJobNodeId = liveLessonJob?.nodeId
+  const liveJobState = liveLessonJob?.job.state
+  const liveJobStartedAt = liveLessonJob?.startedAt
+  useEffect(() => {
+    if (!liveJobNodeId || !liveJobStartedAt || (liveJobState !== 'queued' && liveJobState !== 'running')) {
+      return
+    }
+    const updateElapsed = () => setElapsedSec(Math.max(0, Math.floor((Date.now() - liveJobStartedAt) / 1000)))
+    updateElapsed()
+    const timer = window.setInterval(updateElapsed, 1000)
+    return () => window.clearInterval(timer)
+  }, [liveJobNodeId, liveJobState, liveJobStartedAt])
+
+  const handleRetryLesson = useCallback((nodeId: string) => {
+    setRetryRequest(prev => ({ nodeId, seq: prev.nodeId === nodeId ? prev.seq + 1 : 1 }))
+  }, [])
+
   const runtimeContextValue = useMemo<AtlasRuntimeState>(
     () => ({
       project,
@@ -1010,8 +1164,16 @@ function OverviewAtlasInner({
       autoPlaySignal,
       visibleInteriorIds,
       connected: connectedToFocus,
+      liveLessonJob,
+      elapsedSec,
+      onRetryLesson: handleRetryLesson,
+      onReturnOverview: handleReturnOverview,
     }),
-    [project, inCircleMode, isZoomedIn, hoveredId, focusedNodeId, expandedNote, autoPlaySignal, visibleInteriorIds, connectedToFocus],
+    [
+      project, inCircleMode, isZoomedIn, hoveredId, focusedNodeId, expandedNote,
+      autoPlaySignal, visibleInteriorIds, connectedToFocus, liveLessonJob, elapsedSec,
+      handleRetryLesson, handleReturnOverview,
+    ],
   )
 
   const nodes: Node<TechNodeData>[] = useMemo(() => {
