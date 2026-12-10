@@ -458,7 +458,7 @@ export function Tutor({
             </SelectTrigger>
             <SelectContent position="popper" className="max-h-72">
               <SelectItem value={NO_CARD_VALUE} className="text-xs">
-                不关联卡片（全工程范围）
+                不关联卡片（全课件范围）
               </SelectItem>
               <SelectSeparator />
               {project.regions.map(region => (

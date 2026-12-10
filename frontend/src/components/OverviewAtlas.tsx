@@ -21,7 +21,7 @@ import { NodeIcon } from './NodeIcon'
 import { PonderStage } from './PonderStage'
 
 const CIRCLE_DIAMETER = 860
-const TITLE_AREA_HEIGHT = 156
+const TITLE_AREA_HEIGHT = 224
 const NODE_WIDTH = CIRCLE_DIAMETER
 const NODE_HEIGHT = CIRCLE_DIAMETER + TITLE_AREA_HEIGHT
 
@@ -31,13 +31,6 @@ const MIN_ZOOM = 0.05
 const MAX_ZOOM = 1.5
 const WHEEL_ZOOM_MULTIPLIER = 2
 const PONDER_HOLD_MS = 480
-
-export interface NodeOriginRect {
-  left: number
-  top: number
-  width: number
-  height: number
-}
 
 interface ExpandedNoteState {
   nodeId: string
@@ -59,6 +52,7 @@ const AtlasRuntimeContext = createContext<AtlasRuntimeState | null>(null)
 
 interface TechNodeData extends Record<string, unknown> {
   projectFormat: Project['format']
+  modelConfigured: boolean
   node: KnowledgeNode
   region: Region
   regionIndex: number
@@ -66,10 +60,12 @@ interface TechNodeData extends Record<string, unknown> {
   onHoverStart: (nodeId: string) => void
   onHoverEnd: (nodeId: string) => void
   onEnterCircle: (node: KnowledgeNode, region: Region) => void
+  onFocusNodeById: (nodeId: string) => void
   onSelectNote: (node: KnowledgeNode, region: Region, noteId: string | null) => void
-  onAskNode: (node: KnowledgeNode) => void
+  onAskNode: (node: KnowledgeNode, draft?: string) => void
   onSource: (materialId: string, page: number) => void
   onProgress: (projectId: string, nodeId: string, progress: NodeProgress) => void
+  onLessonCreated?: (project: Project, nodeId: string) => void
 }
 
 const TechTreeNodeCircle = memo(function TechTreeNodeCircle({ data }: NodeProps<Node<TechNodeData>>) {
@@ -159,12 +155,12 @@ const TechTreeNodeCircle = memo(function TechTreeNodeCircle({ data }: NodeProps<
 
         {/* Status badge visible in macro icon mode */}
         <span
-          className="terra-circle-macro-badge pointer-events-none absolute right-8 bottom-8 flex size-[142px] items-center justify-center rounded-full border-4 bg-background shadow-md"
-          aria-label={mastered ? '已掌握' : explored ? '已探索' : data.node.quiz ? '含测验' : '未探索'}
+          className="terra-circle-macro-badge pointer-events-none absolute right-8 bottom-8 flex size-[142px] items-center justify-center rounded-full border-4 border-border bg-card shadow-md"
+          aria-label={mastered ? '已掌握' : explored ? '已探索' : (data.node.lesson ? data.node.lesson.practice_count > 0 : data.node.quiz !== null) ? '含测验' : '未探索'}
         >
           {explored ? (
             <CheckCircle2 className="size-20 text-primary" />
-          ) : data.node.quiz ? (
+          ) : (data.node.lesson ? data.node.lesson.practice_count > 0 : data.node.quiz !== null) ? (
             <CircleHelp className="size-20 text-muted-foreground" />
           ) : (
             <Circle className="size-16 text-muted-foreground/55" />
@@ -174,6 +170,7 @@ const TechTreeNodeCircle = memo(function TechTreeNodeCircle({ data }: NodeProps<
         {/* Interior: Top identity bar + Left Ponder stage + Right fanned sticky-note deck */}
         {showInterior && (
           <div
+            data-fan-hidden={fanHidden || undefined}
             aria-hidden={fanHidden || undefined}
             className={cn(
               'terra-circle-interior relative z-10 flex h-full w-full flex-col items-center justify-center gap-4 px-14 py-12 transition-opacity duration-200',
@@ -254,11 +251,14 @@ const TechTreeNodeCircle = memo(function TechTreeNodeCircle({ data }: NodeProps<
               notes={notes}
               activeNoteId={activeExpanded.noteId}
               closing={isClosing}
+              modelConfigured={data.modelConfigured}
               onSelectNote={noteId => data.onSelectNote(data.node, data.region, noteId)}
+              onFocusNodeById={data.onFocusNodeById}
               onBackToGrid={() => data.onSelectNote(data.node, data.region, null)}
               onAskNode={data.onAskNode}
               onSource={data.onSource}
               onProgress={data.onProgress}
+              onLessonCreated={data.onLessonCreated}
             />
           </div>
         )}
@@ -281,7 +281,7 @@ const TechTreeNodeCircle = memo(function TechTreeNodeCircle({ data }: NodeProps<
       {/* Macro title rendered underneath the circular node */}
       <span
         title={data.node.title}
-        className="terra-circle-macro-title pointer-events-none mt-6 line-clamp-2 max-w-[860px] text-center text-[78px] font-bold leading-tight text-foreground"
+        className="terra-circle-macro-title pointer-events-none mt-6 line-clamp-2 max-w-[860px] text-center text-[66px] font-bold leading-[1.2] text-foreground"
       >
         {data.node.title}
       </span>
@@ -347,20 +347,24 @@ interface OverviewAtlasProps {
   project: Project
   activeNodeId: string | null
   focusRequest?: { nodeId: string; seq: number } | null
+  modelConfigured?: boolean
   onFocusNode: (node: KnowledgeNode | null, region: Region | null) => void
-  onAskNode: (node: KnowledgeNode) => void
+  onAskNode: (node: KnowledgeNode, draft?: string) => void
   onSource: (materialId: string, page: number) => void
   onProgress: (projectId: string, nodeId: string, progress: NodeProgress) => void
+  onLessonCreated?: (project: Project, nodeId: string) => void
 }
 
 function OverviewAtlasInner({
   project,
   activeNodeId,
   focusRequest,
+  modelConfigured = false,
   onFocusNode,
   onAskNode,
   onSource,
   onProgress,
+  onLessonCreated,
 }: OverviewAtlasProps) {
   const { fitView, getViewport, setCenter, setViewport } = useReactFlow()
   const surfaceRef = useRef<HTMLDivElement>(null)
@@ -533,6 +537,14 @@ function OverviewAtlasInner({
     flyToCircle(node.id, 520)
   }, [flyToCircle])
 
+  const handleFocusNodeById = useCallback((nodeId: string) => {
+    closeExpandedNote(true)
+    if (!positions.has(nodeId)) {
+      setRegionFilter('all')
+    }
+    flyToCircle(nodeId, 520)
+  }, [positions, flyToCircle, closeExpandedNote])
+
   const handleSelectNote = useCallback((node: KnowledgeNode, _region: Region, noteId: string | null) => {
     if (noteId) {
       window.clearTimeout(closeNoteTimer.current)
@@ -555,7 +567,7 @@ function OverviewAtlasInner({
     updateVisibleInteriors(new Set())
     setFocused(null)
     requestAnimationFrame(() => {
-      void fitView({ padding: 0.14, duration: reduced ? 0 : 420 })
+      void fitView({ padding: 0.16, duration: reduced ? 0 : 420 })
     })
   }, [fitView, setFocused, closeExpandedNote, updateVisibleInteriors])
 
@@ -568,7 +580,7 @@ function OverviewAtlasInner({
     updateVisibleInteriors(new Set())
     setFocused(null)
     requestAnimationFrame(() => {
-      void fitView({ padding: 0.14, duration: 260 })
+      void fitView({ padding: 0.16, duration: 260 })
     })
   }, [fitView, setFocused, closeExpandedNote, updateVisibleInteriors])
 
@@ -879,6 +891,7 @@ function OverviewAtlasInner({
           targetPosition: direction === 'LR' ? Position.Left : Position.Top,
           data: {
             projectFormat: project.format,
+            modelConfigured,
             node,
             region,
             regionIndex,
@@ -886,19 +899,21 @@ function OverviewAtlasInner({
             onHoverStart: handleHoverStart,
             onHoverEnd: handleHoverEnd,
             onEnterCircle: handleEnterCircle,
+            onFocusNodeById: handleFocusNodeById,
             onSelectNote: handleSelectNote,
             onAskNode,
             onSource,
             onProgress,
+            onLessonCreated,
           },
         })
       })
     })
     return list
   }, [
-    includedRegions, project.regions, project.format, positions, direction,
-    handleHoverStart, handleHoverEnd, handleEnterCircle,
-    handleSelectNote, onAskNode, onSource, onProgress,
+    includedRegions, project.regions, project.format, modelConfigured, positions, direction,
+    handleHoverStart, handleHoverEnd, handleEnterCircle, handleFocusNodeById,
+    handleSelectNote, onAskNode, onSource, onProgress, onLessonCreated,
   ])
 
   const edges: Edge[] = useMemo(
@@ -920,13 +935,15 @@ function OverviewAtlasInner({
           labelBgStyle: { fill: 'var(--card)', fillOpacity: 0.92 },
           style: {
             stroke: isRelated ? 'var(--primary)' : 'var(--muted-foreground)',
-            strokeWidth: inCircleMode ? (isRelated ? 6 : 3.5) : (isRelated ? 14 : 8),
-            strokeOpacity: isRelated ? 0.95 : isDimmed ? 0.14 : 0.42,
+            strokeWidth: inCircleMode ? (isRelated ? 4 : 2.5) : (isRelated ? 14 : 8),
+            strokeOpacity: inCircleMode
+              ? (isRelated ? 0.42 : 0.16)
+              : (isRelated ? 0.92 : isDimmed ? 0.14 : 0.42),
           },
           markerEnd: {
             type: MarkerType.ArrowClosed,
-            width: inCircleMode ? 18 : 22,
-            height: inCircleMode ? 18 : 22,
+            width: inCircleMode ? 14 : 22,
+            height: inCircleMode ? 14 : 22,
             color: isRelated ? 'var(--primary)' : 'var(--muted-foreground)',
           },
         }
@@ -937,7 +954,7 @@ function OverviewAtlasInner({
   return (
     <div
       ref={surfaceRef}
-      className="terra-overview-atlas relative h-full w-full flex-1 bg-muted/20"
+      className="terra-overview-atlas relative h-full w-full flex-1 bg-muted/25 dark:bg-background"
       data-circle-mode={inCircleMode || undefined}
     >
       {/* Top toolbar */}
@@ -1007,19 +1024,19 @@ function OverviewAtlasInner({
       {/* Create-style "Hold W to Ponder" HUD prompt when hovering a node in macro overview */}
       {!inCircleMode && hoveredId && entryById.get(hoveredId) && (
         <div className="pointer-events-none absolute inset-x-4 bottom-5 z-20 flex justify-center">
-          <Card className="gap-1.5 border-sky-400/45 bg-slate-950/92 px-3.5 py-2 text-slate-100 shadow-lg">
+          <Card className="gap-1.5 border-sky-500/40 bg-card/95 px-3.5 py-2 text-card-foreground shadow-lg">
             <div className="flex items-center gap-2 text-xs">
-              <kbd className="inline-flex h-5 min-w-5 items-center justify-center rounded border border-sky-400/60 bg-sky-500/20 px-1.5 font-mono text-[11px] font-bold text-sky-200">
+              <kbd className="inline-flex h-5 min-w-5 items-center justify-center rounded border border-sky-500/50 bg-sky-500/15 px-1.5 font-mono text-[11px] font-bold text-sky-700 dark:text-sky-300">
                 W
               </kbd>
               <span>
-                按住 <strong className="text-sky-300">W</strong> 思索「{entryById.get(hoveredId)?.node.title}」
+                按住 <strong className="text-sky-700 dark:text-sky-300">W</strong> 思索「{entryById.get(hoveredId)?.node.title}」
               </span>
-              <span className="text-[11px] text-slate-400">· 或直接点击</span>
+              <span className="text-[11px] text-muted-foreground">· 或直接点击</span>
             </div>
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
               <div
-                className="h-full rounded-full bg-gradient-to-r from-sky-400 to-emerald-400 transition-[width] duration-75"
+                className="h-full rounded-full bg-gradient-to-r from-sky-500 to-emerald-500 transition-[width] duration-75 dark:from-sky-400 dark:to-emerald-400"
                 style={{ width: `${Math.round(ponderCharge * 100)}%` }}
               />
             </div>
@@ -1088,7 +1105,7 @@ function OverviewAtlasInner({
           edges={edges}
           nodeTypes={techNodeTypes}
           fitView
-          fitViewOptions={{ padding: 0.14 }}
+          fitViewOptions={{ padding: 0.16 }}
           minZoom={MIN_ZOOM}
           maxZoom={MAX_ZOOM}
           panOnDrag
@@ -1102,15 +1119,20 @@ function OverviewAtlasInner({
             if (expandedNoteRef.current) closeExpandedNote()
           }}
         >
-          <Background variant={BackgroundVariant.Dots} gap={96} size={4} />
+          <Background variant={BackgroundVariant.Dots} gap={96} size={4} color="var(--atlas-dot)" />
           <Controls position="bottom-left" showInteractive={false} />
           <MiniMap
             position="bottom-right"
             pannable
             zoomable
             nodeBorderRadius={999}
+            nodeColor={item => {
+              const data = item.data as TechNodeData | undefined
+              return typeof data?.regionIndex === 'number' ? regionTone(data.regionIndex).stroke : 'var(--muted-foreground)'
+            }}
+            maskColor="var(--atlas-minimap-mask)"
             style={{ width: 132, height: 88 }}
-            className="hidden rounded-lg border shadow-xs md:block"
+            className="hidden rounded-lg border border-border shadow-xs md:block"
           />
         </ReactFlow>
       </AtlasRuntimeContext.Provider>

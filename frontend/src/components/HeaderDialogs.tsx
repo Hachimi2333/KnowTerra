@@ -13,11 +13,15 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Progress } from '@/components/ui/progress'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import {
+  Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue,
+} from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import {
   api, errorText, sourceLabel,
   type Citation, type MaterialDetail, type Project, type ProjectStreamEvent,
 } from '@/lib/api'
+import { firstCourseId, type CourseTaxonomy } from '@/lib/course-taxonomy'
 import { cn } from '@/lib/utils'
 
 const MAX_FILES = 8
@@ -30,12 +34,21 @@ function formatFileSize(bytes: number) {
 
 interface CreateProjectDialogProps {
   configured: boolean
-  onCreated: (project: Project) => void
+  taxonomy: CourseTaxonomy
+  defaultCourseId: string
+  onCreated: (project: Project, targetCourseId: string) => void
   onConfig: () => void
 }
 
-export function CreateProjectDialog({ configured, onCreated, onConfig }: CreateProjectDialogProps) {
+export function CreateProjectDialog({
+  configured,
+  taxonomy,
+  defaultCourseId,
+  onCreated,
+  onConfig,
+}: CreateProjectDialogProps) {
   const [title, setTitle] = useState('')
+  const [courseId, setCourseId] = useState(() => defaultCourseId || firstCourseId(taxonomy))
   const [files, setFiles] = useState<File[]>([])
   const [step, setStep] = useState<'form' | 'progress'>('form')
   const [percent, setPercent] = useState(0)
@@ -65,7 +78,7 @@ export function CreateProjectDialog({ configured, onCreated, onConfig }: CreateP
       const duplicate = next.some(item => item.name === file.name && item.size === file.size)
       if (!duplicate) {
         if (next.length >= MAX_FILES) {
-          setError(`单个工程最多导入 ${MAX_FILES} 份资料`)
+          setError(`单个课件最多导入 ${MAX_FILES} 份资料`)
           break
         }
         next.push(file)
@@ -99,7 +112,7 @@ export function CreateProjectDialog({ configured, onCreated, onConfig }: CreateP
         setStageEvent(evt)
         if ('percent' in evt) setPercent(evt.percent)
       })
-      onCreated(created)
+      onCreated(created, courseId || firstCourseId(taxonomy))
     } catch (cause) {
       setError(errorText(cause))
       setStep('form')
@@ -127,7 +140,7 @@ export function CreateProjectDialog({ configured, onCreated, onConfig }: CreateP
     },
     {
       key: 'saving',
-      label: '保存工程并初始化学习环境',
+      label: '保存课件并初始化学习环境',
       done: currentStage === 'done',
       active: currentStage === 'saving',
     },
@@ -142,7 +155,7 @@ export function CreateProjectDialog({ configured, onCreated, onConfig }: CreateP
     >
       <DialogHeader>
         <div className="flex items-center justify-between gap-2">
-          <DialogTitle>新建工程</DialogTitle>
+          <DialogTitle>新建课件</DialogTitle>
           <Badge variant="outline" className="text-xs font-normal">
             {busy ? '步骤 2 / 2' : '步骤 1 / 2'}
           </Badge>
@@ -151,15 +164,38 @@ export function CreateProjectDialog({ configured, onCreated, onConfig }: CreateP
 
       {step === 'form' ? (
         <form onSubmit={submit} className="space-y-4">
-          <div className="space-y-1.5">
-            <Label htmlFor="project-title" className="text-xs">工程名称（可选）</Label>
-            <Input
-              id="project-title"
-              value={title}
-              maxLength={80}
-              placeholder="留空则由 AI 自动命名"
-              onChange={event => setTitle(event.target.value)}
-            />
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="project-title" className="text-xs">课件名称（可选）</Label>
+              <Input
+                id="project-title"
+                value={title}
+                maxLength={80}
+                placeholder="留空则由 AI 自动命名"
+                onChange={event => setTitle(event.target.value)}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="project-course" className="text-xs">所属课程</Label>
+              <Select value={courseId} onValueChange={setCourseId}>
+                <SelectTrigger id="project-course" className="w-full">
+                  <SelectValue placeholder="选择课程" />
+                </SelectTrigger>
+                <SelectContent position="popper">
+                  {taxonomy.groups.map(group => (
+                    <SelectGroup key={group.id}>
+                      <SelectLabel>{group.name}</SelectLabel>
+                      {group.courses.map(course => (
+                        <SelectItem key={course.id} value={course.id}>
+                          {group.name} / {course.name}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
           </div>
 
           <div className="space-y-2">
@@ -257,7 +293,7 @@ export function CreateProjectDialog({ configured, onCreated, onConfig }: CreateP
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs">
               <span className="font-medium text-foreground">
-                {title.trim() || '正在生成知识工程'}
+                {title.trim() || '正在生成知识课件'}
               </span>
               <span className="tabular-nums text-muted-foreground">{percent}%</span>
             </div>

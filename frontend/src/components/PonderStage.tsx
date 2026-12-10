@@ -35,7 +35,7 @@ function linkKey(link: PonderLink): string {
 
 const ITEM_STATE_CLASSES: Record<PonderState, string> = {
   default:
-    'border-slate-500/75 bg-background/90 text-foreground shadow-xs dark:border-slate-500/80 dark:bg-slate-800/90 dark:text-slate-100',
+    'border-slate-500/75 bg-card/95 text-card-foreground shadow-xs dark:border-slate-400/70 dark:bg-zinc-800/92 dark:text-zinc-100',
   active:
     'border-sky-600 bg-sky-50/95 text-sky-950 shadow-[0_0_14px_rgba(14,165,233,0.28)] dark:border-sky-400 dark:bg-sky-950/92 dark:text-sky-100',
   accent:
@@ -43,18 +43,18 @@ const ITEM_STATE_CLASSES: Record<PonderState, string> = {
   done:
     'border-emerald-600 bg-emerald-50/95 text-emerald-950 shadow-[0_0_14px_rgba(16,185,129,0.28)] dark:border-emerald-400 dark:bg-emerald-950/92 dark:text-emerald-100',
   muted:
-    'border-slate-400/55 bg-background/55 text-muted-foreground opacity-60 dark:border-slate-700/70 dark:bg-slate-900/60 dark:text-slate-400',
+    'border-slate-400/55 bg-muted/65 text-muted-foreground opacity-65 dark:border-zinc-600/70 dark:bg-zinc-900/65 dark:text-zinc-400',
   warn:
     'border-rose-600 bg-rose-50/95 text-rose-950 shadow-[0_0_14px_rgba(244,63,94,0.3)] dark:border-rose-400 dark:bg-rose-950/92 dark:text-rose-100',
 }
 
 const LINK_STROKE: Record<PonderState, string> = {
-  default: '#64748b',
-  active: '#0284c7',
-  accent: '#d97706',
-  done: '#059669',
-  muted: '#94a3b8',
-  warn: '#e11d48',
+  default: 'var(--ponder-default)',
+  active: 'var(--ponder-active)',
+  accent: 'var(--ponder-accent)',
+  done: 'var(--ponder-done)',
+  muted: 'var(--ponder-muted)',
+  warn: 'var(--ponder-warn)',
 }
 
 function renderLinkGeometry(
@@ -351,19 +351,19 @@ export function PonderStage({ scene, active, className }: PonderStageProps) {
                 y1={calloutAtTop ? 19 : 81}
                 x2={pointedItem.x}
                 y2={pointedItem.y + (calloutAtTop ? -7 : 7)}
-                stroke="#0284c7"
+                stroke="var(--ponder-active)"
                 strokeWidth="0.7"
                 strokeDasharray="1.8 1.5"
-                strokeOpacity="0.85"
+                strokeOpacity="0.88"
               />
               <circle
                 cx={pointedItem.x}
                 cy={pointedItem.y}
                 r="6.8"
                 fill="none"
-                stroke="#0284c7"
+                stroke="var(--ponder-active)"
                 strokeWidth="0.6"
-                strokeOpacity="0.5"
+                strokeOpacity="0.55"
                 className="terra-ponder-ping"
               />
             </g>
@@ -462,7 +462,7 @@ export function PonderStage({ scene, active, className }: PonderStageProps) {
               calloutAtTop ? 'top-2.5' : 'bottom-2.5',
             )}
           >
-            <div className="max-w-[94%] rounded-md border border-sky-500/45 border-l-[3px] border-l-sky-500 bg-background/92 px-2.5 py-1.5 text-[11.5px] font-medium leading-snug text-foreground shadow-sm">
+            <div className="max-w-[94%] rounded-md border border-sky-500/45 border-l-[3px] border-l-sky-500 bg-card/95 px-2.5 py-1.5 text-[11.5px] font-medium leading-snug text-card-foreground shadow-sm dark:border-sky-400/50 dark:border-l-sky-400">
               {currentStep.callout}
             </div>
           </div>
