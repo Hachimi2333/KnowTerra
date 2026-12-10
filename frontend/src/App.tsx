@@ -9,8 +9,8 @@ import {
 } from '@/components/ui/breadcrumb'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
-import { Dialog } from '@/components/ui/dialog'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { Dialog } from '@/components/ui/dialog'
 import { Progress } from '@/components/ui/progress'
 import { Separator } from '@/components/ui/separator'
 import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
@@ -21,13 +21,16 @@ import {
   type MaterialSummary, type NodeProgress, type Project, type ProjectSummary,
   type Region, type ServiceStatus,
 } from '@/lib/api'
+import {
+  addCourse, addGroup, assignProjectToCourse, deleteCourse, deleteGroup,
+  firstCourseId, loadTaxonomy, locateProject, moveCourseToGroup, reconcileTaxonomy,
+  renameCourse, renameGroup, saveTaxonomy, type CourseTaxonomy,
+} from '@/lib/course-taxonomy'
 import { AppSidebar } from './components/AppSidebar'
-import { DocumentFloatingViewer } from './components/DocumentFloatingViewer'
 import {
   CreateProjectDialog, MaterialDialog, SettingsDialog, SourceDialog,
 } from './components/HeaderDialogs'
-import { ExplorationAtlas } from './components/ExplorationAtlas'
-import { OverviewAtlas, type NodeOriginRect } from './components/OverviewAtlas'
+import { OverviewAtlas } from './components/OverviewAtlas'
 import { ThemeProvider, useTheme } from './components/ThemeProvider'
 import { Tutor } from './components/Tutor'
 
@@ -56,24 +59,24 @@ function ThemeToggleButton() {
           type="button"
           variant="ghost"
           size="icon-sm"
-          aria-label={resolvedTheme === 'dark' ? '浅色' : '深色'}
+          aria-label={resolvedTheme === 'dark' ? '切换浅色模式' : '切换深色模式'}
           onClick={toggleTheme}
         >
           {resolvedTheme === 'dark' ? <Sun className="size-4" /> : <Moon className="size-4" />}
         </Button>
       </TooltipTrigger>
-      <TooltipContent>{resolvedTheme === 'dark' ? '浅色' : '深色'}</TooltipContent>
+      <TooltipContent>{resolvedTheme === 'dark' ? '浅色模式' : '深色模式'}</TooltipContent>
     </Tooltip>
   )
 }
 
 function KnowTerraShell() {
   const [list, setList] = useState<ProjectSummary[]>([])
+  const [taxonomy, setTaxonomy] = useState<CourseTaxonomy>(() => loadTaxonomy())
+  const [createCourseId, setCreateCourseId] = useState<string>('')
   const [project, setProject] = useState<Project | null>(null)
   const [service, setService] = useState<ServiceStatus | null>(null)
   const [openNodeId, setOpenNodeId] = useState<string | null>(null)
-  const [openOrigin, setOpenOrigin] = useState<NodeOriginRect | null>(null)
-  const [returningToMap, setReturningToMap] = useState(false)
   const [atlasFocusRequest, setAtlasFocusRequest] = useState<{ nodeId: string; seq: number } | null>(null)
   const focusSeqRef = useRef(0)
   const [tutorDraft, setTutorDraft] = useState<{ text: string } | null>(null)
@@ -102,11 +105,17 @@ function KnowTerraShell() {
   const sourceRequest = useRef(0)
   const materialRequest = useRef(0)
 
+  const updateTaxonomy = useCallback((updater: (current: CourseTaxonomy) => CourseTaxonomy) => {
+    setTaxonomy(current => {
+      const next = updater(current)
+      saveTaxonomy(next)
+      return next
+    })
+  }, [])
+
   function showProject(next: Project) {
     setProject(next)
     setOpenNodeId(null)
-    setOpenOrigin(null)
-    setReturningToMap(false)
     setAtlasFocusRequest(null)
     setTutorNodeId(null)
     setTutorDraft(null)
@@ -134,6 +143,7 @@ function KnowTerraShell() {
       const [status, projects] = await Promise.all([api.status(), api.projects()])
       setService(status)
       setList(projects)
+      updateTaxonomy(current => reconcileTaxonomy(current, projects))
       const last = localStorage.getItem('knowterra-project') ?? localStorage.getItem('knowterra-world')
       const initial = projects.find(item => item.id === last)?.id ?? status.example_id
       await loadProject(initial)
@@ -147,11 +157,13 @@ function KnowTerraShell() {
     void boot()
   }, [])
 
-  function handleCreatedProject(next: Project) {
+  function handleCreatedProject(next: Project, targetCourseId: string) {
     latestProject.current++
     setLoadingProject(false)
     setError('')
-    setList(current => [summaryOf(next), ...current.filter(item => item.id !== next.id)])
+    const nextList = [summaryOf(next), ...list.filter(item => item.id !== next.id)]
+    setList(nextList)
+    updateTaxonomy(current => reconcileTaxonomy(assignProjectToCourse(current, next.id, targetCourseId), nextList))
     showProject(next)
     setOverlay(null)
   }
@@ -162,6 +174,7 @@ function KnowTerraShell() {
       await api.deleteProject(id)
       const remaining = list.filter(item => item.id !== id)
       setList(remaining)
+      updateTaxonomy(current => reconcileTaxonomy(current, remaining))
       if (project?.id === id) {
         const fallback = remaining[0]?.id ?? service?.example_id
         if (fallback) await loadProject(fallback)
@@ -178,7 +191,10 @@ function KnowTerraShell() {
       if (previous && (previous.attempts > update.attempts || (previous.explored && !update.explored))) {
         return current
       }
-      return { ...current, progress: { ...current.progress, [nodeId]: update } }
+      const nextProject = { ...current, progress: { ...current.progress, [nodeId]: update } }
+      const nextSummary = summaryOf(nextProject)
+      setList(items => items.map(item => (item.id === projectId ? nextSummary : item)))
+      return nextProject
     })
   }, [])
 
@@ -191,26 +207,15 @@ function KnowTerraShell() {
     }
   }, [project, updateProgress])
 
-  const openNodeCard = useCallback((next: KnowledgeNode, _area: Region, origin?: NodeOriginRect) => {
-    setReturningToMap(false)
-    setOpenOrigin(origin ?? null)
-    setOpenNodeId(next.id)
-    markNodeOpened(next)
-  }, [markNodeOpened])
-
   const handleAtlasFocusNode = useCallback((next: KnowledgeNode | null, _area: Region | null) => {
     setOpenNodeId(next?.id ?? null)
     if (next) markNodeOpened(next)
   }, [markNodeOpened])
 
-  const handleSidebarSelectNode = useCallback((next: KnowledgeNode, area: Region) => {
-    if (project && !project.exploration_map) {
-      setAtlasFocusRequest({ nodeId: next.id, seq: ++focusSeqRef.current })
-      markNodeOpened(next)
-      return
-    }
-    openNodeCard(next, area)
-  }, [project, markNodeOpened, openNodeCard])
+  const handleSidebarSelectNode = useCallback((next: KnowledgeNode, _area: Region) => {
+    setAtlasFocusRequest({ nodeId: next.id, seq: ++focusSeqRef.current })
+    markNodeOpened(next)
+  }, [markNodeOpened])
 
   const openSource = useCallback(async (materialId: string, number: number) => {
     if (!project) return
@@ -337,9 +342,14 @@ function KnowTerraShell() {
     return null
   }, [project, openNodeId])
 
+  const projectLocation = useMemo(
+    () => locateProject(taxonomy, project?.id),
+    [taxonomy, project?.id],
+  )
+
   if (!project) {
     return (
-      <main className="flex min-h-dvh flex-col items-center justify-center gap-4 p-6">
+      <main className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-background p-6 text-foreground">
         {loadingProject ? (
           <div className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
             <LoaderCircle className="size-4 animate-spin" />
@@ -365,102 +375,87 @@ function KnowTerraShell() {
   const quizCount = quizNodes.length
   const progressPercent = allNodes.length ? (exploredCount / allNodes.length) * 100 : 0
 
-  const mainWorkspace = (
-    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-      {project.exploration_map ? (
-        <ExplorationAtlas
-          key={project.id}
-          root={project.exploration_map}
-          feedbackPaused={Boolean(openEntry || overlay || bagOpen || tutorOpen)}
-          project={project}
-          onOpenNode={openNodeCard}
-        />
-      ) : (
-        <OverviewAtlas
-          project={project}
-          activeNodeId={openNodeId}
-          focusRequest={atlasFocusRequest}
-          onFocusNode={handleAtlasFocusNode}
-          onAskNode={handleAskNode}
-          onSource={(materialId, number) => void openSource(materialId, number)}
-          onProgress={updateProgress}
-        />
-      )}
-      {project.exploration_map && openEntry && (
-        <DocumentFloatingViewer
-          key={openEntry.node.id}
-          project={project}
-          region={openEntry.region}
-          regionIndex={openEntry.regionIndex}
-          node={openEntry.node}
-          originRect={openOrigin}
-          canCloseOnEscape={overlay === null && !bagOpen && !tutorOpen}
-          fallbackFocus={bagTrigger}
-          tutorVisible={tutorOpen}
-          onStartClose={() => setReturningToMap(true)}
-          onClose={() => {
-            setOpenNodeId(null)
-            setOpenOrigin(null)
-            setReturningToMap(false)
-          }}
-          onAskNode={handleAskNode}
-          modelConfigured={Boolean(service?.model_configured)}
-          onLessonCreated={mergeLesson}
-          onRelated={id => {
-            const region = project.regions.find(item => item.nodes.some(node => node.id === id))
-            const next = region?.nodes.find(node => node.id === id)
-            if (region && next) openNodeCard(next, region)
-          }}
-          onSource={(materialId, number) => void openSource(materialId, number)}
-          onProgress={updateProgress}
-        />
-      )}
-    </div>
-  )
-
   return (
     <Sheet open={bagOpen} onOpenChange={open => {
       if (open) bagOpeningDestination.current = false
       setBagOpen(open)
     }}>
-      <SheetContent side="left" className="terra-utility-panel dark w-[min(90vw,22rem)] max-w-none gap-0 p-0 sm:max-w-none"
-        showCloseButton={false} aria-describedby={undefined}
+      <SheetContent
+        side="left"
+        className="terra-utility-panel w-[min(90vw,22rem)] max-w-none gap-0 p-0 sm:max-w-none"
+        showCloseButton={false}
+        aria-describedby={undefined}
         onCloseAutoFocus={event => {
           if (bagOpeningDestination.current) event.preventDefault()
-        }}>
-        <div className="flex shrink-0 items-center justify-between border-b px-4 py-2">
-          <SheetTitle>行囊</SheetTitle>
+        }}
+      >
+        <div className="flex shrink-0 items-center justify-between border-b px-4 py-2.5">
+          <SheetTitle className="text-sm font-semibold">行囊</SheetTitle>
           <SheetClose asChild>
-            <Button variant="ghost" size="sm">收起行囊</Button>
+            <Button variant="ghost" size="sm" className="h-7 text-xs">收起</Button>
           </SheetClose>
         </div>
         <SidebarProvider keyboardShortcut={false} className="min-h-0 flex-1">
           <AppSidebar
             project={project}
             projects={list}
+            taxonomy={taxonomy}
             activeRegionId={openEntry?.region.id ?? null}
             activeNodeId={openNodeId}
             onSelectProject={id => leaveBag(() => void loadProject(id))}
             onDeleteProject={id => void handleDeleteProject(id)}
             onSelectNode={(node, region) => leaveBag(() => handleSidebarSelectNode(node, region), node.id !== openNodeId)}
             onSelectMaterial={material => leaveBag(() => void openMaterial(material), true)}
-            onOpenCreateProject={() => leaveBag(() => setOverlay('create'), true)}
+            onOpenCreateProject={courseId => leaveBag(() => {
+              setCreateCourseId(courseId ?? projectLocation?.course.id ?? firstCourseId(taxonomy))
+              setOverlay('create')
+            }, true)}
+            onAddGroup={name => updateTaxonomy(current => addGroup(current, name).taxonomy)}
+            onRenameGroup={(groupId, name) => updateTaxonomy(current => renameGroup(current, groupId, name))}
+            onDeleteGroup={groupId => updateTaxonomy(current => deleteGroup(current, groupId))}
+            onAddCourse={(groupId, name) => updateTaxonomy(current => addCourse(current, groupId, name).taxonomy)}
+            onRenameCourse={(courseId, name) => updateTaxonomy(current => renameCourse(current, courseId, name))}
+            onMoveCourse={(courseId, targetGroupId) => updateTaxonomy(current => moveCourseToGroup(current, courseId, targetGroupId))}
+            onDeleteCourse={courseId => updateTaxonomy(current => deleteCourse(current, courseId))}
+            onAssignProject={(projectId, courseId) => updateTaxonomy(current => assignProjectToCourse(current, projectId, courseId))}
           />
         </SidebarProvider>
       </SheetContent>
 
-      <main className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background">
-        <header className="terra-world-header dark flex h-14 shrink-0 items-center justify-between gap-3 border-b px-3 text-foreground sm:px-4">
+      <main className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
+        <header className="terra-app-header flex h-14 shrink-0 items-center justify-between gap-3 border-b px-3 sm:px-4">
           <div className="flex min-w-0 items-center gap-2">
             <SheetTrigger asChild>
-              <Button ref={bagTrigger} variant="ghost" size="icon-sm" className="terra-bag-trigger -ml-1"
-                aria-label="打开行囊" title="行囊">
-                <Backpack aria-hidden="true" />
+              <Button
+                ref={bagTrigger}
+                variant="outline"
+                size="icon-sm"
+                className="terra-bag-trigger -ml-1"
+                aria-label="打开行囊"
+                title="行囊 (Ctrl+B)"
+              >
+                <Backpack className="size-4" aria-hidden="true" />
               </Button>
             </SheetTrigger>
             <Separator orientation="vertical" className="mr-1 h-4" />
             <Breadcrumb className="min-w-0">
               <BreadcrumbList className="flex-nowrap whitespace-nowrap">
+                {projectLocation && (
+                  <Fragment>
+                    <BreadcrumbItem className="hidden min-w-0 lg:inline-flex">
+                      <span className="max-w-[100px] truncate text-muted-foreground">
+                        {projectLocation.group.name}
+                      </span>
+                    </BreadcrumbItem>
+                    <BreadcrumbSeparator className="hidden lg:inline-flex" />
+                    <BreadcrumbItem className="hidden min-w-0 sm:inline-flex">
+                      <span className="max-w-[110px] truncate text-muted-foreground">
+                        {projectLocation.course.name}
+                      </span>
+                    </BreadcrumbItem>
+                    <BreadcrumbSeparator className="hidden sm:inline-flex" />
+                  </Fragment>
+                )}
                 <BreadcrumbItem className="min-w-0">
                   {openEntry ? (
                     <span className="max-w-[140px] truncate text-muted-foreground">{project.title}</span>
@@ -472,8 +467,8 @@ function KnowTerraShell() {
                 </BreadcrumbItem>
                 {openEntry && (
                   <Fragment>
-                    <BreadcrumbSeparator className="hidden md:inline-flex" />
-                    <BreadcrumbItem className="hidden min-w-0 md:inline-flex">
+                    <BreadcrumbSeparator className="hidden xl:inline-flex" />
+                    <BreadcrumbItem className="hidden min-w-0 xl:inline-flex">
                       <span className="max-w-[110px] truncate text-muted-foreground">{openEntry.region.title}</span>
                     </BreadcrumbItem>
                     <BreadcrumbSeparator />
@@ -491,7 +486,7 @@ function KnowTerraShell() {
           <div className="flex items-center gap-2 sm:gap-3">
             <Tooltip>
               <TooltipTrigger asChild>
-                <div className="flex items-center gap-2 rounded-md border bg-muted/30 px-2.5 py-1.5">
+                <div className="flex items-center gap-2 rounded-md border bg-muted/40 px-2.5 py-1.5">
                   <span className="hidden text-xs text-muted-foreground sm:inline">进度</span>
                   <Progress value={progressPercent} aria-label="学习进度" className="h-1.5 w-16 sm:w-24" />
                   <span className="text-xs font-medium tabular-nums">
@@ -523,7 +518,8 @@ function KnowTerraShell() {
                 </TooltipContent>
               </Tooltip>
             )}
-            <div className="flex items-center gap-1.5">
+
+            <div className="flex items-center gap-1">
               <Badge variant={service?.model_configured ? 'secondary' : 'outline'} className="hidden font-normal lg:inline-flex">
                 {service?.model_configured ? '已配置模型' : '本地'}
               </Badge>
@@ -538,7 +534,6 @@ function KnowTerraShell() {
               </Tooltip>
 
               <ThemeToggleButton />
-
             </div>
           </div>
         </header>
@@ -562,19 +557,40 @@ function KnowTerraShell() {
             </div>
           )}
 
-          {mainWorkspace}
+          <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+            <OverviewAtlas
+              project={project}
+              activeNodeId={openNodeId}
+              focusRequest={atlasFocusRequest}
+              modelConfigured={Boolean(service?.model_configured)}
+              onFocusNode={handleAtlasFocusNode}
+              onAskNode={handleAskNode}
+              onSource={(materialId, number) => void openSource(materialId, number)}
+              onProgress={updateProgress}
+              onLessonCreated={mergeLesson}
+            />
+          </div>
 
           <Collapsible className="contents" open={tutorOpen} onOpenChange={changeTutorOpen}>
-            <div className="terra-tutor-anchor" data-lesson-open={project.exploration_map && openEntry ? true : undefined}>
+            <div className="terra-tutor-anchor">
               <CollapsibleTrigger asChild>
-                <Button ref={tutorTrigger} size="icon" className="terra-tutor-trigger" title="AI 助教"
-                  aria-label={tutorOpen ? '收起 AI 助教' : '打开 AI 助教'}>
-                  <MessageSquare aria-hidden="true" />
+                <Button
+                  ref={tutorTrigger}
+                  size="icon"
+                  className="terra-tutor-trigger"
+                  title="AI 助教"
+                  aria-label={tutorOpen ? '收起 AI 助教' : '打开 AI 助教'}
+                >
+                  <MessageSquare className="size-4" aria-hidden="true" />
                 </Button>
               </CollapsibleTrigger>
             </div>
-            <CollapsibleContent forceMount ref={tutorPanel} tabIndex={-1}
-              className="terra-utility-panel terra-tutor-panel dark data-[state=closed]:hidden">
+            <CollapsibleContent
+              forceMount
+              ref={tutorPanel}
+              tabIndex={-1}
+              className="terra-utility-panel terra-tutor-panel data-[state=closed]:hidden"
+            >
               {tutorMounted && (
                 <Tutor
                   key={project.id}
@@ -597,6 +613,8 @@ function KnowTerraShell() {
         {overlay === 'create' && (
           <CreateProjectDialog
             configured={Boolean(service?.model_configured)}
+            taxonomy={taxonomy}
+            defaultCourseId={createCourseId || projectLocation?.course.id || firstCourseId(taxonomy)}
             onCreated={handleCreatedProject}
             onConfig={() => setOverlay('settings')}
           />

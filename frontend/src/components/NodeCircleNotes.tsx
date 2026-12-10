@@ -1,6 +1,6 @@
 import {
-  AlertCircle, ArrowLeft, BookOpen, CheckCircle2, ChevronLeft, ChevronRight,
-  CircleHelp, FileText, FlaskConical, GitBranch, ListOrdered, MessageSquare, Sigma,
+  AlertCircle, ArrowLeft, ArrowRight, BookOpen, CheckCircle2, ChevronLeft, ChevronRight,
+  CircleHelp, FileText, FlaskConical, GitBranch, ListOrdered, LoaderCircle, MessageSquare, Sigma,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -12,12 +12,13 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Separator } from '@/components/ui/separator'
 import {
   api, errorText, sourceLabel,
-  type Block, type KnowledgeNode, type LabBlock, type LessonPage,
+  type Block, type KnowledgeNode, type LabBlock, type LessonJob, type LessonPage,
   type NodeProgress, type Project,
 } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { DocumentSection } from './DocumentCard'
 import { AnnotatedCode, AnnotatedSlide, SearchTrace } from './LessonMedia'
+import { ExperimentGeneration, PracticeGeneration, PracticeReader } from './LessonReader'
 import { LessonText } from './LessonText'
 import { BuiltInLab, builtInLabs } from './labs/BuiltInLab'
 
@@ -34,6 +35,7 @@ export interface NodeStickyNote {
   labBlocks?: LabBlock[]
   builtInLabId?: string
   lessonPage?: LessonPage
+  isLessonPractice?: boolean
   isQuiz?: boolean
   isSummary?: boolean
 }
@@ -96,6 +98,19 @@ export function buildNodeNotes(
         lessonPage: page,
       })
     })
+    if (node.lesson.practice_count > 0 || node.lesson.practice_pending) {
+      notes.push({
+        id: 'lesson-practice',
+        category: 'quiz',
+        tag: mastered ? '已掌握' : '测验',
+        title: '随堂测验',
+        preview: node.lesson.practice_count > 0
+          ? `共 ${node.lesson.practice_count} 组练习题，检验本节掌握情况`
+          : '正在生成随堂练习题',
+        done: mastered,
+        isLessonPractice: true,
+      })
+    }
     return notes
   }
 
@@ -155,55 +170,61 @@ export function buildNodeNotes(
   return notes
 }
 
-const NOTE_STYLE: Record<StickyNoteCategory, { paper: string; badge: string; pinColor: string; tapeColor: string; foldFill: string }> = {
+const NOTE_STYLE: Record<StickyNoteCategory, {
+  paper: string
+  badge: string
+  pinClass: string
+  tapeClass: string
+  foldClass: string
+}> = {
   reading: {
-    paper: 'border-amber-900/55 bg-[#fff8d6] text-stone-900 dark:border-amber-300/45 dark:bg-[#332c19] dark:text-amber-50',
-    badge: 'border border-amber-800/35 bg-amber-200/75 text-amber-950 dark:border-amber-400/40 dark:bg-amber-400/20 dark:text-amber-100',
-    pinColor: '#d97706',
-    tapeColor: 'rgba(251, 191, 36, 0.42)',
-    foldFill: '#f2de9b',
+    paper: 'border-amber-900/45 bg-[#fff8d8] text-stone-900 dark:border-amber-400/35 dark:bg-[#2c2516] dark:text-amber-50',
+    badge: 'border border-amber-800/30 bg-amber-200/75 text-amber-950 dark:border-amber-400/35 dark:bg-amber-400/18 dark:text-amber-100',
+    pinClass: 'fill-amber-600 dark:fill-amber-400',
+    tapeClass: 'fill-amber-400/45 dark:fill-amber-300/25',
+    foldClass: 'fill-[#f2de9b] dark:fill-[#4a3d20]',
   },
   formula: {
-    paper: 'border-violet-900/50 bg-[#f3efff] text-stone-900 dark:border-violet-300/45 dark:bg-[#272038] dark:text-violet-50',
-    badge: 'border border-violet-800/35 bg-violet-200/75 text-violet-950 dark:border-violet-400/40 dark:bg-violet-400/20 dark:text-violet-100',
-    pinColor: '#7c3aed',
-    tapeColor: 'rgba(167, 139, 250, 0.4)',
-    foldFill: '#ddd3fb',
+    paper: 'border-violet-900/40 bg-[#f4f0ff] text-stone-900 dark:border-violet-400/35 dark:bg-[#231d33] dark:text-violet-50',
+    badge: 'border border-violet-800/30 bg-violet-200/75 text-violet-950 dark:border-violet-400/35 dark:bg-violet-400/18 dark:text-violet-100',
+    pinClass: 'fill-violet-600 dark:fill-violet-400',
+    tapeClass: 'fill-violet-400/40 dark:fill-violet-300/25',
+    foldClass: 'fill-[#ddd3fb] dark:fill-[#3b3057]',
   },
   steps: {
-    paper: 'border-sky-900/50 bg-[#eaf6ff] text-stone-900 dark:border-sky-300/45 dark:bg-[#192b3a] dark:text-sky-50',
-    badge: 'border border-sky-800/35 bg-sky-200/75 text-sky-950 dark:border-sky-400/40 dark:bg-sky-400/20 dark:text-sky-100',
-    pinColor: '#0284c7',
-    tapeColor: 'rgba(56, 189, 248, 0.38)',
-    foldFill: '#c8e6fb',
+    paper: 'border-sky-900/40 bg-[#ebf6ff] text-stone-900 dark:border-sky-400/35 dark:bg-[#172836] dark:text-sky-50',
+    badge: 'border border-sky-800/30 bg-sky-200/75 text-sky-950 dark:border-sky-400/35 dark:bg-sky-400/18 dark:text-sky-100',
+    pinClass: 'fill-sky-600 dark:fill-sky-400',
+    tapeClass: 'fill-sky-400/40 dark:fill-sky-300/25',
+    foldClass: 'fill-[#c8e6fb] dark:fill-[#254259]',
   },
   diagram: {
-    paper: 'border-emerald-900/50 bg-[#e8fbf1] text-stone-900 dark:border-emerald-300/45 dark:bg-[#173026] dark:text-emerald-50',
-    badge: 'border border-emerald-800/35 bg-emerald-200/75 text-emerald-950 dark:border-emerald-400/40 dark:bg-emerald-400/20 dark:text-emerald-100',
-    pinColor: '#059669',
-    tapeColor: 'rgba(52, 211, 153, 0.38)',
-    foldFill: '#c1f0d8',
+    paper: 'border-emerald-900/40 bg-[#e9fbf2] text-stone-900 dark:border-emerald-400/35 dark:bg-[#162d24] dark:text-emerald-50',
+    badge: 'border border-emerald-800/30 bg-emerald-200/75 text-emerald-950 dark:border-emerald-400/35 dark:bg-emerald-400/18 dark:text-emerald-100',
+    pinClass: 'fill-emerald-600 dark:fill-emerald-400',
+    tapeClass: 'fill-emerald-400/40 dark:fill-emerald-300/25',
+    foldClass: 'fill-[#c1f0d8] dark:fill-[#224739]',
   },
   lab: {
-    paper: 'border-cyan-900/50 bg-[#e5f9fc] text-stone-900 dark:border-cyan-300/45 dark:bg-[#162f36] dark:text-cyan-50',
-    badge: 'border border-cyan-800/35 bg-cyan-200/75 text-cyan-950 dark:border-cyan-400/40 dark:bg-cyan-400/20 dark:text-cyan-100',
-    pinColor: '#0891b2',
-    tapeColor: 'rgba(34, 211, 238, 0.38)',
-    foldFill: '#bcecf4',
+    paper: 'border-cyan-900/40 bg-[#e6f9fc] text-stone-900 dark:border-cyan-400/35 dark:bg-[#152c33] dark:text-cyan-50',
+    badge: 'border border-cyan-800/30 bg-cyan-200/75 text-cyan-950 dark:border-cyan-400/35 dark:bg-cyan-400/18 dark:text-cyan-100',
+    pinClass: 'fill-cyan-600 dark:fill-cyan-400',
+    tapeClass: 'fill-cyan-400/40 dark:fill-cyan-300/25',
+    foldClass: 'fill-[#bcecf4] dark:fill-[#214652]',
   },
   quiz: {
-    paper: 'border-rose-900/50 bg-[#ffedf0] text-stone-900 dark:border-rose-300/45 dark:bg-[#361d24] dark:text-rose-50',
-    badge: 'border border-rose-800/35 bg-rose-200/75 text-rose-950 dark:border-rose-400/40 dark:bg-rose-400/20 dark:text-rose-100',
-    pinColor: '#e11d48',
-    tapeColor: 'rgba(251, 113, 133, 0.38)',
-    foldFill: '#fbcdd6',
+    paper: 'border-rose-900/40 bg-[#ffeef1] text-stone-900 dark:border-rose-400/35 dark:bg-[#331b22] dark:text-rose-50',
+    badge: 'border border-rose-800/30 bg-rose-200/75 text-rose-950 dark:border-rose-400/35 dark:bg-rose-400/18 dark:text-rose-100',
+    pinClass: 'fill-rose-600 dark:fill-rose-400',
+    tapeClass: 'fill-rose-400/40 dark:fill-rose-300/25',
+    foldClass: 'fill-[#fbcdd6] dark:fill-[#542a37]',
   },
 }
 
-function SketchFastener({ variant, pinColor, tapeColor }: {
+function SketchFastener({ variant, pinClass, tapeClass }: {
   variant: 'tape' | 'pin'
-  pinColor: string
-  tapeColor: string
+  pinClass: string
+  tapeClass: string
 }) {
   if (variant === 'pin') {
     return (
@@ -212,19 +233,16 @@ function SketchFastener({ variant, pinColor, tapeColor }: {
         aria-hidden="true"
         className="pointer-events-none absolute -top-3 left-1/2 z-20 h-6 w-7 -translate-x-1/2 drop-shadow-xs"
       >
-        {/* Hand-drawn pushpin shadow */}
-        <ellipse cx="15.5" cy="19.5" rx="5" ry="2" fill="rgba(0,0,0,0.18)" />
-        {/* Needle */}
+        <ellipse cx="15.5" cy="19.5" rx="5" ry="2" className="fill-foreground/20" />
         <path d="M14 14 L14 20.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" opacity="0.7" />
-        {/* Pin head (hand-sketched) */}
         <path
           d="M9.5 6.5 C9.2 4, 18.8 3.6, 18.6 6.8 C18.5 9.2, 16.5 11.4, 16.8 13.6 C15.2 14.3, 12.6 14.3, 11.2 13.5 C11.6 11.3, 9.7 9.1, 9.5 6.5 Z"
-          fill={pinColor}
+          className={pinClass}
           stroke="currentColor"
           strokeWidth="1.45"
           strokeLinejoin="round"
         />
-        <path d="M11.6 6.2 C12.5 5.4, 14.5 5.3, 15.6 5.9" stroke="#ffffff" strokeWidth="1.2" strokeLinecap="round" opacity="0.7" fill="none" />
+        <path d="M11.6 6.2 C12.5 5.4, 14.5 5.3, 15.6 5.9" stroke="#ffffff" strokeWidth="1.2" strokeLinecap="round" opacity="0.65" fill="none" />
       </svg>
     )
   }
@@ -235,12 +253,11 @@ function SketchFastener({ variant, pinColor, tapeColor }: {
       aria-hidden="true"
       className="pointer-events-none absolute -top-2 left-1/2 z-20 h-4 w-14 -translate-x-1/2"
     >
-      {/* Clean hand-drawn translucent washi tape */}
       <path
         d="M3 3.5 L65 3.5 L63.5 9 L65 14.5 L3 14.5 L4.5 9 Z"
-        fill={tapeColor}
+        className={tapeClass}
         stroke="currentColor"
-        strokeOpacity="0.3"
+        strokeOpacity="0.28"
         strokeWidth="1.1"
         strokeLinejoin="round"
       />
@@ -249,20 +266,20 @@ function SketchFastener({ variant, pinColor, tapeColor }: {
   )
 }
 
-function SketchFoldCorner({ foldFill }: { foldFill: string }) {
+function SketchFoldCorner({ foldClass }: { foldClass: string }) {
   return (
     <svg
       viewBox="0 0 24 24"
       aria-hidden="true"
       className="pointer-events-none absolute right-0 bottom-0 z-10 size-5"
     >
-      <path d="M24 0 L24 24 L0 24 Z" fill="rgba(0,0,0,0.08)" />
+      <path d="M24 0 L24 24 L0 24 Z" className="fill-black/10 dark:fill-black/35" />
       <path
         d="M3 22 C8 16, 15 9, 22 3 C18 9, 17 15, 17.5 17.5 C15 17, 9 18, 3 22 Z"
-        fill={foldFill}
+        className={foldClass}
         stroke="currentColor"
-        strokeOpacity="0.48"
-        strokeWidth="1.35"
+        strokeOpacity="0.4"
+        strokeWidth="1.3"
         strokeLinejoin="round"
       />
     </svg>
@@ -314,8 +331,8 @@ export function NodeStickyNoteGrid({ notes, onSelectNote }: NodeStickyNoteGridPr
 
   const count = notes.length
   const mid = (count - 1) / 2
-  const angleStep = count <= 2 ? 7.5 : count === 3 ? 6.5 : count === 4 ? 5.5 : count === 5 ? 4.8 : 4
-  const spineStepY = count <= 2 ? 26 : count === 3 ? 22 : count === 4 ? 19 : count === 5 ? 16 : 14
+  const angleStep = count <= 2 ? 7.5 : count === 3 ? 6.5 : count === 4 ? 5.5 : count === 5 ? 4.8 : count === 6 ? 4 : 3.2
+  const spineStepY = count <= 2 ? 26 : count === 3 ? 22 : count === 4 ? 19 : count === 5 ? 16 : count === 6 ? 13 : Math.max(8.5, Math.floor(108 / Math.max(1, count - 1)))
 
   return (
     <div
@@ -345,12 +362,10 @@ export function NodeStickyNoteGrid({ notes, onSelectNote }: NodeStickyNoteGridPr
         } else if (hasHover && hoveredIndex !== null) {
           const dist = Math.abs(idx - hoveredIndex)
           if (idx < hoveredIndex) {
-            // Cards above open gently upward to give the hovered card more arc room.
             const spreadUp = Math.max(4, 7.5 - (dist - 1) * 1.2)
             angle += spreadUp
             spineY -= 8
           } else {
-            // Cards below sit higher in natural z-order, so part downward smoothly to expose the hovered card.
             const spreadDown = Math.max(6, 12 - (dist - 1) * 1.8)
             angle -= spreadDown
             spineY += 24
@@ -421,10 +436,78 @@ export function NodeStickyNoteGrid({ notes, onSelectNote }: NodeStickyNoteGridPr
                 {note.preview}
               </p>
             </CardContent>
-            <SketchFoldCorner foldFill={style.foldFill} />
+            <SketchFoldCorner foldClass={style.foldClass} />
           </Card>
         )
       })}
+    </div>
+  )
+}
+
+function LessonGenerationInline({
+  projectId,
+  nodeId,
+  onReady,
+}: {
+  projectId: string
+  nodeId: string
+  onReady: (project: Project, nodeId: string) => void
+}) {
+  const [job, setJob] = useState<LessonJob>({ state: 'queued', error: null })
+  const [attempt, setAttempt] = useState(0)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let timer: number | undefined
+    function fail(cause: unknown) {
+      if (!controller.signal.aborted) setJob({ state: 'failed', error: errorText(cause) })
+    }
+    function update(next: LessonJob) {
+      if (controller.signal.aborted) return
+      setJob(next)
+      if (next.state === 'ready' && next.project) onReady(next.project, nodeId)
+      if (next.state === 'queued' || next.state === 'running') {
+        timer = window.setTimeout(() => {
+          void api.lessonJob(projectId, nodeId, controller.signal).then(update).catch(fail)
+        }, 1800)
+      }
+    }
+    void api.requestLesson(projectId, nodeId, attempt > 0).then(update).catch(fail)
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+    }
+  }, [projectId, nodeId, attempt, onReady])
+
+  if (job.state === 'ready') return null
+  if (job.state === 'failed') {
+    return (
+      <Alert variant="destructive">
+        <AlertCircle className="size-4" />
+        <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+          <span>{job.error || '本节微课生成失败。'}</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setJob({ state: 'queued', error: null })
+              setAttempt(v => v + 1)
+            }}
+          >
+            重试生成
+          </Button>
+        </AlertDescription>
+      </Alert>
+    )
+  }
+
+  return (
+    <div className="flex items-center gap-2 rounded-md border border-dashed bg-muted/40 px-3 py-2.5 text-xs text-muted-foreground" role="status">
+      <LoaderCircle className="size-3.5 shrink-0 animate-spin text-primary" />
+      <span>
+        {job.retrying ? '模型繁忙，正在自动重试微课生成…' : '正在生成本节微课便签…'}
+      </span>
     </div>
   )
 }
@@ -435,11 +518,14 @@ interface ExpandedStickyNoteProps {
   notes: NodeStickyNote[]
   activeNoteId: string
   closing?: boolean
+  modelConfigured?: boolean
   onSelectNote: (noteId: string) => void
+  onFocusNodeById?: (nodeId: string) => void
   onBackToGrid: () => void
-  onAskNode: (node: KnowledgeNode) => void
+  onAskNode: (node: KnowledgeNode, draft?: string) => void
   onSource: (materialId: string, page: number) => void
   onProgress: (projectId: string, nodeId: string, progress: NodeProgress) => void
+  onLessonCreated?: (project: Project, nodeId: string) => void
 }
 
 export function ExpandedStickyNote({
@@ -448,11 +534,14 @@ export function ExpandedStickyNote({
   notes,
   activeNoteId,
   closing = false,
+  modelConfigured = false,
   onSelectNote,
+  onFocusNodeById,
   onBackToGrid,
   onAskNode,
   onSource,
   onProgress,
+  onLessonCreated,
 }: ExpandedStickyNoteProps) {
   const activeIndex = Math.max(0, notes.findIndex(item => item.id === activeNoteId))
   const note = notes[activeIndex] ?? notes[0]
@@ -462,7 +551,22 @@ export function ExpandedStickyNote({
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [activeCodeLine, setActiveCodeLine] = useState<number | null>(null)
+  const [generatedPracticeCount, setGeneratedPracticeCount] = useState(0)
   const inFlight = useRef(false)
+  const activeTabRef = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    setSelection(saved?.selected_option ?? null)
+    setResult(null)
+    setError('')
+    setActiveCodeLine(null)
+    setGeneratedPracticeCount(0)
+  }, [node.id, saved?.selected_option])
+
+  useEffect(() => {
+    setActiveCodeLine(null)
+    activeTabRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' })
+  }, [activeNoteId])
 
   const materialMap = new Map(project.materials.map(item => [item.id, item]))
   const refs = node.source_refs.length
@@ -470,6 +574,12 @@ export function ExpandedStickyNote({
     : project.materials[0]
       ? node.source_pages.map(page => ({ material_id: project.materials[0].id, page }))
       : []
+
+  const lessonPracticeCount = (node.lesson?.practice_count ?? 0) || generatedPracticeCount
+  const hasQuizOrPractice = Boolean(node.quiz || lessonPracticeCount > 0 || node.lesson?.practice_pending)
+  const needsCustomLesson = Boolean(
+    project.format === 'custom' && !node.lesson && node.blocks.length === 0 && modelConfigured && onLessonCreated,
+  )
 
   async function submitProgress(action: 'mark' | 'answer') {
     if (inFlight.current || (action === 'answer' && selection === null)) return
@@ -492,18 +602,22 @@ export function ExpandedStickyNote({
 
   if (!note) return null
   const style = NOTE_STYLE[note.category]
+  const pageSources = note.lessonPage?.sources?.length ? note.lessonPage.sources : refs
+  const nextNode = note.lessonPage?.next_node_id
+    ? project.regions.flatMap(region => region.nodes).find(item => item.id === note.lessonPage?.next_node_id)
+    : undefined
 
   return (
     <Card
       data-closing={closing || undefined}
       onClick={event => event.stopPropagation()}
       onPointerDown={event => event.stopPropagation()}
-      className="nodrag nowheel nopan terra-expanded-note terra-sketch-sheet relative flex h-[540px] w-[620px] flex-col gap-0 overflow-visible border-2 border-foreground/35 bg-[#fffdf5] py-0 text-foreground dark:border-foreground/30 dark:bg-[#1c212c]"
+      className="nodrag nowheel nopan terra-expanded-note terra-sketch-sheet relative flex h-[540px] w-[620px] flex-col gap-0 overflow-visible border-2 border-border bg-[#fffdf6] py-0 text-foreground dark:border-border dark:bg-card"
     >
-      <SketchFastener variant="tape" pinColor={style.pinColor} tapeColor={style.tapeColor} />
+      <SketchFastener variant="tape" pinClass={style.pinClass} tapeClass={style.tapeClass} />
 
       <div className="flex h-full w-full flex-col overflow-hidden rounded-[inherit]">
-        <CardHeader className="shrink-0 space-y-2 border-b border-dashed border-foreground/20 bg-amber-50/45 px-4 pt-4 pb-3 dark:bg-white/[0.03]">
+        <CardHeader className="shrink-0 space-y-2 border-b border-dashed border-border bg-muted/45 px-4 pt-4 pb-3 dark:bg-muted/35">
           <div className="flex items-center justify-between gap-2">
             <Button
               type="button"
@@ -534,16 +648,17 @@ export function ExpandedStickyNote({
           </div>
 
           {notes.length > 1 && (
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            <div className="terra-no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
               {notes.map((item, idx) => (
                 <Button
                   key={item.id}
+                  ref={item.id === note.id ? activeTabRef : undefined}
                   type="button"
                   variant={item.id === note.id ? 'secondary' : 'ghost'}
                   size="sm"
                   className={cn(
                     'h-6 shrink-0 gap-1 rounded-sm border border-transparent px-2 text-[11px]',
-                    item.id === note.id && 'border-foreground/25 font-semibold shadow-xs',
+                    item.id === note.id && 'border-border font-semibold shadow-xs',
                   )}
                   onClick={() => onSelectNote(item.id)}
                 >
@@ -555,13 +670,16 @@ export function ExpandedStickyNote({
           )}
         </CardHeader>
 
-        <div className="terra-sketch-lined min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">
+        <div className="terra-sketch-lined terra-thin-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">
           {note.block && <DocumentSection block={note.block} />}
 
           {note.isSummary && (
             <div className="space-y-3">
               <CardTitle className="text-lg">{node.title}</CardTitle>
               <LessonText className="text-sm leading-7 text-foreground/90" text={node.summary} />
+              {needsCustomLesson && onLessonCreated && (
+                <LessonGenerationInline projectId={project.id} nodeId={node.id} onReady={onLessonCreated} />
+              )}
             </div>
           )}
 
@@ -574,7 +692,12 @@ export function ExpandedStickyNote({
               ))}
               {note.lessonPage.trace && <SearchTrace trace={note.lessonPage.trace} onLine={setActiveCodeLine} />}
               {note.lessonPage.blocks.map((blk, idx) => (
-                <DocumentSection key={idx} block={blk} />
+                <DocumentSection
+                  key={idx}
+                  block={blk}
+                  onLine={blk.type === 'binary-traversal' && blk.code_lines ? setActiveCodeLine : undefined}
+                  codeText={blk.type === 'binary-traversal' && blk.code_lines ? note.lessonPage?.code?.text : undefined}
+                />
               ))}
               {note.lessonPage.code && (
                 <AnnotatedCode
@@ -582,6 +705,51 @@ export function ExpandedStickyNote({
                   sourceCode={note.lessonPage.code}
                   activeLine={activeCodeLine}
                   onLine={setActiveCodeLine}
+                />
+              )}
+              {node.can_generate_lab && note.lessonPage.stage === 'interact' && onLessonCreated && (
+                <ExperimentGeneration projectId={project.id} nodeId={node.id} onReady={onLessonCreated} />
+              )}
+              {nextNode && onFocusNodeById && (
+                <div className="pt-1">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="gap-1.5 text-xs"
+                    onClick={() => onFocusNodeById(nextNode.id)}
+                  >
+                    <span>继续探索 · {nextNode.title}</span>
+                    <ArrowRight className="size-3.5" />
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {note.isLessonPractice && (
+            <div className="space-y-4">
+              {lessonPracticeCount === 0 && node.lesson?.practice_pending && (
+                <PracticeGeneration
+                  projectId={project.id}
+                  nodeId={node.id}
+                  onReady={setGeneratedPracticeCount}
+                />
+              )}
+              {lessonPracticeCount > 0 && (
+                <PracticeReader
+                  projectId={project.id}
+                  nodeId={node.id}
+                  count={lessonPracticeCount}
+                  onProgress={onProgress}
+                  onAsk={draft => onAskNode(node, draft)}
+                  onResult={() => {}}
+                  onReview={pageId => {
+                    const targetNoteId = `page:${pageId}`
+                    if (notes.some(item => item.id === targetNoteId)) {
+                      onSelectNote(targetNoteId)
+                    }
+                  }}
                 />
               )}
             </div>
@@ -683,12 +851,12 @@ export function ExpandedStickyNote({
             </div>
           )}
 
-          {refs.length > 0 && (
+          {pageSources.length > 0 && (
             <>
               <Separator className="my-4 border-dashed" />
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap gap-1.5">
-                  {refs.map(ref => {
+                  {pageSources.map(ref => {
                     const material = materialMap.get(ref.material_id)
                     if (!material) return null
                     return (
@@ -706,7 +874,7 @@ export function ExpandedStickyNote({
                     )
                   })}
                 </div>
-                {!node.quiz && !saved?.explored && (
+                {!hasQuizOrPractice && !saved?.explored && (
                   <Button
                     type="button"
                     variant="secondary"
@@ -724,7 +892,7 @@ export function ExpandedStickyNote({
         </div>
 
         {notes.length > 1 && (
-          <div className="flex shrink-0 items-center justify-between border-t border-dashed border-foreground/20 bg-amber-50/35 px-4 py-2 dark:bg-white/[0.02]">
+          <div className="flex shrink-0 items-center justify-between border-t border-dashed border-border bg-muted/35 px-4 py-2 dark:bg-muted/25">
             <Button
               type="button"
               variant="ghost"

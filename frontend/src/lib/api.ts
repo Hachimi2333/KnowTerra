@@ -361,7 +361,7 @@ export const api = {
     }
     if (!response.ok || !response.body) {
       const data = await response.json().catch(() => null)
-      throw new Error(typeof data?.detail === 'string' ? data.detail : '创建工程失败，请重试。')
+      throw new Error(typeof data?.detail === 'string' ? data.detail : '创建课件失败，请重试。')
     }
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
