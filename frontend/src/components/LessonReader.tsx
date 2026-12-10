@@ -1,3 +1,4 @@
+import { ArrowRightLeft, BookOpen, CircleCheck, CircleHelp, Lightbulb, ListOrdered, TriangleAlert } from 'lucide-react'
 import { LessonText } from './LessonText'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -7,7 +8,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
-import { api, errorText, type KnowledgeNode, type LessonJob, type LessonPage, type NodeProgress, type Project } from '@/lib/api'
+import { api, errorText, type KnowledgeNode, type LessonJob, type LessonPage, type LessonPageKind, type NodeProgress, type Project } from '@/lib/api'
 import { DocumentSection } from './DocumentCard'
 import { AnnotatedCode, AnnotatedSlide, SearchTrace } from './LessonMedia'
 
@@ -15,15 +16,51 @@ type UpdateProgress = (projectId: string, nodeId: string, progress: NodeProgress
 
 type LessonTab = 'reading' | 'lab' | 'practice'
 
-function isExperiment(block: LessonPage['blocks'][number]) {
-  return block.type === 'lab' || block.type === 'binary-traversal' || block.type === 'tree-representation' || block.type === 'prediction'
+const stageKinds = {
+  why: 'hook', what: 'formal', how: 'demo', interact: 'demo', warning: 'counter',
+} satisfies Record<NonNullable<LessonPage['stage']>, LessonPageKind>
+
+export function resolvePageKind(page: LessonPage): LessonPageKind | null {
+  return page.kind ?? (page.stage ? stageKinds[page.stage] : null)
+}
+
+const pageKinds = {
+  hook: { label: '悬念引入', Icon: CircleHelp },
+  intuition: { label: '直觉画面', Icon: Lightbulb },
+  formal: { label: '核心规则', Icon: BookOpen },
+  demo: { label: '分步演示', Icon: ListOrdered },
+  counter: { label: '易错反例', Icon: TriangleAlert },
+  transfer: { label: '迁移思考', Icon: ArrowRightLeft },
+  close: { label: '本节收束', Icon: CircleCheck },
+}
+
+function isExperiment(page: LessonPage, block: LessonPage['blocks'][number]) {
+  return block.type === 'lab' || (page.kind == null && (
+    block.type === 'binary-traversal' || block.type === 'tree-representation' || block.type === 'prediction'
+  ))
 }
 
 function hasExperiment(page: LessonPage) {
-  return Boolean(page.trace || page.blocks.some(isExperiment))
+  return !page.placeholder && Boolean(page.trace || page.blocks.some(block => isExperiment(page, block)))
 }
 
-const stageLabels = { why: '从问题出发', what: '抓住概念', how: '分步推导', interact: '动手验证', warning: '易错与拓展' }
+function reviewIndex(pages: LessonPage[], id: string | null) {
+  const exact = id ? pages.findIndex(page => page.id === id) : -1
+  return exact >= 0 ? exact : Math.max(0, pages.findIndex(page => resolvePageKind(page) === 'formal'))
+}
+
+function PageHeading({ page }: { page: LessonPage }) {
+  const kind = resolvePageKind(page)
+  const metadata = kind ? pageKinds[kind] : null
+  const simplified = page.degraded && !page.placeholder
+  return <header className="space-y-2">
+    {(metadata || simplified) && <div className="flex flex-wrap gap-2">
+      {metadata && <Badge variant="secondary"><metadata.Icon aria-hidden="true" />{metadata.label}</Badge>}
+      {simplified && <Badge variant="outline">内容已简化</Badge>}
+    </div>}
+    <h3 className="text-xl font-semibold">{page.title}</h3>
+  </header>
+}
 
 function ReadingPage({ project, page, onRelated, onSource, experiment, onOpenLab }: {
   project: Project; page: LessonPage; onRelated: (id: string) => void
@@ -32,22 +69,25 @@ function ReadingPage({ project, page, onRelated, onSource, experiment, onOpenLab
 }) {
   const [activeLine, setActiveLine] = useState<number | null>(null)
   const [answeredPredictions, setAnsweredPredictions] = useState<number[]>([])
-  const linkedTraversal = experiment && page.code
-    ? page.blocks.find(block => block.type === 'binary-traversal' && block.code_lines)
-    : undefined
-  const showExperimentContext = experiment && page.stage === 'interact'
-  const nextPrediction = page.stage === 'interact'
+  const legacy = page.kind == null
+  const showExperimentContext = legacy && experiment && page.stage === 'interact'
+  const nextPrediction = legacy && page.stage === 'interact'
     ? page.blocks.findIndex((block, index) => block.type === 'prediction' && !answeredPredictions.includes(index))
     : -1
   const blocks = nextPrediction < 0 ? page.blocks : page.blocks.slice(0, nextPrediction + 1)
   const visibleBlocks = showExperimentContext
     ? blocks
-    : blocks.filter(block => isExperiment(block) === Boolean(experiment))
+    : blocks.filter(block => isExperiment(page, block) === Boolean(experiment))
+  const linkedTraversal = page.code
+    ? visibleBlocks.find(block => block.type === 'binary-traversal' && block.code_lines)
+    : undefined
   const related = project.regions.flatMap(region => region.nodes).find(node => node.id === page.next_node_id)
   return (
-    <article className="space-y-5">
-      {page.stage && <Badge variant="secondary">{stageLabels[page.stage]}</Badge>}
-      <h3 className="text-xl font-semibold">{page.title}</h3>
+    <article className="min-w-0 space-y-5 wrap-anywhere">
+      <PageHeading page={page} />
+      {page.claim && <Alert className="min-w-0">
+        <AlertDescription><LessonText className="font-medium text-foreground" text={page.claim} /></AlertDescription>
+      </Alert>}
       <LessonText className="text-base leading-8" text={page.introduction} />
       {(!experiment || showExperimentContext) && page.images.map((slide, index) =>
         <AnnotatedSlide key={index} projectId={project.id} slide={slide} />
@@ -67,14 +107,15 @@ function ReadingPage({ project, page, onRelated, onSource, experiment, onOpenLab
         <div className="flex flex-wrap gap-2" aria-label="课件依据">
           {page.sources.map(source => {
             const title = project.materials.find(item => item.id === source.material_id)?.filename
-            return <Button key={`${source.material_id}:${source.page}`} variant="outline" size="sm"
+            return <Button key={`${source.material_id}:${source.page}`} variant="outline" size="sm" className="h-auto max-w-full whitespace-normal text-start"
               onClick={() => onSource(source.material_id, source.page)}>
               {title ?? '课件'} · 第 {source.page} 页
             </Button>
           })}
         </div>
       )}
-      {related && <Button variant="outline" onClick={() => onRelated(related.id)}>继续探索 · {related.title}</Button>}
+      {related && <Button variant="outline" className="h-auto max-w-full whitespace-normal text-start"
+        onClick={() => onRelated(related.id)}>继续探索 · {related.title}</Button>}
     </article>
   )
 }
@@ -168,7 +209,7 @@ function PracticeGeneration({ projectId, nodeId, onReady }: {
   }
 
   return <p role="status" className="text-sm text-muted-foreground">
-    {job.retrying ? '模型服务暂时繁忙，测验会自动重试。' : '正在生成并复算测验。你可以继续阅读讲解。'}
+    {job.retrying ? '模型服务暂时繁忙，测验会自动重试。' : '练习题生成中…'}
   </p>
 }
 
@@ -227,20 +268,20 @@ function PracticeReader({ projectId, nodeId, count, onReview, onProgress, onAsk,
         {data.questions.map((item, index) => {
           const result = data.result?.[index]
           return (
-            <Card key={item.question} className="py-4">
+            <Card key={`${set}-${index}`} className="py-4">
               <CardContent className="space-y-3">
                 <LessonText id={`prompt-${index}`} className="font-medium" text={`${index + 1}. ${item.question}`} />
                 <RadioGroup aria-labelledby={`prompt-${index}`} disabled={busy || Boolean(data.result)}
                   value={choices[index] >= 0 ? String(choices[index]) : ''}
                   onValueChange={value => setChoices(previous => previous.map((choice, i) => i === index ? Number(value) : choice))}>
                   {item.options.map((option, optionIndex) => (
-                    <div key={option} className="flex items-center gap-2">
+                    <div key={`${set}-${index}-${optionIndex}`} className="flex items-center gap-2">
                       <RadioGroupItem value={String(optionIndex)} id={`practice-${index}-${optionIndex}`} />
-                      <Label htmlFor={`practice-${index}-${optionIndex}`}>{option}</Label>
+                      <Label className="min-w-0 wrap-anywhere" htmlFor={`practice-${index}-${optionIndex}`}>{option}</Label>
                     </div>
                   ))}
                 </RadioGroup>
-                {result && <div className="space-y-2 rounded-md bg-muted/60 p-3 text-sm">
+                {result && <div className="space-y-2 rounded-md bg-muted/60 p-3 text-sm wrap-anywhere">
                   <p><strong>{result.correct ? '答对了' : '答错了'}</strong> · 正确答案为「{item.options[result.answer_index]}」</p>
                   <LessonText text={result.explanation} />
                   {!result.correct && <>
@@ -272,11 +313,15 @@ function PracticeReader({ projectId, nodeId, count, onReview, onProgress, onAsk,
   )
 }
 
-export function LessonReader({ project, node, lesson, onProgress, onSource, onRelated, onAsk, onExperimentReady }: {
+export function LessonReader({ project, node, lesson, onProgress, onSource, onRelated, onAsk, onExperimentReady, onClose, onRetry, retryDisabled, preview = false }: {
   project: Project; node: KnowledgeNode; lesson: NonNullable<KnowledgeNode['lesson']>; onProgress: UpdateProgress
   onSource: (materialId: string, page: number) => void; onRelated: (id: string) => void
   onAsk?: (question: string) => void
   onExperimentReady: (project: Project, nodeId: string) => void
+  onClose: () => void
+  onRetry?: () => void
+  retryDisabled?: boolean
+  preview?: boolean
 }) {
   const [index, setIndex] = useState(0)
   const [tab, setTab] = useState<LessonTab>('reading')
@@ -285,11 +330,15 @@ export function LessonReader({ project, node, lesson, onProgress, onSource, onRe
   const [practiceOpened, setPracticeOpened] = useState(false)
   const [generatedPracticeCount, setGeneratedPracticeCount] = useState(0)
   const practiceCount = lesson.practice_count || generatedPracticeCount
-  const hasPractice = practiceCount > 0 || Boolean(lesson.practice_pending)
+  const hasPractice = !preview && (practiceCount > 0 || Boolean(lesson.practice_pending))
   const experimentPages = lesson.pages.filter(hasExperiment)
-  const activeLab = labId ?? experimentPages[0]?.id
+  const canGenerateLab = !preview && Boolean(node.can_generate_lab)
+  const hasLab = experimentPages.length > 0 || canGenerateLab
+  const activeTab = (tab === 'practice' && !hasPractice) || (tab === 'lab' && !hasLab) ? 'reading' : tab
+  const activeLab = experimentPages.find(item => item.id === labId)?.id ?? experimentPages[0]?.id
   const scrollPositions = useRef<Partial<Record<LessonTab, number>>>({})
-  const page = lesson.pages[index]
+  const safeIndex = Math.min(index, Math.max(0, lesson.pages.length - 1))
+  const page = lesson.pages[safeIndex]
   const heading = useRef<HTMLHeadingElement>(null)
   const interacted = useRef(false)
   const [marking, setMarking] = useState(false)
@@ -308,18 +357,23 @@ export function LessonReader({ project, node, lesson, onProgress, onSource, onRe
 
   useEffect(() => {
     let live = true
-    if (lesson.practice_count) {
+    if (preview) interacted.current = true
+    if (!preview && lesson.practice_count) {
       void api.lessonReview(project.id, node.id).then(state => {
         if (!live || interacted.current) return
         setReview(state)
-        if (state.state === 'review' && state.page) {
-          const position = lesson.pages.findIndex(item => item.id === state.page)
-          if (position >= 0) setIndex(position)
+        if (state.state === 'review') {
+          const position = reviewIndex(lesson.pages, state.page)
+          const target = lesson.pages[position]
+          if (target) {
+            setReview({ ...state, page: target.id })
+            setIndex(position)
+          }
         }
       }).catch(() => {})
     }
     return () => { live = false }
-  }, [project.id, node.id, lesson.pages, lesson.practice_count])
+  }, [project.id, node.id, lesson.pages, lesson.practice_count, preview])
 
   async function finishReading() {
     setMarkError('')
@@ -337,7 +391,7 @@ export function LessonReader({ project, node, lesson, onProgress, onSource, onRe
   function switchTab(next: LessonTab, reset = false, selectedLab = activeLab) {
     interacted.current = true
     const scroller = heading.current?.closest<HTMLElement>('[data-lesson-scroll]')
-    if (scroller) scrollPositions.current[tab] = scroller.scrollTop
+    if (scroller) scrollPositions.current[activeTab] = scroller.scrollTop
     if (next === 'practice') setPracticeOpened(true)
     if (next === 'lab' && selectedLab) pinLab(selectedLab)
     setTab(next)
@@ -363,59 +417,85 @@ export function LessonReader({ project, node, lesson, onProgress, onSource, onRe
     requestAnimationFrame(() => heading.current?.focus({ preventScroll: true }))
   }
 
+  const hasNext = safeIndex + 1 < lesson.pages.length
   const status = review?.state === 'review' ? '待回学' : project.progress[node.id]?.explored ? '已探索' :
     review?.state === 'unseen' ? '未探索' : '探索中'
 
   return (
-    <div className="space-y-5">
-      <header className="flex flex-wrap items-center justify-between gap-3">
+    <div className="min-w-0 space-y-5 wrap-anywhere">
+      <header className="space-y-1">
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-2xl font-bold" tabIndex={-1} ref={heading}>{node.title}</h2>
-          <Badge variant="secondary">{status}</Badge>
+          {!preview && <Badge variant="secondary">{status}</Badge>}
         </div>
+        {lesson.goal && <LessonText className="text-sm text-muted-foreground" text={`学完能做到 · ${lesson.goal}`} />}
       </header>
-      <Tabs value={tab} onValueChange={value => switchTab(value as LessonTab)}>
+      {(lesson.status === 'partial' || lesson.status === 'failed') && (
+        <Alert variant={lesson.status === 'failed' ? 'destructive' : 'default'}>
+          <AlertDescription className="flex flex-wrap items-center gap-2">
+            {lesson.status === 'partial' ? '本节部分内容待完善，其余讲解可正常阅读。' : '本节微课未能生成。'}
+            {onRetry && <Button variant="outline" size="sm" disabled={retryDisabled} onClick={onRetry}>
+              {lesson.status === 'partial' ? '重新生成完整版' : '重试生成'}
+            </Button>}
+          </AlertDescription>
+        </Alert>
+      )}
+      {!page ? <Alert><AlertDescription className="flex flex-wrap items-center gap-2">
+        暂无可阅读的讲解页。
+        <Button variant="outline" size="sm" onClick={onClose}>返回地图</Button>
+      </AlertDescription></Alert> : <Tabs value={activeTab} onValueChange={value => switchTab(value as LessonTab)}>
         <TabsList className="terra-lesson-tabs w-full sm:w-fit" aria-label="微课内容">
           <TabsTrigger value="reading">基础讲解</TabsTrigger>
-          {(experimentPages.length > 0 || node.can_generate_lab) && <TabsTrigger value="lab">交互实验</TabsTrigger>}
+          {hasLab && <TabsTrigger value="lab">交互实验</TabsTrigger>}
           {hasPractice && <TabsTrigger value="practice">测验</TabsTrigger>}
         </TabsList>
 
-        <TabsContent value="reading" forceMount hidden={tab !== 'reading'} className="space-y-5">
-          {lesson.goal && <p className="text-sm text-muted-foreground">学完能做到 · {lesson.goal}</p>}
+        <TabsContent value="reading" forceMount hidden={activeTab !== 'reading'} className="space-y-5">
           {lesson.pages.length > 1 && (
             <nav className="flex flex-wrap gap-2" aria-label="讲解目录">
               {lesson.pages.map((item, i) =>
-                <Button key={item.id} variant={i === index ? 'secondary' : 'outline'} size="sm"
-                  aria-current={i === index ? 'page' : undefined} onClick={() => goTo(i)}>{i + 1}. {item.title}</Button>
+                <Button key={item.id} variant={i === safeIndex ? 'secondary' : 'outline'} size="sm" className="h-auto max-w-full whitespace-normal text-start"
+                  aria-current={i === safeIndex ? 'page' : undefined} onClick={() => goTo(i)}>{i + 1}. {item.title}</Button>
               )}
             </nav>
           )}
-          {review?.state === 'review' && review.page === page.id && (
+          {review?.state === 'review' && review.page === page.id && !page.placeholder && (
             <Alert><AlertDescription>根据上次作答 · {review.hint}</AlertDescription></Alert>
           )}
-          {review?.state === 'passed' && experimentPages.length > 0 && !hasExperiment(page) && (
+          {review?.state === 'passed' && experimentPages.length > 0 && !page.placeholder && !hasExperiment(page) && (
             <Button variant="outline" size="sm" onClick={() => openLab(experimentPages[0].id)}>
               已通过练习，直接去实验
             </Button>
           )}
-          <ReadingPage key={page.id} project={project} page={page} onSource={onSource} onRelated={onRelated}
-            onOpenLab={() => openLab(page.id)} />
-          {!hasPractice && index === lesson.pages.length - 1 && !project.progress[node.id]?.explored && (
+          {page.placeholder ? (
+            <div className="space-y-3">
+              <PageHeading page={page} />
+              <Alert>
+                <AlertDescription className="flex flex-wrap items-center gap-2">
+                  该页暂不可用
+                  {hasNext ? <Button variant="outline" size="sm" onClick={() => goTo(safeIndex + 1)}>跳到下一页</Button>
+                    : hasPractice && <Button variant="outline" size="sm" onClick={() => switchTab('practice', true)}>查看测验</Button>}
+                </AlertDescription>
+              </Alert>
+            </div>
+          ) : (
+            <ReadingPage key={page.id} project={project} page={page} onSource={onSource} onRelated={onRelated}
+              onOpenLab={() => openLab(page.id)} />
+          )}
+          {!preview && lesson.status !== 'failed' && !page.placeholder && !hasPractice && !hasNext && !project.progress[node.id]?.explored && (
             <Button disabled={marking} onClick={() => void finishReading()}>标记已探索</Button>
           )}
           {markError && <Alert variant="destructive"><AlertDescription>{markError}</AlertDescription></Alert>}
-          {lesson.pages.length > 1 && (
-            <nav className="flex items-center justify-between gap-3 border-t pt-4" aria-label="讲解分页">
-              <Button variant="outline" disabled={index === 0} onClick={() => goTo(index - 1)}>上一页</Button>
-              <span className="text-sm text-muted-foreground">{index + 1} / {lesson.pages.length}</span>
-              <Button variant="outline" disabled={index + 1 === lesson.pages.length} onClick={() => goTo(index + 1)}>下一页</Button>
-            </nav>
-          )}
+          <nav className="flex flex-wrap items-center justify-between gap-2 border-t pt-4" aria-label="讲解分页">
+            <Button variant="outline" size="sm" disabled={safeIndex === 0} onClick={() => goTo(safeIndex - 1)}>上一页</Button>
+            <span className="text-sm text-muted-foreground">{safeIndex + 1} / {lesson.pages.length}</span>
+            <Button variant="outline" size="sm" disabled={!hasNext} onClick={() => goTo(safeIndex + 1)}>下一页</Button>
+            <Button variant="ghost" size="sm" onClick={onClose}>返回地图</Button>
+          </nav>
         </TabsContent>
 
-        {(experimentPages.length > 0 || node.can_generate_lab) && <TabsContent value="lab" forceMount hidden={tab !== 'lab'} className="space-y-5">
-          {node.can_generate_lab && tab === 'lab' && <ExperimentGeneration projectId={project.id} nodeId={node.id}
+        {hasLab && <TabsContent value="lab" forceMount hidden={activeTab !== 'lab'} className="space-y-5">
+          {canGenerateLab && activeTab === 'lab' && <ExperimentGeneration projectId={project.id} nodeId={node.id}
             onReady={showExperiment} />}
           {experimentPages.length > 1 && (
             <nav className="flex flex-wrap gap-2" aria-label="实验目录">
@@ -427,14 +507,15 @@ export function LessonReader({ project, node, lesson, onProgress, onSource, onRe
               ))}
             </nav>
           )}
-          {experimentPages.filter(item => openedLabs.includes(item.id)).map(item => (
+          {experimentPages.filter(item => item.id === activeLab || openedLabs.includes(item.id)).map(item => (
             <div key={item.id} hidden={item.id !== activeLab}>
               <ReadingPage project={project} page={item} experiment onSource={onSource} onRelated={onRelated} />
             </div>
           ))}
         </TabsContent>}
 
-        {hasPractice && <TabsContent value="practice" forceMount hidden={tab !== 'practice'}>
+        {hasPractice && <TabsContent value="practice" forceMount hidden={activeTab !== 'practice'}>
+          {!practiceOpened && practiceCount === 0 && <p role="status" className="text-sm text-muted-foreground">练习题生成中…</p>}
           {practiceOpened && practiceCount === 0 && <PracticeGeneration projectId={project.id} nodeId={node.id}
             onReady={setGeneratedPracticeCount} />}
           {practiceOpened && practiceCount > 0 && <PracticeReader projectId={project.id} nodeId={node.id} count={practiceCount} onProgress={onProgress}
@@ -443,11 +524,12 @@ export function LessonReader({ project, node, lesson, onProgress, onSource, onRe
               setReview(wrong ? { state: 'review', page: wrong.review_page, hint: wrong.hint || wrong.explanation } :
                 { state: 'passed', page: null, hint: null })
             }} onReview={(id, hint) => {
-              setReview({ state: 'review', page: id, hint })
-              goTo(lesson.pages.findIndex(item => item.id === id))
+              const position = reviewIndex(lesson.pages, id)
+              setReview({ state: 'review', page: lesson.pages[position]?.id ?? null, hint })
+              goTo(position)
             }} />}
         </TabsContent>}
-      </Tabs>
+      </Tabs>}
     </div>
   )
 }

@@ -94,11 +94,19 @@ export interface LessonCode {
   notes: Array<{ line: number; detail: string }>
 }
 
+export type LessonPageKind = 'hook' | 'intuition' | 'formal' | 'demo' | 'counter' | 'transfer' | 'close'
+export type NodeLevel = 'domain' | 'chapter' | 'section' | 'leaf'
+
 export interface LessonPage {
   id: string
   title: string
   introduction: string
   stage?: 'why' | 'what' | 'how' | 'interact' | 'warning' | null
+  kind?: LessonPageKind | null
+  claim?: string | null
+  degraded?: boolean
+  placeholder?: boolean
+  review_flags?: string[]
   sources?: SourceRef[]
   next_node_id?: string | null
   images: LessonImage[]
@@ -129,7 +137,20 @@ export interface KnowledgeNode {
   source_refs: SourceRef[]
   blocks: Block[]
   quiz: { question: string; options: string[] } | null
-  lesson?: { pages: LessonPage[]; practice_count: number; practice_pending?: boolean; goal?: string | null } | null
+  level?: NodeLevel
+  parent_id?: string | null
+  weak_count?: number
+  lesson?: {
+    pages: LessonPage[]
+    practice_count: number
+    practice_pending?: boolean
+    goal?: string | null
+    status?: 'ready' | 'partial' | 'failed'
+    source?: 'scripted' | 'legacy' | 'builtin'
+    review_flags?: string[]
+    reviewed_by_teacher?: boolean
+    published_at?: string | null
+  } | null
   can_generate_lab?: boolean
 }
 
@@ -167,6 +188,9 @@ export interface LessonJob {
   error: string | null
   retrying?: boolean
   phase?: 'sources' | 'evidence' | 'composition' | 'saving'
+  ready_pages?: number
+  total_pages?: number
+  preview_pages?: LessonPage[]
   project?: Project
   count?: number
 }
@@ -261,11 +285,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T
 }
 
-function post<T>(path: string, data?: object) {
+function post<T>(path: string, data?: object, signal?: AbortSignal) {
   return request<T>(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: data ? JSON.stringify(data) : undefined,
+    signal,
   })
 }
 
@@ -273,8 +298,8 @@ export const api = {
   prefetchLessons: (projectId: string) => post<{ accepted: boolean }>(`/projects/${projectId}/lesson-prefetch`),
   lessonPrefetchStatus: (projectId: string, signal: AbortSignal) =>
     request<Record<LessonJob['state'], number>>(`/projects/${projectId}/lesson-prefetch`, { signal }),
-  requestLesson: (projectId: string, nodeId: string, retry: boolean) =>
-    post<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job?retry=${retry}`),
+  requestLesson: (projectId: string, nodeId: string, retry: boolean, signal?: AbortSignal) =>
+    post<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job?retry=${retry}`, undefined, signal),
   lessonJob: (projectId: string, nodeId: string, signal: AbortSignal) =>
     request<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job`, { signal }),
   requestExperiment: (projectId: string, nodeId: string, retry: boolean) =>

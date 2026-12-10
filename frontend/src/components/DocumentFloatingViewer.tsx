@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type RefObject } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
+import { Progress } from '@/components/ui/progress'
 import { api, ApiError, errorText, type KnowledgeNode, type LessonJob, type NodeProgress, type Project, type Region } from '@/lib/api'
 import { LessonReader } from './LessonReader'
 import { DocumentCard } from './DocumentCard'
@@ -31,7 +32,11 @@ interface DocumentFloatingViewerProps {
   onProgress: (projectId: string, nodeId: string, progress: NodeProgress) => void
 }
 
-export function DocumentFloatingViewer({
+export function DocumentFloatingViewer(props: DocumentFloatingViewerProps) {
+  return <NodeDocumentViewer key={JSON.stringify([props.project.id, props.node.id])} {...props} />
+}
+
+function NodeDocumentViewer({
   project,
   region,
   regionIndex,
@@ -53,8 +58,33 @@ export function DocumentFloatingViewer({
   const [requested, setRequested] = useState(false)
   const [job, setJob] = useState<LessonJob>({ state: 'queued', error: null })
   const [reconnecting, setReconnecting] = useState(false)
-  const shouldPrepare = !node.lesson && modelConfigured &&
-    (requested || (project.format === 'custom' && node.blocks.length === 0))
+  const [regenerating, setRegenerating] = useState(false)
+  const [elapsedSeconds, setElapsedSeconds] = useState(0)
+  const shouldPrepare = modelConfigured && (node.lesson ? regenerating
+    : requested || (project.format === 'custom' && node.blocks.length === 0))
+  const preparing = shouldPrepare && job.state !== 'failed'
+  const previewPages = job.state === 'running' ? job.preview_pages ?? [] : []
+  const preview = previewPages.length > 0
+  const lesson = preview ? { pages: previewPages, practice_count: 0 } : node.lesson
+  const hasContent = Boolean(lesson)
+  const readyPages = job.ready_pages ?? previewPages.length
+  const totalPages = job.total_pages ?? 0
+
+  useEffect(() => {
+    if (!preparing) return
+    const startedAt = Date.now()
+    const clock = window.setInterval(() => setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000)), 1000)
+    return () => window.clearInterval(clock)
+  }, [preparing, retry])
+
+  function retryLesson() {
+    setRequested(true)
+    if (node.lesson) setRegenerating(true)
+    setReconnecting(false)
+    setElapsedSeconds(0)
+    setJob({ state: 'queued', error: null })
+    setRetry(current => current + 1)
+  }
 
   useEffect(() => {
     if (!shouldPrepare) return
@@ -81,12 +111,14 @@ export function DocumentFloatingViewer({
         connectionFailures = 0
         setReconnecting(false)
         if (next.state === 'ready' && next.project) {
+          setJob(next)
+          setRegenerating(false)
           onLessonCreated(next.project, node.id)
           return
         }
         if (next.state === 'idle') {
           // The request may have been interrupted before the server accepted it.
-          await submit(false)
+          await submit(retry > 0)
           return
         }
         setJob(next)
@@ -98,7 +130,7 @@ export function DocumentFloatingViewer({
 
     async function submit(retryFailed: boolean) {
       try {
-        const next = await api.requestLesson(project.id, node.id, retryFailed)
+        const next = await api.requestLesson(project.id, node.id, retryFailed, controller.signal)
         if (controller.signal.aborted) return
         connectionFailures = 0
         setReconnecting(false)
@@ -139,6 +171,13 @@ export function DocumentFloatingViewer({
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [canCloseOnEscape, fullscreen, onClose])
 
+  const generationLabel = reconnecting ? '本地服务暂时断开，正在恢复连接。'
+    : job.retrying ? '模型服务暂时繁忙，本节会自动重试。'
+    : job.state === 'queued' ? '本节已优先排队。'
+    : job.phase === 'composition' && totalPages > 0 && readyPages < totalPages
+      ? `正在写第 ${readyPages + 1} / ${totalPages} 页`
+      : generationStatus[job.phase ?? 'composition']
+
   return (
     <div
       className="absolute inset-0 z-20 flex items-center justify-center terra-sanctum-backdrop p-3 sm:p-6"
@@ -151,8 +190,8 @@ export function DocumentFloatingViewer({
       }}
     >
       <Card
-        className={`terra-sanctum dark flex max-h-full w-full flex-col gap-0 overflow-hidden py-0 ${node.lesson ? 'h-full max-h-[52rem]' : ''}`}
-        style={{ maxWidth: fullscreen ? undefined : node.lesson ? '76rem' : '48rem' }}
+        className={`terra-sanctum dark flex max-h-full w-full flex-col gap-0 overflow-hidden py-0 ${hasContent ? 'h-full max-h-[52rem]' : ''}`}
+        style={{ maxWidth: fullscreen ? undefined : hasContent ? '76rem' : '48rem' }}
       >
         <div className="terra-sanctum-header flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2.5 sm:px-4">
           <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
@@ -194,39 +233,45 @@ export function DocumentFloatingViewer({
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain" role="region" aria-label="课程阅读区" data-lesson-scroll tabIndex={0}>
-          <div className="p-4 sm:p-5">
-            {node.lesson ? (
-              <LessonReader key={node.id} project={project} node={node} lesson={node.lesson}
-                onProgress={onProgress} onSource={onSource} onRelated={onRelated}
-                onExperimentReady={onLessonCreated}
+        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-y-contain" role="region" aria-label="课程阅读区" data-lesson-scroll tabIndex={0}>
+          <div className="min-w-0 space-y-4 p-4 sm:p-5">
+            {shouldPrepare && (job.state === 'failed' ? (
+              <Alert variant="destructive">
+                <AlertDescription className="flex flex-wrap items-center gap-2 wrap-anywhere">
+                  {job.error || '微课暂时无法生成。'}
+                  <Button type="button" size="sm" variant="outline" onClick={retryLesson}>重试生成</Button>
+                </AlertDescription>
+              </Alert>
+            ) : (
+              <div role="status" className="space-y-2 text-sm">
+                <p className="flex items-center gap-2">
+                  <LoaderCircle className="size-4 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                  <span>{generationLabel} · 已用 {elapsedSeconds} 秒</span>
+                </p>
+                {preview && (
+                  <>
+                    <p className="text-muted-foreground">
+                      已就绪 {readyPages}{totalPages > 0 ? ` / ${totalPages}` : ''} 页，后续页面生成中…
+                    </p>
+                    {totalPages > 0 && <Progress aria-label="微课生成进度" value={Math.min(100, 100 * readyPages / totalPages)} />}
+                  </>
+                )}
+              </div>
+            ))}
+            {lesson ? (
+              <LessonReader project={project} node={node} lesson={lesson} preview={preview}
+                onProgress={onProgress} onSource={onSource} onRelated={onRelated} onClose={onClose}
+                onExperimentReady={onLessonCreated} onRetry={modelConfigured ? retryLesson : undefined}
+                retryDisabled={preparing || job.state === 'failed'}
                 onAsk={modelConfigured ? question => onAskNode(node, question) : undefined} />
             ) : node.blocks.length === 0 || shouldPrepare ? (
-              <section className="space-y-4" aria-label="微课准备状态">
+              <section className="min-w-0 space-y-4 wrap-anywhere" aria-label="微课准备状态">
                 <h2 className="text-2xl font-bold">{node.title}</h2>
                 <p className="text-sm leading-relaxed text-muted-foreground">{node.summary}</p>
-                {shouldPrepare ? job.state === 'failed' ? (
-                  <Alert variant="destructive">
-                    <AlertDescription className="flex flex-wrap items-center gap-3">
-                      {job.error || '微课暂时无法生成。'}
-                      <Button type="button" size="sm" variant="outline" onClick={() => {
-                        setJob({ state: 'queued', error: null })
-                        setRetry(current => current + 1)
-                      }}>重试生成</Button>
-                    </AlertDescription>
-                  </Alert>
-                ) : (
-                  <p role="status" className="flex items-center gap-2 text-sm">
-                    <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                    {reconnecting ? '本地服务暂时断开，正在恢复连接。'
-                      : job.retrying ? '模型服务暂时繁忙，本节会自动重试。'
-                        : job.state === 'queued' ? '本节已优先排队，你可以继续探索地图。'
-                          : generationStatus[job.phase ?? 'composition']}
-                  </p>
-                ) : <p className="text-sm text-muted-foreground">配置模型后即可生成这一节的微课。</p>}
+                {!shouldPrepare && <p className="text-sm text-muted-foreground">配置模型后即可生成这一节的微课。</p>}
                 <div className="flex flex-wrap gap-2" aria-label="课件依据">
                   {node.source_refs.map(source => (
-                    <Button key={`${source.material_id}:${source.page}`} type="button" size="sm" variant="outline"
+                    <Button key={`${source.material_id}:${source.page}`} type="button" size="sm" variant="outline" className="h-auto max-w-full whitespace-normal text-start"
                       onClick={() => onSource(source.material_id, source.page)}>
                       {project.materials.find(material => material.id === source.material_id)?.filename ?? '课件'} · 第 {source.page} 页
                     </Button>

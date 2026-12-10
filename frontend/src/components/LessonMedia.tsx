@@ -79,9 +79,13 @@ export function SearchTrace({ trace, onLine }: { trace: NonNullable<LessonPage['
       <div className="flex flex-wrap items-center gap-2">
         <label htmlFor={targetId} className="text-sm font-medium">目标值</label>
         <Input id={targetId} type="number" value={input} className="w-24" onChange={event => {
-          setInput(event.target.value)
+          const value = event.target.value
+          const nextTarget = Number(value)
+          setInput(value)
           setIndex(0)
-          onLine(binarySteps(trace.values, Number(event.target.value))[0].line)
+          const line = value.trim() && Number.isSafeInteger(nextTarget)
+            ? binarySteps(trace.values, nextTarget)[0]?.line : undefined
+          if (line !== undefined) onLine(line)
         }} />
         <Button type="button" size="sm" variant="outline" disabled={index === 0} onClick={() => {
           setIndex(index - 1)
