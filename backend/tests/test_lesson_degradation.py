@@ -110,6 +110,8 @@ class FullLessonFaultInjectionTests(unittest.TestCase):
         first, second = generation.split_page(original, 220)
         self.assertEqual(first.blocks + second.blocks, original.blocks)
         self.assertEqual(first.introduction, original.introduction)
+        self.assertIn("第二部分", second.introduction)
+        self.assertTrue(15 <= len(second.introduction) <= 40)
         self.assertEqual(first.claim, original.claim)
         self.assertLess(claim_similarity(second.claim, first.claim), .75)
         self.assertIsNone(first.next_node_id)
@@ -175,7 +177,8 @@ class FullLessonFaultInjectionTests(unittest.TestCase):
         self.assertIsNone(first.code)
         self.assertEqual(second.code.text, code)
         self.assertEqual(stats.split_pages, 1)
-        self.assertEqual(stats.body_chars_after - stats.body_chars_before, 2)
+        self.assertIn("代码部分", second.introduction)
+        self.assertEqual(stats.body_chars_after - stats.body_chars_before, len(second.introduction))
         self.assertEqual(stats.page_retries, 0)
 
     def test_w2_6_page_cap_keeps_oversize_screen_instead_of_placeholder(self):

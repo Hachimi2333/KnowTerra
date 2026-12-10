@@ -542,3 +542,15 @@ class LessonRecoveryTests(unittest.TestCase):
         self.assertEqual(stats.body_chars_before, None)
         self.assertIn("本节内容较长，可在本屏内滚动阅读。", page.review_flags)
         self.assertGreater(page_body_size(page), 220)
+
+
+class ContinuationTests(unittest.TestCase):
+    def test_split_does_not_cut_teaching_text_to_make_room_for_bridge(self):
+        source = LessonPage(id="close-5", kind="close", title="总结", introduction="条件如下。",
+                            blocks=[text("前", "甲" * 200), {"type": "steps", "title": "后续核对", "steps": [
+                                {"title": "条件一", "text": "乙" * 160},
+                                {"title": "条件二", "text": "丙" * 174},
+                            ]}])
+        # The unbroken right block fits with the old two-character filler, but not the new bridge.
+        self.assertEqual(generation.split_page(source, 220), [source])
+        self.assertEqual(source.blocks[1].steps[0].text, "乙" * 160)

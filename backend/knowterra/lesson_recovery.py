@@ -325,9 +325,14 @@ def split_text_blocks(page: LessonPage) -> LessonPage:
 
 def split_page(page: LessonPage, limit: int) -> list[LessonPage]:
     """Return one unchanged screen or a balanced pair. Neither branch rewrites teaching content."""
-    from .lesson_quality import claim_similarity, page_body_size
+    from .lesson_quality import body_chars, claim_similarity, page_body_size
 
-    if not 8 * limit < 5 * page_body_size(page) <= 15 * limit:
+    original_size = page_body_size(page)
+    if not 8 * limit < 5 * original_size <= 15 * limit:
+        return [page]
+    # Include the navigation sentence in the actual rendered budget and character counts.
+    intro_limit = min(40, (original_size - 1) // 20)
+    if intro_limit < 15:
         return [page]
     candidates = []
     for position in range(1, len(page.blocks)):
@@ -338,13 +343,18 @@ def split_page(page: LessonPage, limit: int) -> list[LessonPage]:
         first = page.model_copy(update={
             "blocks": left, "next_node_id": None, "degraded": False, "placeholder": False,
         })
+        topic = re.sub(r"\s+", "", right[0].title).strip("「」。") or page.title
+        bridge = f"接着上一屏的内容，看清「{topic[:intro_limit - 14]}」。"
+        if body_chars(bridge) > intro_limit:
+            continue
         second = page.model_copy(update={
             "id": continuation_page_id(page.id), "blocks": right, "claim": claim,
-            "introduction": "续。", "images": [], "code": None, "trace": None,
+            "introduction": bridge, "images": [], "code": None, "trace": None,
             "degraded": False, "placeholder": False,
         })
         first_size, second_size = page_body_size(first), page_body_size(second)
-        if 100 * first_size > 115 * limit or 5 * second_size > 8 * limit:
+        if (100 * first_size > 115 * limit or 5 * second_size > 8 * limit
+                or 20 * (first_size + second_size - original_size) >= original_size):
             continue
         preferred = all(block.type in {"text", "steps"} for block in (left[-1], right[0]))
         candidates.append(((not preferred, abs(first_size - second_size)), first, second))

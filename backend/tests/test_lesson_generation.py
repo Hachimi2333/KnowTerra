@@ -228,3 +228,77 @@ class QuestionAuditTests(unittest.TestCase):
         self.assertEqual(stats.page_retries, 0)
         self.assertTrue(any("预测题未通过独立核验" in flag for flag in page.review_flags))
         self.assertIn("逐项核题", request.call_args_list[2].args[1][1]["content"])
+
+
+class VisualPageGenerationTests(unittest.TestCase):
+    ref = SourceRef(material_id="slides", page=3)
+    diagram = {"type": "diagram", "title": "依次检查", "layout": "flow", "items": [
+        {"title": "定位", "text": "找到当前结点。"}, {"title": "检查", "text": "分别查看左右孩子。"},
+    ]}
+    tree = {"type": "tree-representation", "title": "结点 A 的孩子", "root": "A",
+            "children": {"A": ["B", "C"], "B": [], "C": []}}
+    traversal = {"type": "binary-traversal", "title": "执行叶结点判断", "mode": "leaves", "root": "A",
+                 "children": {"A": [None, "B"], "B": [None, None]}}
+
+    def generate(self, kind, drafts, prior=()):
+        beat = Beat(action=kind, purpose="理解结点的关系和判断操作。", source_refs=[self.ref])
+        script = LessonScript.model_construct(claim="精确表示结点的关系。", next_node_id=None)
+        node = Node(id="visual", title="结点关系", summary="跟踪关系。", source_refs=[self.ref])
+        with patch.object(generation, "complete", side_effect=[json.dumps({
+            "title": "理解结点", "introduction": "先对照同一组关系。", "fact_ids": [], "blocks": blocks
+        }) for blocks in drafts]) as model:
+            result = generation.generate_page(
+                Settings(), node, script, beat, None, number=2, sources=[], facts=[],
+                snippets={("slides", 3): "二叉树左右孩子必须都空才是叶结点。"}, images={}, neighbors={},
+                prior=list(prior), review_flags=[], stats=generation.LessonGenerationStats(),
+            )
+        return result, model
+
+    def test_all_visual_shapes_use_the_current_schema_on_three_page_kinds(self):
+        for kind, block in (("formal", self.tree), ("demo", self.traversal),
+                            ("counter", {**self.diagram, "layout": "compare"})):
+            with self.subTest(kind=kind):
+                result, model = self.generate(kind, [[block]])
+                model.assert_called_once()
+                self.assertEqual(result.blocks[0].type, block["type"])
+                prompt = model.call_args.args[1][0]["content"]
+                for example in (self.tree, self.traversal, self.diagram):
+                    self.assertIn(f'"type":"{example["type"]}"', prompt)
+                self.assertIn("只用于资料确实涉及", prompt)
+                self.assertIn("[左,右]", prompt)
+
+    def test_visual_aliases_restore_original_content_without_another_request(self):
+        drafts = [[{**self.diagram, "layout": "compare", "type": "compare", "items": None, "steps": self.diagram["items"]},
+                   {**self.tree, "challenge_node": "未知"}, {**self.traversal, "default_order": "preorder"}]]
+        # Keep the two-panel alias as emitted by the provider, with the collection under steps.
+        del drafts[0][0]["items"]
+        result, model = self.generate("demo", drafts)
+        model.assert_called_once()
+        self.assertEqual(result.blocks[0].model_dump(), {**self.diagram, "layout": "compare"})
+        self.assertEqual(result.blocks[1].children, self.tree["children"])
+        self.assertIsNone(result.blocks[1].challenge_node)
+        self.assertEqual(result.blocks[2].children["A"], (None, "B"))
+
+    def test_invalid_tree_and_invented_code_lines_still_require_model_retry(self):
+        bad_tree = {**self.tree, "children": {"A": ["B"], "B": ["A"]}, "challenge_node": "未知"}
+        bad_code = {**self.traversal, "code_lines": {"check": 2}}
+        for bad in (bad_tree, bad_code):
+            with self.subTest(kind=bad["type"]):
+                result, model = self.generate("demo", [[bad], [self.traversal]])
+                self.assertEqual(model.call_count, 2)
+                self.assertEqual(result.blocks[0].children, {"A": (None, "B"), "B": (None, None)})
+                self.assertIsNone(result.blocks[0].code_lines)
+
+    def test_demo_prompt_receives_prior_example_data_and_distinct_page_roles(self):
+        formal, first_model = self.generate("formal", [[self.tree, self.diagram]])
+        self.assertIn("最多一个极简示意", first_model.call_args.args[1][0]["content"])
+        option = {"type": "steps", "title": "走一遍新输入", "steps": [
+            {"title": "定位 B", "text": "先找到 B。"}, {"title": "读孩子域", "text": "按顺序查看。"},
+        ]}
+        demo, second_model = self.generate("demo", [[option]], [formal])
+        self.assertEqual(demo.blocks[0].title, option["title"])
+        messages = second_model.call_args.args[1]
+        self.assertIn("尚未示范的动作", messages[0]["content"])
+        used = json.loads(messages[1]["content"])["已用素材"][0]
+        self.assertEqual(used["页型"], "formal")
+        self.assertEqual(used["已讲示意与演算"][1]["内容"]["结点关系"]["A"], ["B", "C"])
