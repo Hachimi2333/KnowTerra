@@ -1,5 +1,6 @@
 import asyncio
 import json
+from collections import defaultdict
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -7,6 +8,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import ValidationError
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
@@ -19,7 +21,7 @@ from .icons import resolve_node_icon
 from .lab import LabBlock
 from .ponder import resolve_node_ponder
 from .lab_generation import generate_lab, lab_kind
-from .lesson_generation import generate_lesson
+from .lesson_generation import EvidencePlan, generate_lesson
 from .lesson_queue import LessonQueue
 from .model import ROOT, ModelError, Settings, generate_project, tutor_answer
 from .quality import has_current_score, regenerate_page, score_lesson
@@ -31,6 +33,7 @@ from .schema import (
     LessonAnswers,
     LessonPage,
     LessonStatus,
+    Node,
     ProgressRequest,
     PredictionBlock,
     ProjectDefinition,
@@ -43,6 +46,90 @@ from .store import MaterialRecord, Store
 MAX_FILES_PER_PROJECT = 8
 PRACTICE_JOB_SUFFIX = "#practice"
 EXPERIMENT_JOB_SUFFIX = "#experiment"
+
+
+def _exploration_overview(definition: ProjectDefinition, progress: dict, weak_counts: dict[str, int]):
+    nodes = {node.id: node for region in definition.regions for node in region.nodes}
+    descendants = defaultdict(list)
+    scopes = {}
+    for region in definition.regions:
+        for node in region.nodes:
+            chain = definition.ancestors(node.id)
+            for ancestor in chain:
+                descendants[ancestor.id].append(node.id)
+            by_level = {item.level: {"id": item.id, "title": item.title, "level": item.level}
+                        for item in [*chain, node] if item.level in {"domain", "chapter"}}
+            scopes[node.id] = {**by_level, "region": {"id": region.id, "title": region.title, "level": "region"}}
+
+    def rate(ids, flag):
+        return sum(bool(progress.get(key, {}).get(flag)) for key in ids) / len(ids) if ids else 0.0
+
+    summary = {
+        "overall_explored_rate": rate(nodes, "explored"),
+        "overall_mastered_rate": rate(nodes, "mastered"),
+        "by_node": {
+            node_id: {"explored_rate": rate(ids, "explored"), "mastered_rate": rate(ids, "mastered"),
+                      "weak_count": sum(weak_counts.get(key, 0) for key in ids), "descendant_count": len(ids)}
+            for node_id, ids in descendants.items()
+        },
+    }
+    links = []
+    for edge in definition.edges:
+        left, right = scopes[edge.source], scopes[edge.target]
+        for level in ("domain", "chapter", "region"):
+            if level in left and level in right and left[level]["id"] != right[level]["id"]:
+                links.append({**edge.model_dump(mode="json"), "source_title": nodes[edge.source].title,
+                              "target_title": nodes[edge.target].title,
+                              "source_scope": left[level], "target_scope": right[level]})
+                break
+    return summary, links
+
+
+def _tutor_pedagogy(store: Store, project_id: str, node: Node, page_id: str | None) -> dict:
+    context = {}
+    cached = store.latest_lesson_evidence(project_id, node.id)
+    if cached:
+        try:
+            plan = EvidencePlan.model_validate_json(cached)
+        except ValidationError:
+            pass
+        else:
+            refs = {(ref.material_id, ref.page) for ref in node.source_refs}
+            facts = [fact for fact in plan.facts if (fact.source.material_id, fact.source.page) in refs]
+            if facts:
+                context.update(facts=[{"kind": fact.kind, "detail": fact.detail[:320],
+                                       "source": fact.source.model_dump(mode="json")} for fact in facts[:16]],
+                               likely_confusions=plan.likely_confusions)
+    lesson = node.lesson
+    if lesson:
+        selected = [page for page in lesson.pages if page.id == page_id]
+        if lesson.goal:
+            context["goal"] = lesson.goal
+        claims = [{"page_id": page.id, "claim": page.claim} for page in selected or lesson.pages if page.claim]
+        if claims:
+            context["claims"] = claims
+
+    mistakes = []
+    for attempt in store.recent_wrong_answers(project_id, node.id):
+        result = attempt["result"]
+        selected_option = result.get("selected_option")
+        mistake = {key: result[key] for key in ("hint", "explanation", "review_page") if result.get(key)}
+        if type(selected_option) is int:
+            mistake["selected_option"] = selected_option
+        group, index = attempt["set_index"], attempt["question_index"]
+        if lesson and 0 <= group < len(lesson.practice) and 0 <= index < len(lesson.practice[group]):
+            revision = lesson.first_practice_revision if group == 0 else 0
+            current = lesson.practice[group][index]
+            if (revision == attempt["revision"] and current.answer_index == result.get("answer_index")
+                    and current.review_page == result.get("review_page")):
+                mistake["question"] = current.question
+                if type(selected_option) is int and 0 <= selected_option < len(current.options):
+                    mistake["selected_option_text"] = current.options[selected_option]
+        if mistake:
+            mistakes.append(mistake)
+    if mistakes:
+        context["recent_wrong_answers"] = mistakes
+    return context
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -96,6 +183,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         materials = store.list_materials(row["id"])
         primary_material_id = materials[0]["id"] if materials else ""
         data = definition.model_dump(mode="json")
+        progress = store.progress(row["id"])
+        weak_counts = store.wrong_answer_counts(row["id"])
+        data["exploration_summary"], data["cross_links"] = _exploration_overview(definition, progress, weak_counts)
         if definition.exploration_map is None and row["format"] != "example":
             data["exploration_map"] = ExplorationMap(
                 id="course-map", title=definition.title, route=definition.description,
@@ -110,6 +200,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         for region, region_model in zip(data["regions"], definition.regions, strict=True):
             for node, node_model in zip(region["nodes"], region_model.nodes, strict=True):
                 node["blocks"] = blocks_payload(node_model.blocks)
+                node["weak_count"] = weak_counts.get(node_model.id, 0)
                 icon_key, icon_svg = resolve_node_icon(
                     node_model.id, node_model.title, node_model.summary, node_model.icon, node_model.icon_svg
                 )
@@ -161,7 +252,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 }
                 for item in materials
             ],
-            "progress": store.progress(row["id"]),
+            "progress": progress,
         }
 
     async def read_uploads(files: list[UploadFile]) -> list[tuple[str, bytes]]:
@@ -847,7 +938,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 node.source_refs = [SourceRef(material_id=materials[0].id, page=page) for page in node.source_pages]
         history = [ChatTurn(role=msg["role"], text=msg["text"][:2800]) for msg in session["messages"]]
         try:
-            answer = tutor_answer(settings, definition.title, node, materials, request.question, history)
+            answer = tutor_answer(
+                settings, definition.title, node, materials, request.question, history,
+                pedagogy_context=_tutor_pedagogy(store, project_id, node, request.page_id) if node else None,
+            )
         except ModelError as error:
             raise HTTPException(error.status, str(error)) from error
         return store.append_chat_turn(

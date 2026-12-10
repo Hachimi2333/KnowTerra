@@ -22,6 +22,18 @@ def _builtin_project(definition: ProjectDefinition) -> ProjectDefinition:
     return definition
 
 
+# Handle both legacy result arrays and revision-tagged attempts.
+_WRONG_ANSWERS = """
+    FROM lesson_attempts AS attempt
+    JOIN json_each(CASE WHEN json_valid(attempt.result) THEN
+        CASE json_type(attempt.result)
+            WHEN 'array' THEN attempt.result ELSE json_extract(attempt.result, '$.answers')
+        END END) AS answer
+    WHERE attempt.project_id = ? AND typeof(answer.key) = 'integer'
+      AND CASE WHEN answer.type = 'object' THEN json_type(answer.value, '$.correct') END = 'false'
+"""
+
+
 @dataclass(frozen=True)
 class MaterialRecord:
     id: str
@@ -321,6 +333,13 @@ class Store:
             """, (project_id, node_id, signature)).fetchone()
             return row["plan"] if row else None
 
+    def latest_lesson_evidence(self, project_id: str, node_id: str) -> str | None:
+        with self.connection() as db:
+            row = db.execute(
+                "SELECT plan FROM lesson_evidence WHERE project_id = ? AND node_id = ?", (project_id, node_id)
+            ).fetchone()
+            return row["plan"] if row else None
+
     def save_lesson_evidence(self, project_id: str, node_id: str, signature: str, plan: str):
         with self.connection() as db:
             db.execute("""
@@ -457,6 +476,25 @@ class Store:
             """, (project_id, node_id, explored, correct, action == "answer", option))
         row = db.execute("SELECT * FROM progress WHERE project_id = ? AND node_id = ?", (project_id, node_id)).fetchone()
         return self.progress_record(row)
+
+    def wrong_answer_counts(self, project_id: str) -> dict[str, int]:
+        with self.connection() as db:
+            rows = db.execute(
+                "SELECT attempt.node_id, count(*) AS count " + _WRONG_ANSWERS + " GROUP BY attempt.node_id",
+                (project_id,),
+            ).fetchall()
+            return {row["node_id"]: row["count"] for row in rows}
+
+    def recent_wrong_answers(self, project_id: str, node_id: str, limit: int = 5) -> list[dict]:
+        with self.connection() as db:
+            rows = db.execute(
+                """SELECT attempt.set_index, coalesce(json_extract(attempt.result, '$.revision'), 0) AS revision,
+                          answer.key AS question_index, answer.value AS result """ + _WRONG_ANSWERS
+                + " AND attempt.node_id = ? ORDER BY attempt.rowid DESC, answer.key DESC LIMIT ?",
+                (project_id, node_id, limit),
+            ).fetchall()
+        return [{"set_index": row["set_index"], "revision": row["revision"], "question_index": row["question_index"],
+                 "result": json.loads(row["result"])} for row in rows]
 
     def lesson_attempt(self, project_id, node_id, set_index, revision=0):
         with self.connection() as db:

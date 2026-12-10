@@ -608,6 +608,7 @@ class RenameSessionRequest(BaseModel):
 class SendMessageRequest(BaseModel):
     question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1500)]
     node_id: Identifier | None = None
+    page_id: Identifier | None = None
 
 
 class ProgressRequest(BaseModel):

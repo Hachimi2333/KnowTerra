@@ -7,7 +7,7 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from time import monotonic
 from typing import Literal
@@ -138,6 +138,46 @@ class EvidencePlan(BaseModel):
     facts: list[EvidenceFact] = Field(min_length=1, max_length=60)
     prerequisites: list[ShortText] = Field(default_factory=list, max_length=12)
     likely_confusions: list[ShortText] = Field(default_factory=list, max_length=12)
+
+
+@dataclass(frozen=True)
+class CourseImageHook:
+    source: tuple[str, int]
+    node_id: str | None = None
+    transcript: str = ""
+    extraction_guidance: str = ""
+    retain_facts: Callable[[EvidencePlan], None] | None = None
+    protected_detail: str = ""
+    code_text: str = ""
+    code_alias: str = ""
+    code_note: tuple[int, str] | None = None
+
+
+_REVIEWED_LEAF_CODE = "\n".join(_LEAVES_TRANSCRIPT.splitlines()[2:])
+COURSE_IMAGE_HOOKS = {
+    _SIBLING_IMAGE_SHA: CourseImageHook(
+        source=_SIBLING_DIAGRAM, node_id="child-sibling",
+        extraction_guidance=(
+            "\n读儿子–兄弟原图时逐个核对 FirstChild 与 NextSibling。叶子没有孩子，仍可能有下一个兄弟。"
+            "本图中 I 的右域指向 J，K 的右域指向 L。空域须分别依据原图，不能概括为所有叶子的两个域都空。"
+        ),
+        retain_facts=_retain_sibling_diagram_fact, protected_detail=_SIBLING_CORRECTION,
+    ),
+    _LEAVES_IMAGE_SHA: CourseImageHook(
+        source=_LEAVES_DIAGRAM, transcript=_LEAVES_TRANSCRIPT, code_text=_REVIEWED_LEAF_CODE,
+        code_alias=_REVIEWED_LEAF_CODE.replace("BT-Left", "BT->Left"),
+        code_note=(4, "原图的 BT-Left 漏了 >。C 语言通过 BT->Left 访问左孩子。"),
+    ),
+}
+
+
+def _reviewed_image_hook(source, snippets, image_hooks):
+    if image_hooks is not None:
+        return image_hooks.get(source)
+    # Historical replay utilities only have the already-reviewed transcript.
+    return next((hook for hook in COURSE_IMAGE_HOOKS.values()
+                 if hook.source == source and hook.transcript and snippets.get(source, "").endswith(hook.transcript)),
+                None)
 
 
 INSTRUCTIONS = """你负责把一个课件知识点重构为可以自学的理工科微课。
@@ -298,6 +338,7 @@ def _attach_evidence_code(
     coverage: dict[str, str],
     plan: EvidencePlan,
     snippets: dict[tuple[str, int], str],
+    image_hooks: dict[tuple[str, int], CourseImageHook] | None = None,
 ) -> None:
     facts_by_source = defaultdict(list)
     for fact in plan.facts:
@@ -309,11 +350,10 @@ def _attach_evidence_code(
         if any(page.code and page.code.source == source for page in pages.values()):
             continue
         page = next((pages[coverage[fact.id]] for fact in facts if pages[coverage[fact.id]].code is None), None)
-        if page is not None and source_key == _LEAVES_DIAGRAM and snippets[source_key].endswith(_LEAVES_TRANSCRIPT):
-            code = _LEAVES_TRANSCRIPT.splitlines()[2:]
-            page.code = LessonCode(source=source, text="\n".join(code), notes=[
-                CodeNote(line=4, detail="原图的 BT-Left 漏了 >。C 语言通过 BT->Left 访问左孩子。")
-            ])
+        hook = _reviewed_image_hook(source_key, snippets, image_hooks)
+        if page is not None and hook and hook.code_text:
+            notes = [CodeNote(line=hook.code_note[0], detail=hook.code_note[1])] if hook.code_note else []
+            page.code = LessonCode(source=source, text=hook.code_text, notes=notes)
             continue
         if page is None or any(not fact.text_lines for fact in facts):
             continue
@@ -355,6 +395,7 @@ def _validate_fact_coverage(
     lesson: Lesson, coverage: dict, plan: EvidencePlan,
     snippets: dict[tuple[str, int], str], images: dict[tuple[str, int], str],
     *, on_missing_media: Callable[[LessonPage, str], None] | None = None,
+    image_hooks: dict[tuple[str, int], CourseImageHook] | None = None,
 ) -> None:
     if not isinstance(coverage, dict) or set(coverage) != {fact.id for fact in plan.facts}:
         raise ValueError("Every extracted fact needs a coverage entry")
@@ -365,7 +406,7 @@ def _validate_fact_coverage(
             raise ValueError(f"Fact {fact.id} needs a lesson page citing its source")
         if pages[page_id].kind in {"hook", "close"}:
             pages[page_id].review_flags.append(f"事实 {fact.id} 宜放在讲解页。")
-    _attach_evidence_code(pages, coverage, plan, snippets)
+    _attach_evidence_code(pages, coverage, plan, snippets, image_hooks)
     for fact in plan.facts:
         if fact.kind == "figure" and (fact.source.material_id, fact.source.page) in images and not any(
             image.source == fact.source for page in lesson.pages for image in page.images
@@ -496,7 +537,10 @@ def _repair_visual_block(block: dict) -> dict:
     return block
 
 
-def repair_page_shape(draft: dict, snippets: dict[tuple[str, int], str]) -> tuple[dict, list[str]]:
+def repair_page_shape(
+    draft: dict, snippets: dict[tuple[str, int], str],
+    image_hooks: dict[tuple[str, int], CourseImageHook] | None = None,
+) -> tuple[dict, list[str]]:
     fixed, flags = normalize_failed_draft(draft)
     code = fixed.get("code")
     source = code.get("source") if isinstance(code, dict) else None
@@ -506,14 +550,12 @@ def repair_page_shape(draft: dict, snippets: dict[tuple[str, int], str]) -> tupl
             material, page = candidates[0]
             code["source"] = {"material_id": material, "page": page}
             flags.append("将唯一匹配的课件标识转换为页引用")
-        elif (len(snippets) == 1 and _LEAVES_DIAGRAM in snippets
-                and snippets[_LEAVES_DIAGRAM].endswith(_LEAVES_TRANSCRIPT)):
-            # This page has a verified transcription. Recognize the copied function,
-            # then display the actual source, including its documented missing '>'.
-            original = "\n".join(_LEAVES_TRANSCRIPT.splitlines()[2:])
-            if " ".join(source.split()) == " ".join(original.replace("BT-Left", "BT->Left").split()):
-                material, page = _LEAVES_DIAGRAM
-                code.update(source={"material_id": material, "page": page}, text=original)
+        elif len(snippets) == 1:
+            key = next(iter(snippets))
+            hook = _reviewed_image_hook(key, snippets, image_hooks)
+            if hook and hook.code_alias and " ".join(source.split()) == " ".join(hook.code_alias.split()):
+                material, page = key
+                code.update(source={"material_id": material, "page": page}, text=hook.code_text)
                 code.pop("source_lines", None)
                 flags.append("将误作出处的函数文字还原为已核对的课件原代码")
     claim = fixed.get("claim")
@@ -612,6 +654,7 @@ def generate_page(
     split_pages: list[LessonPage] | None = None,
     hierarchy_context: HierarchyContext | None = None,
     chapter_context: ChapterContext | None = None,
+    image_hooks: dict[tuple[str, int], CourseImageHook] | None = None,
 ) -> LessonPage:
     neighbor_claims = neighbor_claims or {}
     prompt = "\n".join((_PAGE_FORMAT, LEVEL_GUIDANCE[node.level], PAGE_PLAYBOOKS[beat.action]))
@@ -759,7 +802,7 @@ def generate_page(
             reason = page_block_reason(error)
             if draft is not None:
                 candidates.append((draft, str(error).splitlines()[0]))
-                fixed, fixes = repair_page_shape(draft, snippets)
+                fixed, fixes = repair_page_shape(draft, snippets, image_hooks)
                 if fixes:
                     try:
                         return accept_draft(fixed, [
@@ -1028,9 +1071,11 @@ def _generate_scripted_lesson(
     hierarchy_context: HierarchyContext | None = None,
     on_page_ready: Callable[[LessonPage, int, int], None] | None = None,
     chapter_context: ChapterContext | None = None,
+    image_hooks: dict[tuple[str, int], CourseImageHook] | None = None,
 ) -> Lesson:
     facts = {fact.id: fact for fact in plan.facts}
     review_flags = []
+    protected_details = {hook.protected_detail for hook in (image_hooks or {}).values() if hook.protected_detail}
 
     def script_attempt() -> None:
         stats.script_attempts += 1
@@ -1042,7 +1087,7 @@ def _generate_scripted_lesson(
             fact_kinds={key: fact.kind for key, fact in facts.items()},
             require_counter=any(fact.kind == "boundary" for fact in facts.values()),
             protected_fact_ids=frozenset(fact.id for fact in facts.values()
-                                        if fact.kind in {"code", "figure", "boundary"} or fact.detail == _SIBLING_CORRECTION),
+                                        if fact.kind in {"code", "figure", "boundary"} or fact.detail in protected_details),
             on_block=lambda: record_block(stats, "脚本", "微课脚本结构"), on_attempt=script_attempt,
             hierarchy_context=hierarchy_context,
         )
@@ -1084,6 +1129,7 @@ def _generate_scripted_lesson(
             snippets={key: snippets[key] for key in refs}, images={key: value for key, value in images.items() if key in refs},
             neighbors=neighbors, prior=pages, review_flags=review_flags, stats=stats, neighbor_claims=neighbor_claims,
             split_pages=overflow, hierarchy_context=hierarchy_context, chapter_context=chapter_context,
+            image_hooks=image_hooks,
         )
         pages.append(page)
         if overflow:
@@ -1121,7 +1167,8 @@ def _generate_scripted_lesson(
             draft.practice_pending = False
             record_block(stats, "写页", "缺失课件媒体")
 
-        _validate_fact_coverage(draft, coverage, covered_plan, snippets, images, on_missing_media=mark_missing_media)
+        _validate_fact_coverage(draft, coverage, covered_plan, snippets, images,
+                                on_missing_media=mark_missing_media, image_hooks=image_hooks)
         for index, page in enumerate(draft.pages):
             try:
                 validate_page_quality(page, draft.pages[:index], script.claim, neighbors.get(page.next_node_id), node_title=node.title,
@@ -1237,6 +1284,7 @@ def _generate_lesson(
     images = {}
     remaining_image_bytes = 3_000_000
     image_digests = {}
+    image_hooks = {}
     for material in materials:
         for page in material.pages:
             key = (material.id, page.number)
@@ -1254,9 +1302,12 @@ def _generate_lesson(
                     remaining_image_bytes -= len(data)
                     images[key] = base64.b64encode(data).decode("ascii")
                     image_digests[key] = sha256(data).hexdigest()
-                    if key == _LEAVES_DIAGRAM and image_digests[key] == _LEAVES_IMAGE_SHA:
-                        snippets[key] = f"{page.text}\n{_LEAVES_TRANSCRIPT}"
-                        evidence[-1]["text"] = snippets[key][:4000]
+                    hook = COURSE_IMAGE_HOOKS.get(image_digests[key])
+                    if hook and key == hook.source and hook.node_id in {None, node.id}:
+                        image_hooks[key] = hook
+                        if hook.transcript:
+                            snippets[key] = f"{page.text}\n{hook.transcript}"
+                            evidence[-1]["text"] = snippets[key][:4000]
     if not evidence:
         raise ModelError("没有可用于这节微课的课件出处。", 422)
     has_readable_text = any(
@@ -1281,13 +1332,7 @@ def _generate_lesson(
         text = json.dumps(payload, ensure_ascii=False)
         return [{"type": "text", "text": text}, *image_content] if image_content else text
 
-    extraction_prompt = EXTRACTION
-    retain_sibling_rule = node.id == "child-sibling" and image_digests.get(_SIBLING_DIAGRAM) == _SIBLING_IMAGE_SHA
-    if retain_sibling_rule:
-        extraction_prompt += (
-            "\n读儿子–兄弟原图时逐个核对 FirstChild 与 NextSibling。叶子没有孩子，仍可能有下一个兄弟。"
-            "本图中 I 的右域指向 J，K 的右域指向 L。空域须分别依据原图，不能概括为所有叶子的两个域都空。"
-        )
+    extraction_prompt = EXTRACTION + "".join(hook.extraction_guidance for hook in image_hooks.values())
 
     def extract_plan():
         lines_by_source = {
@@ -1311,8 +1356,9 @@ def _generate_lesson(
                 plan = EvidencePlan.model_validate(decode_object(complete(extraction_settings, messages)))
                 if len({fact.id for fact in plan.facts}) != len(plan.facts):
                     raise ValueError("Fact IDs must be unique")
-                if retain_sibling_rule:
-                    _retain_sibling_diagram_fact(plan)
+                for hook in image_hooks.values():
+                    if hook.retain_facts:
+                        hook.retain_facts(plan)
                 for fact in plan.facts:
                     key = (fact.source.material_id, fact.source.page)
                     if key not in snippets:
@@ -1379,6 +1425,7 @@ def _generate_lesson(
             composition_settings, node, materials, neighbors, plan, evidence, snippets, images,
             separate_practice=separate_practice, stats=stats, neighbor_claims=neighbor_claims,
             hierarchy_context=hierarchy_context, on_page_ready=on_page_ready, chapter_context=chapter_context,
+            image_hooks=image_hooks,
         )
     code_sources = {(fact.source.material_id, fact.source.page) for fact in plan.facts if fact.kind == "code"}
     lesson_sources = [
@@ -1428,7 +1475,7 @@ def _generate_lesson(
                 _has_prediction(page) for page in lesson.pages if page.stage == "interact"
             ):
                 lesson.review_flags.append("建议在交互页安排一个可点击的预测。")
-            _validate_fact_coverage(lesson, composed.get("coverage"), plan, snippets, images)
+            _validate_fact_coverage(lesson, composed.get("coverage"), plan, snippets, images, image_hooks=image_hooks)
             if not lesson.goal or not all(page.stage for page in lesson.pages):
                 lesson.review_flags.append("建议提供整节目标，并标明各页教学阶段。")
             for page in lesson.pages:
