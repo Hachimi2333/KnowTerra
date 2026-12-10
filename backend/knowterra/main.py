@@ -280,7 +280,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/status")
     def status():
-        return {"model_configured": settings.configured, "example_id": EXAMPLE_ID}
+        return {
+            "model_configured": settings.configured,
+            "fast_model_configured": settings.fast_model_configured,
+            "example_id": EXAMPLE_ID,
+        }
 
     @app.get("/api/projects")
     def projects():

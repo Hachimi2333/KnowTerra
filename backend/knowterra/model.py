@@ -3,11 +3,12 @@ import json
 import os
 import re
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Thread
 from time import monotonic
+from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
@@ -38,6 +39,9 @@ ROOT = Path(__file__).resolve().parents[2]
 logger = logging.getLogger(__name__)
 
 
+ModelTier = Literal["strong", "fast"]
+
+
 @dataclass(frozen=True)
 class Settings:
     url: str = ""
@@ -48,10 +52,15 @@ class Settings:
     stream: bool = False
     disable_thinking: bool = False
     scripted_lessons: bool = False
+    fast_model: str = ""
 
     @property
     def configured(self) -> bool:
         return bool(self.url and self.model)
+
+    @property
+    def fast_model_configured(self) -> bool:
+        return bool(self.url and self.fast_model)
 
     @classmethod
     def from_environment(cls):
@@ -64,7 +73,15 @@ class Settings:
             database=ROOT / db if not db.is_absolute() else db,
             vision=os.environ.get("KNOWTERRA_MODEL_VISION", "").strip().lower() in {"1", "true", "yes"},
             scripted_lessons=os.environ.get("KNOWTERRA_SCRIPTED_LESSONS", "").strip().lower() in {"1", "true", "yes"},
+            fast_model=os.environ.get("KNOWTERRA_FAST_MODEL_NAME", "").strip(),
         )
+
+
+def route_settings(settings: Settings, tier: ModelTier = "strong") -> Settings:
+    """Route lightweight verification/repair tasks to the configured fast model when available."""
+    if tier == "fast" and settings.fast_model:
+        return replace(settings, model=settings.fast_model)
+    return settings
 
 
 class ModelError(Exception):

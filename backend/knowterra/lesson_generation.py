@@ -9,6 +9,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from hashlib import sha256
+from threading import Lock
 from time import monotonic
 from typing import Literal
 
@@ -26,7 +27,7 @@ from .lesson_recovery import (
 from .lesson_script import (
     LEVEL_GUIDANCE, Beat, HierarchyContext, LessonScript, fallback_script, generate_script, hierarchy_payload,
 )
-from .model import ModelError, Settings, StreamDeadlineError, complete, decode_object, supports_maas_lesson_streaming
+from .model import ModelError, ModelTier, Settings, StreamDeadlineError, complete, decode_object, route_settings, supports_maas_lesson_streaming
 from .schema import (
     BinaryTraversalBlock, BodyText, CodeNote, DiagramBlock, GenerationStats, Identifier, Lesson, LessonCode, LessonImage, LessonPage, LessonStatus,
     LessonPageKind, LessonQuestion, Node, PredictionBlock, Quiz, ShortText, SourceRef, Step, StepsBlock, TextBlock, TreeRepresentationBlock, _LESSON_PAGE_LIMITS,
@@ -35,6 +36,23 @@ from .store import MaterialRecord, Store
 
 logger = logging.getLogger(__name__)
 EVIDENCE_PROMPT_VERSION = "step2-review-2026-12-09-v1"
+_CALL_STATS_LOCK = Lock()
+
+
+def _record_model_call(stats: GenerationStats | None, tier: ModelTier) -> None:
+    if stats is None:
+        return
+    with _CALL_STATS_LOCK:
+        if tier == "fast":
+            stats.fast_model_calls += 1
+        else:
+            stats.strong_model_calls += 1
+
+
+def _complete_tiered(settings: Settings, messages: list[dict], *, tier: ModelTier, stats: GenerationStats | None = None) -> str:
+    routed = route_settings(settings, tier)
+    _record_model_call(stats, tier)
+    return complete(routed, messages)
 class LessonGenerationStats(GenerationStats):
     feedback_coverage: float | None = None
     review_page_distribution: dict[str, int] = Field(default_factory=dict)
@@ -747,7 +765,7 @@ def generate_page(
             key = block.model_dump_json()
             if key not in checked_predictions:
                 try:
-                    checked_predictions[key] = _repair_prediction(settings, block)
+                    checked_predictions[key] = _repair_prediction(settings, block, stats=stats)
                 except (ValueError, ModelError) as error:
                     logger.info("预测题未通过核验 %s：%s", page.id, error)
                     checked_predictions[key] = None
@@ -787,7 +805,7 @@ def generate_page(
         stats.page_retries += int(attempt > 0)
         draft = None
         try:
-            draft = decode_object(complete(settings, messages))
+            draft = decode_object(_complete_tiered(settings, messages, tier="strong", stats=stats))
             return accept_draft(draft)
         except StreamDeadlineError:
             reason = "本页流式读取超时"
@@ -904,13 +922,14 @@ def _read_practice_question(draft: object, allowed_pages: dict[str, str]) -> Les
     return question
 
 
-def _quiz_settings(settings: Settings) -> Settings:
+def _quiz_settings(settings: Settings, *, tier: ModelTier = "fast") -> Settings:
     # Keep the existing HTTP timeouts and streaming deadline in model.complete.
-    return replace(settings, disable_thinking=False)
+    return replace(route_settings(settings, tier), disable_thinking=False)
 
 
-def verify_single_answer(settings: Settings, question: Quiz) -> None:
-    response = decode_object(complete(_quiz_settings(settings), [
+def verify_single_answer(settings: Settings, question: Quiz, *, stats: GenerationStats | None = None) -> None:
+    _record_model_call(stats, "fast")
+    response = decode_object(complete(_quiz_settings(settings, tier="fast"), [
         {"role": "system", "content": _QUIZ_AUDIT},
         {"role": "user", "content": json.dumps(
             {"题面": question.question, "选项": question.options}, ensure_ascii=False,
@@ -921,10 +940,11 @@ def verify_single_answer(settings: Settings, question: Quiz) -> None:
     validate_quiz_verdicts(question, response["verdicts"])
 
 
-def _audit_prediction(settings: Settings, question: PredictionBlock) -> None:
+def _audit_prediction(settings: Settings, question: PredictionBlock, *, stats: GenerationStats | None = None) -> None:
     """Solve the question independently and verify the published explanation separately."""
-    verify_single_answer(settings, question)
-    response = decode_object(complete(_quiz_settings(settings), [
+    verify_single_answer(settings, question, stats=stats)
+    _record_model_call(stats, "fast")
+    response = decode_object(complete(_quiz_settings(settings, tier="fast"), [
         {"role": "system", "content": (
             "独立核对预测题解析是否推出所选答案。核查算式、计数口径和前后结论，不因末句正确而接受错误过程。"
             '只返回 JSON {"consistent":true,"basis":"一句核对依据"}，解析有错误或自相矛盾填 false。'
@@ -938,19 +958,20 @@ def _audit_prediction(settings: Settings, question: PredictionBlock) -> None:
         raise ValueError("预测题解析未通过一致性核验：" + str(response.get("basis", ""))[:200])
 
 
-def _repair_prediction(settings: Settings, block: PredictionBlock) -> PredictionBlock:
+def _repair_prediction(settings: Settings, block: PredictionBlock, *, stats: GenerationStats | None = None) -> PredictionBlock:
     try:
-        _audit_prediction(settings, block)
+        _audit_prediction(settings, block, stats=stats)
         return block
     except ValueError as error:
-        corrected = PredictionBlock.model_validate(decode_object(complete(_quiz_settings(settings), [
+        _record_model_call(stats, "fast")
+        corrected = PredictionBlock.model_validate(decode_object(complete(_quiz_settings(settings, tier="fast"), [
             {"role": "system", "content": "只修复这一道预测题，使题面自足、答案唯一且解析推导一致。返回原格式 JSON。"},
             {"role": "user", "content": json.dumps({
                 "预测题": block.model_dump(), "原因": str(error)[:400],
                 **({"逐项核题": error.verdicts} if isinstance(error, QuizVerdictError) else {}),
             }, ensure_ascii=False)},
         ])))
-        _audit_prediction(settings, corrected)
+        _audit_prediction(settings, corrected, stats=stats)
         return corrected
 
 
@@ -966,7 +987,8 @@ def _repair_practice_question(
                 if stats is not None:
                     record_assembly_retry(stats)
                 action = "重写此题" if attempt <= 2 else "丢弃此题，补一道不同的新题"
-                response = decode_object(complete(_quiz_settings(settings), [
+                _record_model_call(stats, "fast")
+                response = decode_object(complete(_quiz_settings(settings, tier="fast"), [
                     {"role": "system", "content": f"{action}，只返回单题 JSON 对象。{_PRACTICE_FORMAT}"},
                     {"role": "user", "content": json.dumps({
                         **({"上次草稿": draft, "拒绝原因": last_reason,
@@ -979,7 +1001,7 @@ def _repair_practice_question(
                 ]))
                 draft = response
             question = _read_practice_question(draft, allowed_pages)
-            verify_single_answer(settings, question)
+            verify_single_answer(settings, question, stats=stats)
             return question
         except ValueError as error:
             if stats:
@@ -1013,7 +1035,8 @@ def _generate_scripted_practice(
         if attempt:
             record_assembly_retry(stats)
         try:
-            practice = decode_object(complete(_quiz_settings(settings), messages)).get("practice")
+            _record_model_call(stats, "strong")
+            practice = decode_object(complete(_quiz_settings(settings, tier="strong"), messages)).get("practice")
             if not isinstance(practice, list) or not 1 <= len(practice) <= 12 or any(
                 not isinstance(group, list) or not 1 <= len(group) <= 20 for group in practice
             ):
@@ -1079,6 +1102,7 @@ def _generate_scripted_lesson(
 
     def script_attempt() -> None:
         stats.script_attempts += 1
+        _record_model_call(stats, "strong")
 
     try:
         script = generate_script(
@@ -1198,6 +1222,99 @@ def _generate_scripted_lesson(
         return draft
 
 
+def _lesson_content_fingerprint(
+    settings: Settings,
+    node: Node,
+    materials: list[MaterialRecord],
+    *,
+    separate_practice: bool,
+) -> tuple[str | None, dict[tuple[str, int], str], dict[str, SourceRef]]:
+    allowed = {(ref.material_id, ref.page) for ref in node.source_refs}
+    if not allowed:
+        return None, {}, {}
+    source_to_digest: dict[tuple[str, int], str] = {}
+    digest_to_source: dict[str, SourceRef] = {}
+    for material in materials:
+        for page in material.pages:
+            key = (material.id, page.number)
+            if key not in allowed:
+                continue
+            digest = sha256(f"{int(page.visual_only)}:{page.text[:4000]}".encode("utf-8")).hexdigest()
+            source_to_digest[key] = digest
+            digest_to_source.setdefault(digest, SourceRef(material_id=material.id, page=page.number))
+    if not source_to_digest:
+        return None, {}, {}
+    payload = [
+        settings.model,
+        settings.fast_model,
+        EVIDENCE_PROMPT_VERSION,
+        node.title,
+        node.summary,
+        node.level,
+        separate_practice,
+        sorted(source_to_digest.values()),
+    ]
+    fingerprint = sha256(json.dumps(payload, ensure_ascii=False).encode("utf-8")).hexdigest()
+    return fingerprint, source_to_digest, digest_to_source
+
+
+def _hydrate_cached_lesson(
+    raw_json: str,
+    project_id: str,
+    node: Node,
+    neighbors: dict[str, str],
+    digest_to_source: dict[str, SourceRef],
+) -> Lesson | None:
+    try:
+        envelope = json.loads(raw_json)
+        if (envelope.get("source_project_id") == project_id
+                and envelope.get("source_node_id") == node.id):
+            return None
+        lesson_data = envelope["lesson"]
+        source_keys = envelope["source_keys"]
+        if not isinstance(lesson_data, dict) or not isinstance(source_keys, dict):
+            return None
+
+        def remap_ref(ref: object) -> dict | None:
+            if not isinstance(ref, dict):
+                return None
+            digest = source_keys.get(f"{ref.get('material_id')}:{ref.get('page')}")
+            target = digest_to_source.get(digest) if digest else None
+            return target.model_dump(mode="json") if target else None
+
+        for page in lesson_data.get("pages", []):
+            if not isinstance(page, dict):
+                return None
+            if page.get("next_node_id") not in neighbors:
+                page["next_node_id"] = None
+            remapped_sources = [remap_ref(ref) for ref in page.get("sources", [])]
+            if any(item is None for item in remapped_sources):
+                return None
+            page["sources"] = remapped_sources
+            for image in page.get("images", []):
+                if not isinstance(image, dict):
+                    return None
+                remapped = remap_ref(image.get("source"))
+                if remapped is None:
+                    return None
+                image["source"] = remapped
+            if isinstance(page.get("code"), dict):
+                remapped = remap_ref(page["code"].get("source"))
+                if remapped is None:
+                    return None
+                page["code"]["source"] = remapped
+
+        lesson = Lesson.model_validate(lesson_data)
+        if lesson.status != LessonStatus.ready or any(p.placeholder or p.degraded for p in lesson.pages):
+            return None
+        node_data = node.model_dump()
+        node_data["lesson"] = lesson.model_dump()
+        Node.model_validate(node_data)
+        return lesson
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
 def generate_lesson(
     settings: Settings,
     project_id: str,
@@ -1212,6 +1329,7 @@ def generate_lesson(
     hierarchy_context: HierarchyContext | None = None,
     on_page_ready: Callable[[LessonPage, int, int], None] | None = None,
     chapter_context: ChapterContext | None = None,
+    bypass_cache: bool = False,
 ) -> Lesson:
     if not settings.scripted_lessons:
         return _generate_lesson(settings, project_id, node, materials, neighbors, evidence_store=evidence_store,
@@ -1220,6 +1338,33 @@ def generate_lesson(
                                 chapter_context=chapter_context)
     started = monotonic()
     stats = LessonGenerationStats()
+    fingerprint, source_to_digest, digest_to_source = (
+        _lesson_content_fingerprint(settings, node, materials, separate_practice=separate_practice)
+        if evidence_store is not None else (None, {}, {})
+    )
+    if evidence_store is not None and fingerprint and not bypass_cache:
+        cached_raw = evidence_store.lesson_cache(fingerprint)
+        if cached_raw:
+            hydrated = _hydrate_cached_lesson(cached_raw, project_id, node, neighbors, digest_to_source)
+            if hydrated is not None:
+                if on_page_ready is not None:
+                    for index, page in enumerate(hydrated.pages, 1):
+                        on_page_ready(page, index, len(hydrated.pages))
+                stats.status = hydrated.status
+                stats.page_count = len(hydrated.pages)
+                stats.cache_hit = True
+                questions = [question for group in hydrated.practice for question in group]
+                option_count = sum(len(question.options) for question in questions)
+                stats.feedback_coverage = (
+                    sum(bool(hint) for question in questions for hint in question.feedback) / option_count
+                    if option_count else None
+                )
+                stats.review_page_distribution = dict(Counter(question.review_page for question in questions))
+                stats.elapsed_ms = int((monotonic() - started) * 1000)
+                hydrated.source = "scripted"
+                hydrated.generation_stats = stats
+                logger.info("lesson_cache hit project=%s node=%s fingerprint=%s", project_id, node.id, fingerprint)
+                return hydrated
     try:
         lesson = _generate_lesson(settings, project_id, node, materials, neighbors, evidence_store=evidence_store,
                                   report_phase=report_phase, separate_practice=separate_practice, stats=stats,
@@ -1256,6 +1401,15 @@ def generate_lesson(
     lesson.source = "scripted"
     stats.elapsed_ms = int((monotonic() - started) * 1000)
     lesson.generation_stats = stats
+    if (evidence_store is not None and fingerprint and lesson.status == LessonStatus.ready
+            and not any(p.placeholder or p.degraded for p in lesson.pages)):
+        envelope = {
+            "source_project_id": project_id,
+            "source_node_id": node.id,
+            "lesson": lesson.model_dump(mode="json"),
+            "source_keys": {f"{mid}:{pg}": digest for (mid, pg), digest in source_to_digest.items()},
+        }
+        evidence_store.save_lesson_cache(fingerprint, json.dumps(envelope, ensure_ascii=False), settings.model)
     return lesson
 
 
@@ -1353,7 +1507,7 @@ def _generate_lesson(
         ]
         for attempt in range(2):
             try:
-                plan = EvidencePlan.model_validate(decode_object(complete(extraction_settings, messages)))
+                plan = EvidencePlan.model_validate(decode_object(_complete_tiered(extraction_settings, messages, tier="strong", stats=stats)))
                 if len({fact.id for fact in plan.facts}) != len(plan.facts):
                     raise ValueError("Fact IDs must be unique")
                 for hook in image_hooks.values():

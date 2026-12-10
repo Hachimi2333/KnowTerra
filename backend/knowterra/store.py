@@ -140,6 +140,12 @@ class Store:
                     plan TEXT NOT NULL,
                     PRIMARY KEY (project_id, node_id)
                 );
+                CREATE TABLE IF NOT EXISTS lesson_cache (
+                    fingerprint TEXT PRIMARY KEY,
+                    lesson_json TEXT NOT NULL,
+                    model_name TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
                 CREATE TABLE IF NOT EXISTS lesson_generation_runs (
                     id INTEGER PRIMARY KEY,
                     project_id TEXT NOT NULL,
@@ -383,6 +389,24 @@ class Store:
                 ON CONFLICT(project_id, node_id) DO UPDATE SET
                     input_signature = excluded.input_signature, plan = excluded.plan
             """, (node_id, signature, plan, project_id))
+
+    def lesson_cache(self, fingerprint: str) -> str | None:
+        with self.connection() as db:
+            row = db.execute(
+                "SELECT lesson_json FROM lesson_cache WHERE fingerprint = ?", (fingerprint,)
+            ).fetchone()
+            return row["lesson_json"] if row else None
+
+    def save_lesson_cache(self, fingerprint: str, lesson_json: str, model_name: str) -> None:
+        with self.connection() as db:
+            db.execute("""
+                INSERT INTO lesson_cache (fingerprint, lesson_json, model_name)
+                VALUES (?, ?, ?)
+                ON CONFLICT(fingerprint) DO UPDATE SET
+                    lesson_json = excluded.lesson_json,
+                    model_name = excluded.model_name,
+                    created_at = CURRENT_TIMESTAMP
+            """, (fingerprint, lesson_json, model_name))
 
     def delete_project(self, project_id: str) -> bool:
         with self.connection() as db:

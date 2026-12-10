@@ -26,7 +26,7 @@ from backend.knowterra.store import Store
 from scripts.lesson_cost import COST_COLUMNS, cost_cells, lesson_cost
 from scripts.lesson_rules import RULES, render_rule_table, verify_rule_sites
 
-RULE_TABLE_SHA256 = "3a2a7b7911ee55cc9b5555b508830468ca7bc684c1dea77560d96589a972c790"
+RULE_TABLE_SHA256 = "0c4cfec7af98d024f80991b2dc217aee667bb356a6d86156ca09ce14f289263d"
 
 CASES = {
     "seq_order": ("1e74335b1c1448359b64f1d210260ed7", "seq_order"),
@@ -225,7 +225,7 @@ def capture(name, output, commit):
             settrace(trace)
             try:
                 lesson = generation.generate_lesson(settings, project_id, node, materials, neighbors,
-                                                     evidence_store=store, neighbor_claims=claims)
+                                                     evidence_store=store, neighbor_claims=claims, bypass_cache=True)
             finally:
                 settrace(None)
                 sys.settrace(None)
@@ -241,7 +241,8 @@ def capture(name, output, commit):
             patch.object(generation, "_generate_scripted_lesson", return_value=lesson.model_copy(deep=True)),
         ):
             try:
-                generation.generate_lesson(settings, project_id, node, materials, neighbors, evidence_store=store)
+                generation.generate_lesson(settings, project_id, node, materials, neighbors, evidence_store=store,
+                                           bypass_cache=True)
             except AssertionError:
                 cache.append("offline probe missed; no model request sent")
         pages = [record for record in records if "page" in record and "transport_error" not in record]

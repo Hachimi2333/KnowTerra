@@ -290,6 +290,9 @@ class GenerationStats(BaseModel):
     body_chars_after: int | None = Field(default=None, ge=0)
     # Screens accepted above 1.6x the suggested budget because the lesson page cap left no split room.
     oversized_pages: int = Field(default=0, ge=0)
+    strong_model_calls: int = Field(default=0, ge=0)
+    fast_model_calls: int = Field(default=0, ge=0)
+    cache_hit: bool = False
 
 
 QualityDimension = Literal["restate", "exemplify", "distinguish", "predict", "transfer"]
