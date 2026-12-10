@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from enum import Enum
 from typing import Annotated, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from .lab import LabBlock
 
@@ -377,16 +377,40 @@ class LessonAnswers(BaseModel):
     options: Annotated[list[Annotated[int, Field(ge=0, le=4)]], Field(min_length=1, max_length=20)]
 
 
+from .ponder import PonderScene
+
+
 class Node(BaseModel):
     id: Identifier
     title: ShortText
     summary: BodyText
     level: NodeLevel = "leaf"
+    icon: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)] | None = None
+    icon_svg: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)] | None = None
+    ponder: PonderScene | None = None
     source_pages: Annotated[list[PageNumber], Field(max_length=12)] = Field(default_factory=list)
     source_refs: Annotated[list[SourceRef], Field(max_length=12)] = Field(default_factory=list)
     blocks: Annotated[list[Block], Field(max_length=6)] = Field(default_factory=list)
     quiz: Quiz | None = None
     lesson: Lesson | None = None
+
+    @field_validator("icon", mode="before")
+    @classmethod
+    def clean_icon(cls, value: object) -> str | None:
+        from .icons import normalize_icon_key
+        return normalize_icon_key(value)
+
+    @field_validator("icon_svg", mode="before")
+    @classmethod
+    def clean_icon_svg(cls, value: object) -> str | None:
+        from .icons import sanitize_icon_svg
+        return sanitize_icon_svg(value)
+
+    @field_validator("ponder", mode="before")
+    @classmethod
+    def clean_ponder(cls, value: object) -> PonderScene | None:
+        from .ponder import sanitize_ponder_scene
+        return sanitize_ponder_scene(value)
 
     @model_validator(mode="after")
     def valid_lesson_page_count(self):

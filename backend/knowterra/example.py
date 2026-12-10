@@ -1,4 +1,6 @@
 from .example_lessons import teaching_blocks
+from .icons import resolve_node_icon
+from .ponder import resolve_node_ponder
 from .schema import ProjectDefinition, SourcePage
 
 EXAMPLE_ID = "data-structures"
@@ -18,14 +20,20 @@ EXAMPLE_PAGES = [
 ]
 
 
-def node(identifier, title, page, text, *, quiz=None, extra=()):
+def node(identifier, title, page, text, *, icon=None, quiz=None, extra=()):
+    icon_key, icon_svg = resolve_node_icon(identifier, title, text, icon=icon)
+    blocks = [*teaching_blocks(identifier), *extra]
+    ponder = resolve_node_ponder(identifier, title, text, blocks=blocks)
     result = {
         "id": identifier,
         "title": title,
         "summary": text,
+        "icon": icon_key,
+        "icon_svg": icon_svg,
+        "ponder": ponder.model_dump(mode="json"),
         "source_pages": [page],
         "source_refs": [{"material_id": EXAMPLE_MATERIAL_ID, "page": page}],
-        "blocks": [*teaching_blocks(identifier), *extra],
+        "blocks": blocks,
     }
     if quiz:
         question, options, answer, explanation = quiz

@@ -14,7 +14,9 @@ from .bst import generate_practice, operation_for, walkthrough
 from .course_images import prepare_course_images, remove_course_images, render_missing_pdf_images
 from .documents import MAX_UPLOAD_BYTES, DocumentError, extract_document
 from .example import EXAMPLE_ID
+from .icons import resolve_node_icon
 from .lab import LabBlock
+from .ponder import resolve_node_ponder
 from .lab_generation import generate_lab, lab_kind
 from .lesson_generation import generate_lesson
 from .lesson_queue import LessonQueue
@@ -106,6 +108,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         for region, region_model in zip(data["regions"], definition.regions, strict=True):
             for node, node_model in zip(region["nodes"], region_model.nodes, strict=True):
                 node["blocks"] = blocks_payload(node_model.blocks)
+                icon_key, icon_svg = resolve_node_icon(
+                    node_model.id, node_model.title, node_model.summary, node_model.icon, node_model.icon_svg
+                )
+                node["icon"] = icon_key
+                node["icon_svg"] = icon_svg
+                node["ponder"] = resolve_node_ponder(
+                    node_model.id, node_model.title, node_model.summary, node_model.ponder, node_model.blocks
+                ).model_dump(mode="json")
                 if not node.get("source_refs") and primary_material_id:
                     node["source_refs"] = [
                         {"material_id": primary_material_id, "page": page}
