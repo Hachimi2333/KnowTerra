@@ -444,11 +444,16 @@ class Node(BaseModel):
         return self
 
 
+MAX_PROJECT_REGIONS = 16
+MAX_REGION_NODES = 24
+MAX_PROJECT_EDGES = 200
+
+
 class Region(BaseModel):
     id: Identifier
     title: ShortText
     summary: BodyText
-    nodes: Annotated[list[Node], Field(min_length=1, max_length=6)]
+    nodes: Annotated[list[Node], Field(min_length=1, max_length=MAX_REGION_NODES)]
 
 
 class Edge(BaseModel):
@@ -468,8 +473,8 @@ class ExplorationMap(BaseModel):
 class ProjectDefinition(BaseModel):
     title: ShortText
     description: BodyText
-    regions: Annotated[list[Region], Field(min_length=1, max_length=7)]
-    edges: Annotated[list[Edge], Field(max_length=70)] = Field(default_factory=list)
+    regions: Annotated[list[Region], Field(min_length=1, max_length=MAX_PROJECT_REGIONS)]
+    edges: Annotated[list[Edge], Field(max_length=MAX_PROJECT_EDGES)] = Field(default_factory=list)
 
     exploration_map: ExplorationMap | None = None
 
