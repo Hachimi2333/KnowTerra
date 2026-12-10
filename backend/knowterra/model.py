@@ -3,6 +3,7 @@ import json
 import os
 import re
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 from queue import Empty, Queue
@@ -476,12 +477,15 @@ def _domain_groups(raw: object, chapters: dict[str, Node], title: str) -> list[N
             continue
         ids = dict.fromkeys(item for item in group["chapter_ids"] if isinstance(item, str))
         members = [chapters[item] for item in ids if item in chapters and item not in grouped]
-        if members:
+        if len(members) == 1:
+            # A single-chapter domain would duplicate the chapter node; promote the chapter directly.
+            grouped.add(members[0].id)
+        elif len(members) >= 2:
             add_domain(_outline_text(group.get("title"), title, 80),
                        _outline_text(group.get("summary"), "按课件章节逐步学习相关知识。", 1800), members)
 
     ungrouped = [chapter for key, chapter in chapters.items() if key not in grouped]
-    if ungrouped:
+    if len(ungrouped) >= 2 or (len(ungrouped) == 1 and not domains):
         add_domain(title, "沿课件顺序进入各章。", ungrouped)
     return domains
 
@@ -496,13 +500,26 @@ def _map_from_hierarchy(definition: ProjectDefinition) -> ProjectDefinition:
         children[node.parent_id].append(node)
 
     def branch(node: Node) -> ExplorationMap:
+        owned_ids = [node.id]
+        sub_nodes = children[node.id]
+        # Collapse single-child wrapper layers (e.g., a domain with only one chapter)
+        # so learners do not click through redundant same-name sub-maps.
+        while len(sub_nodes) == 1 and children[sub_nodes[0].id]:
+            sole = sub_nodes[0]
+            owned_ids.append(sole.id)
+            sub_nodes = children[sole.id]
+        # Leaf nodes appear directly as clickable nodes in their parent map rather than empty sub-islands.
+        leaf_ids = [child.id for child in sub_nodes if not children[child.id]]
+        sub_maps = [branch(child) for child in sub_nodes if children[child.id]]
         return ExplorationMap(
-            id=map_ids[node.id], title=node.title, route=node.summary, node_ids=[node.id],
-            children=[branch(child) for child in children[node.id]],
+            id=map_ids[node.id], title=node.title, route=node.summary,
+            node_ids=[*owned_ids, *leaf_ids], children=sub_maps,
         )
 
+    top_leaves = [node.id for node in children[None] if not children[node.id]]
+    top_maps = [branch(node) for node in children[None] if children[node.id]]
     exploration_map = ExplorationMap(id="course-map", title=definition.title, route=definition.description,
-                                     children=[branch(node) for node in children[None]])
+                                     node_ids=top_leaves, children=top_maps)
     return ProjectDefinition.model_validate({**definition.model_dump(), "exploration_map": exploration_map})
 
 
@@ -519,13 +536,21 @@ def _generate_course_outline(
     for number, entry in index_map.items():
         source_by_material[entry[0].id][number] = entry
 
-    for file_number, material in enumerate(materials, 1):
+    def build_chapter(file_number: int, material: MaterialRecord):
         context, lookup = _file_outline_context(source_by_material[material.id])
         local = _request_outline(settings, [
             {"role": "system", "content": MAP_OUTLINE_INSTRUCTIONS},
             {"role": "user", "content": f"课件 {material.filename}\n\n{context}"},
         ], lookup, per_file=True)
-        region, internal, chapter_id = _namespace_file(local, file_number)
+        return file_number, material, _namespace_file(local, file_number)
+
+    if settings.configured:
+        with ThreadPoolExecutor(max_workers=min(4, len(materials))) as pool:
+            mapped = list(pool.map(lambda pair: build_chapter(*pair), enumerate(materials, 1)))
+    else:
+        mapped = [build_chapter(*pair) for pair in enumerate(materials, 1)]
+
+    for file_number, material, (region, internal, chapter_id) in mapped:
         regions.append(region)
         edges.extend(internal)
         for node in region.nodes:
@@ -546,7 +571,8 @@ def _generate_course_outline(
 
     title = _outline_text(project_title, _outline_text(combined.get("title"), "课程知识地图", 80), 80)
     domains = _domain_groups(combined.get("domains"), chapters, title)
-    regions.insert(0, Region(id="course-domains", title="课程总览", summary="从知识域进入各章。", nodes=domains))
+    if domains:
+        regions.insert(0, Region(id="course-domains", title="课程总览", summary="从知识域进入各章。", nodes=domains))
     pairs = {(edge.source, edge.target) for edge in edges}
     raw_edges = combined.get("edges")
     for raw in raw_edges if isinstance(raw_edges, list) else []:
@@ -577,17 +603,21 @@ def generate_project(
     materials: list[MaterialRecord],
     project_title: str | None = None,
 ) -> ProjectDefinition:
+    outline_settings = (
+        replace(settings, stream=True, disable_thinking=True)
+        if supports_maas_lesson_streaming(settings) else settings
+    )
     single = len(materials) == 1
     index_map, headers = _build_material_source_index(materials)
     if len(materials) >= 2:
         if len(materials) >= MAX_PROJECT_REGIONS:
             raise ModelError(f"多课件最多支持 {MAX_PROJECT_REGIONS - 1} 份，需保留一个课程总览区域。", 422)
-        definition = _generate_course_outline(settings, materials, project_title, index_map)
+        definition = _generate_course_outline(outline_settings, materials, project_title, index_map)
     else:
         title_hint = f"期望工程名称：{project_title}\n" if project_title else ""
         material_summary = "\n".join(headers)
         context = _outline_context(index_map, single)
-        definition = _request_outline(settings, [
+        definition = _request_outline(outline_settings, [
             {"role": "system", "content": WORLD_INSTRUCTIONS},
             {"role": "user", "content": f"{title_hint}资料列表：\n{material_summary}\n\n{context}"},
         ], index_map)

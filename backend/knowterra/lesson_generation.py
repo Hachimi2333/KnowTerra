@@ -1522,9 +1522,13 @@ def _generate_lesson(
                         if any(number < 1 or number > len(lines) for number in fact.text_lines):
                             raise ValueError(f"Fact {fact.id} references an unavailable source line")
                         fact.excerpt = "\n".join(lines[number - 1] for number in sorted(set(fact.text_lines)))[:1800]
+                        if fact.kind == "figure" and key not in images:
+                            fact.kind = "concept"
                     elif fact.excerpt:
                         if " ".join(fact.excerpt.split()) not in " ".join(snippets[key].split()):
                             raise ValueError(f"Fact {fact.id} must quote the cited text or use its actual line numbers")
+                        if fact.kind == "figure" and key not in images:
+                            fact.kind = "concept"
                     elif key not in images:
                         raise ValueError(f"Image fact {fact.id} requires a supplied image")
                 return plan

@@ -616,7 +616,7 @@
   },
   {
     "id": "G37",
-    "site": "lesson_generation.py:1527",
+    "site": "lesson_generation.py:1529",
     "grade": "BLOCK",
     "condition": "ValueError(f'Fact {fact.id} must quote the cited text or use its actual line numbers')",
     "recommended_chars": {},
@@ -624,7 +624,7 @@
   },
   {
     "id": "G38",
-    "site": "lesson_generation.py:1529",
+    "site": "lesson_generation.py:1533",
     "grade": "BLOCK",
     "condition": "ValueError(f'Image fact {fact.id} requires a supplied image')",
     "recommended_chars": {},
@@ -632,7 +632,7 @@
   },
   {
     "id": "G39",
-    "site": "lesson_generation.py:1537",
+    "site": "lesson_generation.py:1541",
     "grade": "BLOCK",
     "condition": "ModelError('模型已响应，但课件证据未通过出处校验。请重试生成本节。')",
     "recommended_chars": {},
@@ -640,7 +640,7 @@
   },
   {
     "id": "G40",
-    "site": "lesson_generation.py:1539",
+    "site": "lesson_generation.py:1543",
     "grade": "BLOCK",
     "condition": "AssertionError('Lesson extraction exhausted its attempts')",
     "recommended_chars": {},
@@ -648,7 +648,7 @@
   },
   {
     "id": "G41",
-    "site": "lesson_generation.py:1626",
+    "site": "lesson_generation.py:1630",
     "grade": "advisory",
     "condition": "'建议覆盖完整教学阶段，并给出迁移练习。'",
     "recommended_chars": {},
@@ -656,7 +656,7 @@
   },
   {
     "id": "G42",
-    "site": "lesson_generation.py:1631",
+    "site": "lesson_generation.py:1635",
     "grade": "advisory",
     "condition": "'建议在交互页安排一个可点击的预测。'",
     "recommended_chars": {},
@@ -664,7 +664,7 @@
   },
   {
     "id": "G43",
-    "site": "lesson_generation.py:1634",
+    "site": "lesson_generation.py:1638",
     "grade": "advisory",
     "condition": "'建议提供整节目标，并标明各页教学阶段。'",
     "recommended_chars": {},
@@ -672,7 +672,7 @@
   },
   {
     "id": "G44",
-    "site": "lesson_generation.py:1647",
+    "site": "lesson_generation.py:1651",
     "grade": "BLOCK",
     "condition": "ModelError('模型已响应，但本节微课未通过结构或出处校验。请重试生成本节。')",
     "recommended_chars": {},
@@ -680,7 +680,7 @@
   },
   {
     "id": "G45",
-    "site": "lesson_generation.py:1649",
+    "site": "lesson_generation.py:1653",
     "grade": "BLOCK",
     "condition": "AssertionError('Lesson generation exhausted its attempts')",
     "recommended_chars": {},

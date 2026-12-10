@@ -12,14 +12,48 @@ from .store import MaterialRecord
 logger = logging.getLogger(__name__)
 
 
+def _render_with_pypdfium(destination: Path, data: bytes, missing: set[int]) -> set[int]:
+    try:
+        import pypdfium2 as pdfium
+    except ImportError:
+        return missing
+    try:
+        destination.mkdir(parents=True, exist_ok=True)
+        doc = pdfium.PdfDocument(data)
+        try:
+            total = len(doc)
+            for page in sorted(missing):
+                if not 1 <= page <= total:
+                    continue
+                try:
+                    pdf_page = doc[page - 1]
+                    try:
+                        width = max(pdf_page.get_width(), 1.0)
+                        scale = min(2.5, max(1.0, 1200.0 / width))
+                        bitmap = pdf_page.render(scale=scale)
+                        pil_image = bitmap.to_pil()
+                        pil_image.save(destination / f"{page}.png", format="PNG")
+                    finally:
+                        pdf_page.close()
+                except Exception:
+                    logger.warning("Could not render page %d with pypdfium2", page)
+        finally:
+            doc.close()
+    except Exception:
+        logger.warning("Could not open PDF document with pypdfium2")
+    return {page for page in missing if not (destination / f"{page}.png").is_file()}
+
+
 def render_missing_pdf_images(destination: Path, data: bytes, pages: set[int]) -> set[int]:
     missing = {page for page in pages if not (destination / f"{page}.png").is_file()}
     if not missing:
         return set()
     renderer = shutil.which("pdftoppm")
     if renderer is None:
-        logger.warning("Cannot prepare PDF page images: pdftoppm is not on the server PATH")
-        return missing
+        remaining = _render_with_pypdfium(destination, data, missing)
+        if remaining:
+            logger.warning("Cannot prepare PDF page images: pdftoppm is not on the server PATH")
+        return remaining
     try:
         destination.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=destination) as temp:
