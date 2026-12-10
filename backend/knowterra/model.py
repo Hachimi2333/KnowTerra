@@ -54,6 +54,7 @@ class Settings:
     disable_thinking: bool = False
     scripted_lessons: bool = False
     fast_model: str = ""
+    models: tuple[str, ...] = ()
 
     @property
     def configured(self) -> bool:
@@ -63,18 +64,34 @@ class Settings:
     def fast_model_configured(self) -> bool:
         return bool(self.url and self.fast_model)
 
+    @property
+    def available_models(self) -> tuple[str, ...]:
+        items = [item.strip() for item in self.models if item.strip()]
+        for extra in (self.model, self.fast_model):
+            if extra and extra not in items:
+                items.append(extra)
+        return tuple(dict.fromkeys(items))
+
     @classmethod
     def from_environment(cls):
         load_dotenv(ROOT / ".env")
         db = Path(os.environ.get("KNOWTERRA_DB_PATH", str(cls.database)))
+        model = os.environ.get("KNOWTERRA_MODEL_NAME", "").strip()
+        fast_model = os.environ.get("KNOWTERRA_FAST_MODEL_NAME", "").strip()
+        raw_models = os.environ.get("KNOWTERRA_MODELS", "")
+        parsed_models = [item.strip() for item in re.split(r"[,;\n]+", raw_models) if item.strip()]
+        for extra in (model, fast_model):
+            if extra and extra not in parsed_models:
+                parsed_models.append(extra)
         return cls(
             url=os.environ.get("KNOWTERRA_MODEL_URL", "").strip(),
-            model=os.environ.get("KNOWTERRA_MODEL_NAME", "").strip(),
+            model=model,
             key=os.environ.get("KNOWTERRA_API_KEY", "").strip(),
             database=ROOT / db if not db.is_absolute() else db,
             vision=os.environ.get("KNOWTERRA_MODEL_VISION", "").strip().lower() in {"1", "true", "yes"},
             scripted_lessons=os.environ.get("KNOWTERRA_SCRIPTED_LESSONS", "").strip().lower() in {"1", "true", "yes"},
-            fast_model=os.environ.get("KNOWTERRA_FAST_MODEL_NAME", "").strip(),
+            fast_model=fast_model,
+            models=tuple(dict.fromkeys(parsed_models)),
         )
 
 
@@ -111,6 +128,12 @@ def completion_url(address: str) -> str:
         raise ModelError("模型 URL 无效，请检查本地配置。", 503) from error
 
 
+MAAS_STREAMING_MODELS = frozenset({
+    "deepseek-v4.1-flash-1017",
+    "openpangu-2.1-pro",
+})
+
+
 def supports_maas_lesson_streaming(settings: Settings) -> bool:
     try:
         endpoint = urlsplit(settings.url)
@@ -119,7 +142,7 @@ def supports_maas_lesson_streaming(settings: Settings) -> bool:
     return (
         endpoint.hostname == "api.modelarts-maas.com"
         and endpoint.path.rstrip("/") in {"/openai/v1", "/openai/v1/chat/completions"}
-        and settings.model.casefold() == "deepseek-v4.1-flash-1017"
+        and settings.model.casefold() in MAAS_STREAMING_MODELS
     )
 
 
