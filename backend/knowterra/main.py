@@ -3,6 +3,7 @@ import json
 from collections import defaultdict
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -284,6 +285,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "model_configured": settings.configured,
             "fast_model_configured": settings.fast_model_configured,
             "example_id": EXAMPLE_ID,
+            "model_name": settings.model,
+            "available_models": list(settings.available_models),
+        }
+
+    @app.post("/api/model")
+    def select_model(payload: dict):
+        nonlocal settings
+        raw = payload.get("model") if isinstance(payload, dict) else None
+        name = raw.strip()[:120] if isinstance(raw, str) else ""
+        if not name:
+            raise HTTPException(422, "请提供有效的模型名。")
+        if not settings.url:
+            raise HTTPException(503, "请先在本地配置 KNOWTERRA_MODEL_URL。")
+        merged = tuple(dict.fromkeys((*settings.available_models, name)))
+        settings = replace(settings, model=name, models=merged)
+        return {
+            "model_configured": settings.configured,
+            "fast_model_configured": settings.fast_model_configured,
+            "example_id": EXAMPLE_ID,
+            "model_name": settings.model,
+            "available_models": list(settings.available_models),
         }
 
     @app.get("/api/projects")
@@ -311,15 +333,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def create_project(
         files: list[UploadFile] = File(...),
         title: str | None = Form(None),
+        model: str | None = Form(None),
     ):
         raw_files = await read_uploads(files)
         clean_title = title.strip()[:80] if title and title.strip() else None
+        clean_model = model.strip()[:120] if model and model.strip() else None
+        run_settings = replace(settings, model=clean_model) if clean_model else settings
         material_records: list[MaterialRecord] = []
         try:
             for filename, contents in raw_files:
                 kind, pages = await run_in_threadpool(extract_document, filename, contents)
                 material_records.append(MaterialRecord(id=uuid4().hex, filename=filename, format=kind, pages=pages))
-            definition = await run_in_threadpool(generate_project, settings, material_records, clean_title)
+            definition = await run_in_threadpool(generate_project, run_settings, material_records, clean_title)
         except DocumentError as error:
             raise HTTPException(422, str(error)) from error
         except ModelError as error:
@@ -335,9 +360,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def create_project_stream(
         files: list[UploadFile] = File(...),
         title: str | None = Form(None),
+        model: str | None = Form(None),
     ):
         raw_files = await read_uploads(files)
         clean_title = title.strip()[:80] if title and title.strip() else None
+        clean_model = model.strip()[:120] if model and model.strip() else None
+        run_settings = replace(settings, model=clean_model) if clean_model else settings
 
         def event(payload: dict) -> str:
             return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
@@ -358,7 +386,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     material_records.append(MaterialRecord(id=uuid4().hex, filename=filename, format=kind, pages=pages))
 
                 yield event({"stage": "generating", "percent": 55})
-                definition = await run_in_threadpool(generate_project, settings, material_records, clean_title)
+                definition = await run_in_threadpool(generate_project, run_settings, material_records, clean_title)
 
                 yield event({"stage": "saving", "percent": 90})
                 project_id = await run_in_threadpool(
