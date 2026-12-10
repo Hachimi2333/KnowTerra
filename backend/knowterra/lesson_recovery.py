@@ -323,6 +323,17 @@ def split_text_blocks(page: LessonPage) -> LessonPage:
     return page.model_copy(update={"blocks": blocks})
 
 
+def _continuation_intro(title: str, limit: int) -> str:
+    from .lesson_quality import body_chars
+
+    for topic in (title, re.split(r"[：:，,；;。！？]", title, maxsplit=1)[0]):
+        if topic:
+            text = f"接上屏，继续看「{topic}」的要点。"
+            if 15 <= body_chars(text) <= limit:
+                return text
+    return "承接上一屏，继续看这里的要点。"
+
+
 def split_page(page: LessonPage, limit: int) -> list[LessonPage]:
     """Return one unchanged screen or a balanced pair. Neither branch rewrites teaching content."""
     from .lesson_quality import body_chars, claim_similarity, page_body_size
@@ -343,8 +354,7 @@ def split_page(page: LessonPage, limit: int) -> list[LessonPage]:
         first = page.model_copy(update={
             "blocks": left, "next_node_id": None, "degraded": False, "placeholder": False,
         })
-        topic = re.sub(r"\s+", "", right[0].title).strip("「」。") or page.title
-        bridge = f"接着上一屏的内容，看清「{topic[:intro_limit - 14]}」。"
+        bridge = _continuation_intro(right[0].title, intro_limit)
         if body_chars(bridge) > intro_limit:
             continue
         second = page.model_copy(update={

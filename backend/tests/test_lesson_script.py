@@ -126,3 +126,39 @@ class LessonScriptTests(unittest.TestCase):
                 generate_script(self.settings, self.node, self.materials, self.neighbors, facts=facts)
         self.assertEqual(request.call_count, 3)
         self.assertIn("脚本遗漏事实：boundary", str(error.exception.__cause__))
+
+
+    def test_section_requires_counter_and_transfer_even_with_only_concept_facts(self):
+        node = self.node.model_copy(update={"level": "section"})
+        ref = SourceRef(**self.first)
+        facts = {"rule": (ref, "只使用已核对的编号规则。"), "application": (ref, "编号用于定位。")}
+        fallback = fallback_script(node, facts, {"rule": "concept", "application": "concept"}, self.neighbors)
+        self.assertEqual([beat.action for beat in fallback.beats], ["hook", "formal", "demo", "counter", "transfer", "close"])
+        valid = fallback.model_dump(mode="json")
+        for missing, replacement in (("counter", "intuition"), ("transfer", "intuition")):
+            with self.subTest(missing=missing):
+                draft = deepcopy(valid)
+                beat = next(beat for beat in draft["beats"] if beat["action"] == missing)
+                draft["beats"].remove(beat)
+                draft["beats"].insert(1, {**beat, "action": replacement})
+                with patch("backend.knowterra.lesson_script.complete",
+                           side_effect=[json.dumps(draft), json.dumps(valid)]) as request:
+                    outcome = generate_script(self.settings, node, self.materials, self.neighbors, facts=facts)
+                self.assertEqual(request.call_count, 2)
+                self.assertEqual(outcome.model_dump(mode="json"), valid)
+
+    def test_domain_and_leaf_cannot_spend_reserved_continuation_on_an_extra_beat(self):
+        ref = SourceRef(**self.first)
+        facts = {"rule": (ref, "编号从一开始。")}
+        for level in ("domain", "leaf"):
+            with self.subTest(level=level):
+                node = self.node.model_copy(update={"level": level})
+                actions = ("hook", "intuition", "formal", "demo", "transfer", "close")
+                beats = [{"action": action, "purpose": action, "source_refs": [self.first],
+                          "fact_ids": [] if action in {"hook", "close"} else ["rule"]} for action in actions]
+                draft = {**self.fixture, "beats": beats}
+                with patch("backend.knowterra.lesson_script.complete", return_value=json.dumps(draft)) as request:
+                    with self.assertRaises(ModelError) as error:
+                        generate_script(self.settings, node, self.materials, self.neighbors, facts=facts)
+                self.assertEqual(request.call_count, 3)
+                self.assertIn("4–5 拍", str(error.exception.__cause__))

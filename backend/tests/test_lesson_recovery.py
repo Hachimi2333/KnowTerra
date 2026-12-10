@@ -401,9 +401,12 @@ class LessonRecoveryTests(unittest.TestCase):
             database = Path(directory) / "course.sqlite3"
             store = Store(database)
             store.initialize()
+            chapter = self.node.model_copy(update={"level": "chapter", "parent_id": "tree-domain"})
+            domain = Node(id="tree-domain", level="domain", title="树结构", summary="树结构总览。", source_refs=[REF])
+            child = Node(id="child-topic", parent_id=chapter.id, title="下标边界", summary="定位孩子。", source_refs=[REF])
             definition = ProjectDefinition.model_validate({
                 "title": "树", "description": "树的位置与孩子。",
-                "regions": [{"id": "r", "title": "树", "summary": "树的位置。", "nodes": [self.node]}],
+                "regions": [{"id": "r", "title": "树", "summary": "树的位置。", "nodes": [chapter, domain, child]}],
             })
             pid = store.create_project(definition, self.materials)
             settings = replace(self.settings, database=database)
@@ -421,6 +424,8 @@ class LessonRecoveryTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertEqual(client.get(f"{base}/lesson-job").json()["lesson_status"], "ready")
                 self.assertEqual(provider.call_count, 2)
+                self.assertEqual(provider.call_args.kwargs["hierarchy_context"],
+                                 {"level": "chapter", "ancestors": ["树结构"], "direct_children": ["下标边界"]})
                 self.assertEqual(client.get(f"{base}/lesson-quality").status_code, 200)
             self.assertIn("50.0%", generation_report(database))
 
@@ -554,3 +559,13 @@ class ContinuationTests(unittest.TestCase):
         # The unbroken right block fits with the old two-character filler, but not the new bridge.
         self.assertEqual(generation.split_page(source, 220), [source])
         self.assertEqual(source.blocks[1].steps[0].text, "乙" * 160)
+
+    def test_continuation_prefers_whole_phrase_or_generic_intro_over_a_truncated_word(self):
+        from backend.knowterra.lesson_recovery import _continuation_intro
+
+        complete_phrase = _continuation_intro("代码书写细节：核对原图中的左右孩子指针", 20)
+        self.assertIn("「代码书写细节」", complete_phrase)
+        generic = _continuation_intro("特别长而没有任何可分割标点的连续主题标题", 18)
+        self.assertEqual(generic, "承接上一屏，继续看这里的要点。")
+        self.assertTrue(15 <= len(complete_phrase) <= 20)
+        self.assertTrue(15 <= len(generic) <= 18)

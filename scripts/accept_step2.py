@@ -26,7 +26,7 @@ from backend.knowterra.store import Store
 from scripts.lesson_cost import COST_COLUMNS, cost_cells, lesson_cost
 from scripts.lesson_rules import RULES, render_rule_table, verify_rule_sites
 
-RULE_TABLE_SHA256 = "85371508323dd412c4c5b1ec737b1bfda40559d20f5afd9b8bdc9643cdb399bc"
+RULE_TABLE_SHA256 = "d86b974778970cc83655b95e3e75923d7a6e704ab26c203ef99e7398310204f0"
 
 CASES = {
     "seq_order": ("1e74335b1c1448359b64f1d210260ed7", "seq_order"),

@@ -5,13 +5,15 @@ from copy import deepcopy
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 import unittest
 
 from pydantic import ValidationError
 
 from backend.knowterra.example import example_project
-from backend.knowterra.schema import NODE_LEVEL_ORDER, ProjectDefinition
-from backend.knowterra.store import Store
+from backend.knowterra.model import ModelError, Settings, generate_project
+from backend.knowterra.schema import NODE_LEVEL_ORDER, ProjectDefinition, SourcePage
+from backend.knowterra.store import MaterialRecord, Store
 from backend.knowterra.traversal_course import traversal_project
 from backend.knowterra.tree_course import tree_project
 from scripts.migrate_hierarchy import main, plan_definition
@@ -189,3 +191,51 @@ class HierarchyMigrationTests(unittest.TestCase):
         self.assertIn("在迁移后已更改", err)
         self.assertEqual(self.stored("a"), first_migrated)
         self.assertEqual(self.stored("b"), second_edited)
+
+
+class HierarchyOutlineTests(unittest.TestCase):
+    def setUp(self):
+        self.materials = [MaterialRecord("slides", "树.pdf", "pdf", [SourcePage(number=1, text="树的分类。")])]
+
+    def outline(self, nodes):
+        return project(nodes)
+
+    def test_accepts_generated_levels_and_backward_compatible_flat_outline(self):
+        raw = self.outline([node("root", "domain"), node("chapter", "chapter", "root"),
+                            node("section", "section", "chapter"), node("leaf", None, "section"), node("flat")])
+        with patch("backend.knowterra.model.complete", return_value=json.dumps(raw)) as request:
+            result = generate_project(Settings(), self.materials)
+        request.assert_called_once()
+        self.assertEqual([item.id for item in result.ancestors("leaf")], ["root", "chapter", "section"])
+        self.assertEqual(result.ancestors("flat"), [])
+        prompt = request.call_args.args[1][0]["content"]
+        self.assertIn("parent_id", prompt)
+        self.assertIn("domain 洲、chapter 章、section 节、leaf 知识点", prompt)
+
+    def test_clears_invalid_links_without_retrying_or_erasing_legal_links(self):
+        raw = self.outline([node("world", "domain", "chapter"), node("chapter", "chapter", "world"),
+                            node("a", "section", "b"), node("b", "section", "a"),
+                            node("loop", "leaf", "loop"), node("missing", "leaf", "unknown")])
+        raw["regions"].append({"id": "next", "title": "局部结构", "summary": "另一展示组。",
+                               "nodes": [node("inverted", "chapter", "a"), node("legal", "leaf", "chapter"),
+                                         node("bad-type", "leaf", {"id": "chapter"}), node("bad-level", ["leaf"])]})
+        with (patch("backend.knowterra.model.complete", return_value=json.dumps(raw)) as request,
+              self.assertLogs("backend.knowterra.model", level="WARNING") as logs):
+            result = generate_project(Settings(), self.materials)
+        request.assert_called_once()
+        self.assertEqual([item.id for item in result.ancestors("legal")], ["world", "chapter"])
+        for key in ("world", "a", "b", "loop", "missing", "inverted", "bad-type", "bad-level"):
+            self.assertEqual(result.ancestors(key), [])
+        self.assertEqual(len(logs.output), 8)
+
+    def test_keeps_strict_rejection_of_unknown_sources_and_invalid_edges(self):
+        data = self.outline([node("topic", "leaf", "missing")])
+        cases = [
+            {**data, "edges": [{"source": "topic", "target": "missing", "label": "先修"}]},
+            project([{**data["regions"][0]["nodes"][0], "source_pages": [33]}]),
+        ]
+        for draft in cases:
+            with self.subTest(draft=draft), patch("backend.knowterra.model.complete", return_value=json.dumps(draft)) as request:
+                with self.assertRaises(ModelError):
+                    generate_project(Settings(), self.materials)
+                self.assertEqual(request.call_count, 2)

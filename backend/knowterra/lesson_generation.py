@@ -22,7 +22,9 @@ from .lesson_recovery import (
     PAGE_STAGES, grounded_opening, normalize_failed_draft, page_block_reason, placeholder_page,
     record_assembly_retry, record_block, recover_page, require_page_content, split_page, split_text_blocks, unavailable_lesson,
 )
-from .lesson_script import Beat, LessonScript, fallback_script, generate_script
+from .lesson_script import (
+    LEVEL_GUIDANCE, Beat, HierarchyContext, LessonScript, fallback_script, generate_script, hierarchy_payload,
+)
 from .model import ModelError, Settings, StreamDeadlineError, complete, decode_object, supports_maas_lesson_streaming
 from .schema import (
     BinaryTraversalBlock, BodyText, CodeNote, DiagramBlock, GenerationStats, Identifier, Lesson, LessonCode, LessonImage, LessonPage, LessonStatus,
@@ -170,7 +172,7 @@ introduction 简短，能在组件里呈现的过程就放在合适组件里。
   tree-representation: {type,title,root,children:{"根":["孩子"],"孩子":[]},challenge_node}，用于一般树与孩子兄弟编码。
 - binary-traversal: {type,title,mode,root,children,labels,default_order}。
   用于二叉树遍历。children 中每个结点包含 [左孩子或 null, 右孩子或 null]。mode 可为 orders、stack、queue、leaves、height、expression、reconstruct。
-  labels 可选，用于运算符等可重复的显示标签；结点 ID 必须唯一。default_order 可为 pre、in、post。
+  labels 可选，用于运算符等可重复的显示标签；结点 ID 必须唯一。default_order 可为 pre、in、post。涉及输出、统计或判定叶结点时，mode 必须填 "leaves"，不能填 "orders"。
   prediction: {node,phase,question,options:[选项一,选项二],answer_index,explanation}，
   options 写 2 至 5 个不同选项，answer_index 从 0 开始。
   node 为树中已有的 ID。phase 按实验选：递归可用 enter（进入）、after_left（左侧返回）、finish（处理完毕）。
@@ -216,7 +218,7 @@ diagram 用 2–6 项，layout 为 flow（流程）或 compare（并排对照）
 {"type":"diagram","title":"检查顺序","layout":"flow","items":[{"title":"定位","text":"找到当前结点。"},{"title":"检查","text":"分别检查左右孩子。"}]}
 tree-representation 用于一般树与儿子–兄弟原树。children 是按课件顺序列出的直接孩子，每个结点均须有键，叶填 []。challenge_node 可省略。
 {"type":"tree-representation","title":"A 的两个孩子","root":"A","children":{"A":["B","C"],"B":[],"C":[]},"challenge_node":"A"}
-binary-traversal 只用于资料确实涉及二叉树遍历、求叶、求高、栈或队列模拟时。mode 分别用 orders、leaves、height、stack、queue；default_order 可为 pre、in、post。
+binary-traversal 只用于资料确实涉及二叉树遍历、求叶、求高、栈或队列模拟时。mode 分别用 orders、leaves、height、stack、queue；default_order 可为 pre、in、post。凡是输出、统计或判定叶结点，mode 必须填 "leaves"，不能填 "orders"。
 children 每项严格为 [左,右]，缺位填 null，每个结点均须有键。labels 可省略，只能标注树中已有结点。
 {"type":"binary-traversal","title":"单步检查叶结点","mode":"leaves","root":"A","children":{"A":["B",null],"B":[null,null]}}
 预测题另写独立 prediction 块。code_lines 只有页级原代码存在且可精确对应时才填，键为该 mode 的实际执行阶段，值为所选代码片段内的行号。图结构若无法从原图核对，明确标为补充示意或使用可核对的对照图。"""
@@ -607,9 +609,10 @@ def generate_page(
     stats: GenerationStats,
     neighbor_claims: dict[str, str] | None = None,
     split_pages: list[LessonPage] | None = None,
+    hierarchy_context: HierarchyContext | None = None,
 ) -> LessonPage:
     neighbor_claims = neighbor_claims or {}
-    prompt = _PAGE_FORMAT + "\n" + PAGE_PLAYBOOKS[beat.action]
+    prompt = "\n".join((_PAGE_FORMAT, LEVEL_GUIDANCE[node.level], PAGE_PLAYBOOKS[beat.action]))
     if beat.action in {"formal", "demo", "counter"}:
         prompt += "\n" + _VISUAL_BLOCKS
     if beat.action in {"formal", "demo"}:
@@ -623,7 +626,7 @@ def generate_page(
         "原文作为依据保留出处，写讲解时把残句变为语义完整的句子。"
     )
     if beat.action == "hook":
-        prompt += "\n用 35–60 字写情境，再给一个具体观察题。用 prediction 块给 2–3 个互斥选项、正确下标和解释。不要提前揭晓答案。"
+        prompt += "\n用 35–60 字写情境，再给一个具体观察题。用 prediction 块给 2–3 个互斥选项。字段必须齐全：{type:\"prediction\",title,question,options,answer_index,explanation}。answer_index 是从 0 开始的整数下标。不要提前揭晓答案。"
     if beat.action == "formal":
         prompt += (
             "\n直接通过 introduction 与 blocks 写连续讲解。2–4 块即可，每块用具体内容作标题。"
@@ -649,6 +652,7 @@ def generate_page(
         "整节主张": script.claim, "本拍目标": beat.purpose, "预计误区": beat.misconception,
         "本拍课件": sources, "本拍核对事实": [fact.model_dump(mode="json") for fact in facts],
         "上一拍一句话": previous_summary,
+        "层级上下文": hierarchy_payload(node, hierarchy_context),
         "已用素材": [_used_page_material(page, beat.action) for page in prior],
     }
     if beat.action == "hook":
@@ -1014,6 +1018,7 @@ def _generate_scripted_lesson(
     settings: Settings, node: Node, materials: list[MaterialRecord], neighbors: dict[str, str],
     plan: EvidencePlan, evidence: list[dict], snippets: dict[tuple[str, int], str], images: dict[tuple[str, int], str],
     *, separate_practice: bool, stats: GenerationStats, neighbor_claims: dict[str, str] | None = None,
+    hierarchy_context: HierarchyContext | None = None,
 ) -> Lesson:
     facts = {fact.id: fact for fact in plan.facts}
     review_flags = []
@@ -1030,6 +1035,7 @@ def _generate_scripted_lesson(
             protected_fact_ids=frozenset(fact.id for fact in facts.values()
                                         if fact.kind in {"code", "figure", "boundary"} or fact.detail == _SIBLING_CORRECTION),
             on_block=lambda: record_block(stats, "脚本", "微课脚本结构"), on_attempt=script_attempt,
+            hierarchy_context=hierarchy_context,
         )
     except ModelError as error:
         if error.status != 502:
@@ -1068,7 +1074,7 @@ def _generate_scripted_lesson(
             facts=[facts[fact_id] for fact_id in beat.fact_ids],
             snippets={key: snippets[key] for key in refs}, images={key: value for key, value in images.items() if key in refs},
             neighbors=neighbors, prior=pages, review_flags=review_flags, stats=stats, neighbor_claims=neighbor_claims,
-            split_pages=overflow,
+            split_pages=overflow, hierarchy_context=hierarchy_context,
         )
         pages.append(page)
         if overflow:
@@ -1143,16 +1149,18 @@ def generate_lesson(
     report_phase: Callable[[str], None] | None = None,
     separate_practice: bool = False,
     neighbor_claims: dict[str, str] | None = None,
+    hierarchy_context: HierarchyContext | None = None,
 ) -> Lesson:
     if not settings.scripted_lessons:
         return _generate_lesson(settings, project_id, node, materials, neighbors, evidence_store=evidence_store,
-                                report_phase=report_phase, separate_practice=separate_practice)
+                                report_phase=report_phase, separate_practice=separate_practice,
+                                hierarchy_context=hierarchy_context)
     started = monotonic()
     stats = LessonGenerationStats()
     try:
         lesson = _generate_lesson(settings, project_id, node, materials, neighbors, evidence_store=evidence_store,
                                   report_phase=report_phase, separate_practice=separate_practice, stats=stats,
-                                  neighbor_claims=neighbor_claims)
+                                  neighbor_claims=neighbor_claims, hierarchy_context=hierarchy_context)
     except (ModelError, ValueError, OSError) as error:
         record_block(stats, "写页", "课件证据、脚本或整节组装")
         reason = str(error) if isinstance(error, ModelError) else "课件证据或讲解未能组装。"
@@ -1199,6 +1207,7 @@ def _generate_lesson(
     separate_practice: bool = False,
     neighbor_claims: dict[str, str] | None = None,
     stats: GenerationStats | None = None,
+    hierarchy_context: HierarchyContext | None = None,
 ) -> Lesson:
     use_streaming = supports_maas_lesson_streaming(settings)
     extraction_settings = replace(settings, stream=True) if use_streaming else settings
@@ -1350,6 +1359,7 @@ def _generate_lesson(
         return _generate_scripted_lesson(
             composition_settings, node, materials, neighbors, plan, evidence, snippets, images,
             separate_practice=separate_practice, stats=stats, neighbor_claims=neighbor_claims,
+            hierarchy_context=hierarchy_context,
         )
     code_sources = {(fact.source.material_id, fact.source.page) for fact in plan.facts if fact.kind == "code"}
     lesson_sources = [
@@ -1357,7 +1367,8 @@ def _generate_lesson(
         if (source["material_id"], source["page"]) in code_sources else source
         for source in evidence
     ]
-    lesson_input = {**task, "课件依据": lesson_sources, "已核对出处的证据": plan.model_dump(mode="json")}
+    lesson_input = {**task, "课件依据": lesson_sources, "已核对出处的证据": plan.model_dump(mode="json"),
+                    "层级上下文": hierarchy_payload(node, hierarchy_context), "教学定位": LEVEL_GUIDANCE[node.level]}
     messages = [
         {"role": "system", "content": INSTRUCTIONS + (
             "\n本次只编排讲解。保留 interact 页和相关课件解释，互动预测由程序提供。忽略测验输出要求，根对象 practice 填 []。"

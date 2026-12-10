@@ -302,3 +302,82 @@ class VisualPageGenerationTests(unittest.TestCase):
         used = json.loads(messages[1]["content"])["已用素材"][0]
         self.assertEqual(used["页型"], "formal")
         self.assertEqual(used["已讲示意与演算"][1]["内容"]["结点关系"]["A"], ["B", "C"])
+
+
+class HierarchicalLessonGenerationTests(unittest.TestCase):
+    def test_all_four_levels_ground_script_and_each_page_in_the_same_context(self):
+        ref = SourceRef(material_id="slides", page=3)
+        text = "左右孩子都为空时，该结点是叶结点。"
+        materials = [MaterialRecord("slides", "树.pdf", "pdf", [SourcePage(number=3, text=text)])]
+        context = {"ancestors": ["上层知识"], "direct_children": ["下一层知识"]}
+        settings = Settings(url="http://mock.invalid/v1", model="mock", scripted_lessons=True)
+        core = ("hook", "formal", "demo", "close")
+        levels = {"domain": core, "chapter": core, "section": (*core[:-1], "counter", "transfer", "close"),
+                  "leaf": (*core[:-1], "counter", "close")}
+
+        for level, kinds in levels.items():
+            with self.subTest(level=level):
+                node = Node(id="topic", title="叶结点判断", summary=text, level=level, source_refs=[ref])
+                script = {"claim": "用空孩子判断叶结点。", "prereq": [], "exit_hook": "换一组输入独立判断。",
+                          "beats": [{"action": kind, "purpose": kind, "source_refs": [ref.model_dump()],
+                                     "fact_ids": [] if kind in {"hook", "close"} else ["rule"]} for kind in kinds]}
+                calls = []
+
+                def respond(_settings, messages):
+                    prompt = messages[0]["content"]
+                    payload = json.loads(messages[1]["content"])
+                    if prompt == generation.EXTRACTION:
+                        return json.dumps({"facts": [{"id": "rule", "kind": "boundary" if level == "leaf" else "concept",
+                                                     "source": ref.model_dump(), "detail": text, "text_lines": [1]}]})
+                    calls.append((prompt, payload))
+                    return json.dumps({"title": "核对一项关系", "claim": "根据具体条件判断。",
+                                       "introduction": "先把当前输入列在纸上。",
+                                       "fact_ids": [item["id"] for item in payload["本拍核对事实"]],
+                                       "blocks": [{"type": "text", "title": "核对一个结点", "text": text}]})
+
+                with (patch.object(generation, "complete", side_effect=respond),
+                      patch("backend.knowterra.lesson_script.complete", return_value=json.dumps(script)) as planner):
+                    lesson = generate_lesson(settings, "course", node, materials, {}, separate_practice=True,
+                                             hierarchy_context=context)
+                self.assertEqual(lesson.status.value, "ready")
+                self.assertEqual([page.kind for page in lesson.pages], list(kinds))
+                planner.assert_called_once()
+                planner_prompt, planner_payload = planner.call_args.args[1]
+                expected = {**context, "level": level}
+                self.assertEqual(json.loads(planner_payload["content"])["层级上下文"], expected)
+                self.assertIn(generation.LEVEL_GUIDANCE[level], planner_prompt["content"])
+                self.assertTrue(all(payload["层级上下文"] == expected and generation.LEVEL_GUIDANCE[level] in prompt
+                                    for prompt, payload in calls))
+
+    def test_hook_prompt_names_all_prediction_fields_and_never_guesses_missing_answer(self):
+        case = QuestionAuditTests()
+        _, _, provider = case.generate_prediction([
+            {"verdicts": case.verdicts}, {"consistent": True, "basis": "和为 7。"},
+        ], kind="hook")
+        prompt = provider.call_args_list[0].args[1][0]["content"]
+        self.assertIn('{type:"prediction",title,question,options,answer_index,explanation}', prompt)
+        self.assertIn("answer_index 是从 0 开始的整数下标", prompt)
+
+        ref = SourceRef(material_id="slides", page=3)
+        node = Node(id="missing", title="位置", summary="核对位置。", source_refs=[ref])
+        beat = Beat(action="hook", purpose="检查缺失字段", source_refs=[ref])
+        script = LessonScript.model_construct(claim="判断位置。", next_node_id=None)
+        question = {key: value for key, value in case.question.items() if key != "answer_index"}
+        draft = {"title": "问题", "introduction": "写出两个编号。", "fact_ids": [],
+                 "blocks": [{"type": "text", "title": "写编号", "text": "写出 3 和 4。"}, question]}
+        with patch.object(generation, "complete", return_value=json.dumps(draft)) as model:
+            result = generation.generate_page(Settings(), node, script, beat, None, number=1, sources=[], facts=[],
+                snippets={("slides", 3): "用整数表示位置。"}, images={}, neighbors={}, prior=[], review_flags=[],
+                stats=generation.LessonGenerationStats())
+        model.assert_called_once()
+        self.assertFalse(any(isinstance(block, PredictionBlock) for block in result.blocks))
+        self.assertIn("写页：预测块缺答案下标", result.review_flags)
+
+    def test_demo_distinguishes_leaf_mode_from_ordinary_traversal_in_the_prompt(self):
+        case = VisualPageGenerationTests()
+        for mode in ("leaves", "orders"):
+            with self.subTest(mode=mode):
+                page, model = case.generate("demo", [[{**case.traversal, "mode": mode}]])
+                prompt = model.call_args.args[1][0]["content"]
+                self.assertIn('凡是输出、统计或判定叶结点，mode 必须填 "leaves"，不能填 "orders"', prompt)
+                self.assertEqual(page.blocks[0].mode, mode)
