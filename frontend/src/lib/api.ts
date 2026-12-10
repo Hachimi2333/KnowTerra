@@ -169,6 +169,52 @@ export interface ExplorationMap {
   node_ids: string[]
 }
 
+export interface ExplorationMetrics {
+  explored_rate: number
+  mastered_rate: number
+  weak_count: number
+  descendant_count: number
+}
+
+export interface CrossLink {
+  source: string
+  target: string
+  label: string
+  source_title: string
+  target_title: string
+  source_scope: string
+  target_scope: string
+}
+
+export interface ChapterOrchestration {
+  chapter_id: string
+  ordered_nodes: string[]
+  skipped_ready: string[]
+  queued_nodes: string[]
+}
+
+type ChapterNodeState = 'ready' | 'running' | 'queued' | 'failed' | 'pending'
+
+export interface ChapterOrchestrateStatus {
+  chapter_id: string
+  summary: Record<ChapterNodeState, number>
+  nodes: Array<{
+    node_id: string
+    title: string
+    state: ChapterNodeState
+    lesson_status: NonNullable<KnowledgeNode['lesson']>['status'] | null
+    error: string | null
+  }>
+  chapter_glossary: Array<{ node_id: string; title: string; goal: string | null; defined_terms: string[] }>
+  duplicate_definitions: Array<{
+    term: string
+    first_node_id: string
+    duplicate_node_id: string
+    overlap_score: number
+    suggestion: string
+  }>
+}
+
 export interface Project {
   id: string
   title: string
@@ -176,6 +222,12 @@ export interface Project {
   format: ProjectFormat
   created_at: string
   exploration_map?: ExplorationMap | null
+  exploration_summary?: {
+    overall_explored_rate: number
+    overall_mastered_rate: number
+    by_node?: Record<string, ExplorationMetrics>
+  }
+  cross_links?: CrossLink[]
   source_coverage?: { total: number; unmapped: SourceRef[] }
   regions: Region[]
   edges: Array<{ source: string; target: string; label: string }>
@@ -294,18 +346,50 @@ function post<T>(path: string, data?: object, signal?: AbortSignal) {
   })
 }
 
+type ApiScope = string | { id: string; title: string; level: NodeLevel | 'region' }
+type ApiProject = Omit<Project, 'cross_links'> & {
+  cross_links?: Array<Omit<CrossLink, 'source_scope' | 'target_scope'> & {
+    source_scope: ApiScope
+    target_scope: ApiScope
+  }>
+}
+type ApiLessonJob = Omit<LessonJob, 'project'> & { project?: ApiProject }
+type ApiProjectEvent = Exclude<ProjectStreamEvent, { stage: 'done' }>
+  | { stage: 'done'; percent: number; project: ApiProject }
+
+function scopeTitle(scope: ApiScope) {
+  return typeof scope === 'string' ? scope : scope.title
+}
+
+function projectFromApi(project: ApiProject): Project {
+  return {
+    ...project,
+    cross_links: project.cross_links?.map(link => ({
+      ...link, source_scope: scopeTitle(link.source_scope), target_scope: scopeTitle(link.target_scope),
+    })),
+  }
+}
+
+function jobFromApi(job: ApiLessonJob): LessonJob {
+  return { ...job, project: job.project && projectFromApi(job.project) }
+}
+
 export const api = {
+  orchestrateChapter: (projectId: string, chapterId: string, signal?: AbortSignal) =>
+    post<ChapterOrchestration>(`/projects/${projectId}/chapters/${chapterId}/orchestrate`, undefined, signal),
+  chapterOrchestrateStatus: (projectId: string, chapterId: string, signal?: AbortSignal) =>
+    request<ChapterOrchestrateStatus>(`/projects/${projectId}/chapters/${chapterId}/orchestrate`, { signal }),
   prefetchLessons: (projectId: string) => post<{ accepted: boolean }>(`/projects/${projectId}/lesson-prefetch`),
   lessonPrefetchStatus: (projectId: string, signal: AbortSignal) =>
     request<Record<LessonJob['state'], number>>(`/projects/${projectId}/lesson-prefetch`, { signal }),
   requestLesson: (projectId: string, nodeId: string, retry: boolean, signal?: AbortSignal) =>
-    post<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job?retry=${retry}`, undefined, signal),
+    post<ApiLessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job?retry=${retry}`, undefined, signal).then(jobFromApi),
   lessonJob: (projectId: string, nodeId: string, signal: AbortSignal) =>
-    request<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job`, { signal }),
+    request<ApiLessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job`, { signal }).then(jobFromApi),
   requestExperiment: (projectId: string, nodeId: string, retry: boolean) =>
-    post<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job?experiment=true&retry=${retry}`),
+    post<ApiLessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job?experiment=true&retry=${retry}`).then(jobFromApi),
   experimentJob: (projectId: string, nodeId: string, signal: AbortSignal) =>
-    request<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job?experiment=true`, { signal }),
+    request<ApiLessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job?experiment=true`, { signal }).then(jobFromApi),
   requestPractice: (projectId: string, nodeId: string, retry: boolean) =>
     post<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/practice-job?retry=${retry}`),
   practiceJob: (projectId: string, nodeId: string, signal: AbortSignal) =>
@@ -322,7 +406,7 @@ export const api = {
     ),
   status: () => request<ServiceStatus>('/status'),
   projects: () => request<ProjectSummary[]>('/projects'),
-  project: (id: string) => request<Project>(`/projects/${id}`),
+  project: (id: string, signal?: AbortSignal) => request<ApiProject>(`/projects/${id}`, { signal }).then(projectFromApi),
   deleteProject: (id: string) => request<{ deleted: boolean }>(`/projects/${id}`, { method: 'DELETE' }),
   createProjectStream: async (
     title: string,
@@ -360,7 +444,9 @@ export const api = {
       for (const chunk of chunks) {
         const line = chunk.split('\n').find(item => item.startsWith('data: '))
         if (!line) continue
-        const event = JSON.parse(line.slice(6)) as ProjectStreamEvent
+        const incoming = JSON.parse(line.slice(6)) as ApiProjectEvent
+        const event: ProjectStreamEvent = incoming.stage === 'done'
+          ? { ...incoming, project: projectFromApi(incoming.project) } : incoming
         onProgress(event)
         if (event.stage === 'error') {
           throw new Error(event.detail)

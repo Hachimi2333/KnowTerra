@@ -2,12 +2,16 @@ import {
   BaseEdge, Controls, getBezierPath, Handle, MiniMap, Position, ReactFlow,
   type Edge, type EdgeProps, type Node, type NodeProps, type Viewport,
 } from '@xyflow/react'
-import { ArrowLeft, Compass, GitFork } from 'lucide-react'
+import { ArrowLeft, ArrowRight, ChevronDown, Compass, GitFork } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Progress } from '@/components/ui/progress'
-import type { ExplorationMap, KnowledgeNode, Project, Region } from '@/lib/api'
+import { api, errorText, type ChapterOrchestrateStatus, type ExplorationMap, type KnowledgeNode,
+  type Project, type Region } from '@/lib/api'
 
 type Status = 'unseen' | 'active' | 'explored' | 'complete'
 interface ProgressGain {
@@ -35,6 +39,8 @@ type Site = Node<{
   next: boolean
   terrain: boolean
   shape: number
+  weakCount: number
+  guide?: string
   preview?: PreviewStop[]
   previewTotal?: number
   pulse?: number
@@ -57,6 +63,7 @@ function SiteNode({ data }: NodeProps<Site>) {
         type="button"
         variant="ghost"
         aria-label={label}
+        aria-description={data.weakCount > 0 ? `待巩固 ${data.weakCount}` : undefined}
         title={data.detail}
         onClick={data.open}
         className={data.terrain ? 'terra-site terra-island nodrag nopan pointer-events-auto' : 'terra-site terra-crystal nodrag nopan pointer-events-auto'}
@@ -73,8 +80,12 @@ function SiteNode({ data }: NodeProps<Site>) {
         {data.pulse !== undefined && <span key={data.pulse} className="terra-unlock-wave" aria-hidden="true" />}
         <span className="terra-site-content">
           {data.terrain ? <GitFork className="terra-totem" aria-hidden="true" /> : <span className="terra-stone" aria-hidden="true" />}
-          <span className="terra-site-name">{data.title}</span>
+          <span className="terra-site-name wrap-anywhere">{data.title}</span>
           <span className="terra-site-status">{data.count}{data.next ? ' · 推荐' : ''}</span>
+          {(data.guide || data.weakCount > 0) && <span className="flex flex-wrap justify-center gap-1">
+            {data.guide && <Badge variant="outline" className="border-sky-300/25 text-[10px] text-sky-100">{data.guide}</Badge>}
+            <WeakBadge count={data.weakCount} />
+          </span>}
         </span>
         <Handle type="source" position={Position.Bottom} isConnectable={false} className="opacity-0!" />
       </Button>
@@ -118,8 +129,145 @@ function LeyLine({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targe
 const nodeTypes = { site: SiteNode }
 const edgeTypes = { leyline: LeyLine }
 
-function mappedNodes(map: ExplorationMap): string[] {
-  return [...map.node_ids, ...map.children.flatMap(mappedNodes)]
+type AtlasEntry = { node: KnowledgeNode; region: Region }
+
+interface MapScope {
+  ids: string[]
+  overviewIds: string[]
+  visibleIds: string[]
+}
+
+const guideLabels = { domain: '本洲导览', chapter: '本章导览', section: '本节导览' }
+
+function guideLabel(node: KnowledgeNode) {
+  return node.level && node.level !== 'leaf' ? guideLabels[node.level] : '本层导览'
+}
+
+function studyLabel(progress: Project['progress'][string]) {
+  return progress?.mastered ? '已掌握' : progress?.explored ? '已探索' : progress ? '探索中' : '待探索'
+}
+
+function WeakBadge({ count }: { count: number }) {
+  return count > 0 ? <Badge variant="outline" className="border-amber-300/30 text-amber-100">
+    待巩固 · {count}
+  </Badge> : null
+}
+
+function mapScopes(root: ExplorationMap, entries: Map<string, AtlasEntry>) {
+  const scopes = new Map<string, MapScope>()
+  function collect(map: ExplorationMap): MapScope {
+    const direct = map.node_ids.filter(id => entries.has(id))
+    const ids = [...new Set([...direct, ...map.children.flatMap(child => collect(child).ids)])]
+    const parentIds = new Set(ids.map(id => entries.get(id)?.node.parent_id))
+    const overviewIds = direct.filter(id => {
+      const node = entries.get(id)!.node
+      if (node.level && node.level !== 'leaf') return true
+      // A legacy map can identify its overview by title even before it has hierarchy metadata.
+      return map.children.length > 0 && node.title.trim() === map.title.trim()
+        && (parentIds.has(id) || !node.parent_id)
+    })
+    const scope = {
+      ids, overviewIds,
+      visibleIds: map.children.length ? direct.filter(id => !overviewIds.includes(id)) : direct,
+    }
+    scopes.set(map.id, scope)
+    return scope
+  }
+  collect(root)
+  return scopes
+}
+
+function chapterScope(
+  map: ExplorationMap, scope: MapScope, project: Project, entries: Map<string, AtlasEntry>, isRoot: boolean,
+) {
+  if (project.format !== 'custom') return null
+  const chapter = scope.overviewIds.find(id => entries.get(id)?.node.level === 'chapter')
+  if (chapter) {
+    const children = new Map<string, KnowledgeNode[]>()
+    for (const { node } of entries.values()) {
+      if (!node.parent_id) continue
+      const siblings = children.get(node.parent_id) ?? []
+      siblings.push(node)
+      children.set(node.parent_id, siblings)
+    }
+    const descendants: KnowledgeNode[] = []
+    const pending = [...(children.get(chapter) ?? [])]
+    for (const node of pending) {
+      descendants.push(node)
+      pending.push(...(children.get(node.id) ?? []))
+    }
+    if (descendants.length) return { id: chapter, nodes: descendants }
+  }
+  const ids = new Set(scope.ids)
+  const region = project.regions.find(region => region.id === map.id)
+    ?? (isRoot ? undefined : project.regions.find(region =>
+      ids.size === region.nodes.length && region.nodes.every(node => ids.has(node.id))))
+  return region ? { id: region.id, nodes: region.nodes } : null
+}
+
+function ChapterPreparation({ projectId, chapterId, needsLessons }: {
+  projectId: string; chapterId: string; needsLessons: boolean
+}) {
+  const [attempt, setAttempt] = useState(0)
+  const [status, setStatus] = useState<ChapterOrchestrateStatus | null>(null)
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState('')
+
+  const shouldCheck = needsLessons || attempt > 0
+  useEffect(() => {
+    if (!shouldCheck) return
+    const controller = new AbortController()
+    let timer: number | undefined
+
+    async function poll() {
+      const next = await api.chapterOrchestrateStatus(projectId, chapterId, controller.signal)
+      if (controller.signal.aborted) return
+      setStatus(next)
+      setSubmitting(false)
+      if (next.summary.running + next.summary.queued > 0) {
+        timer = window.setTimeout(() => void poll().catch(handleError), 2000)
+      }
+    }
+
+    function handleError(cause: unknown) {
+      if (controller.signal.aborted) return
+      setError(errorText(cause))
+      setSubmitting(false)
+    }
+
+    async function start() {
+      if (attempt > 0) await api.orchestrateChapter(projectId, chapterId, controller.signal)
+      if (!controller.signal.aborted) await poll()
+    }
+
+    void start().catch(handleError)
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+    }
+  }, [projectId, chapterId, shouldCheck, attempt])
+
+  const summary = status?.summary
+  const active = Boolean(summary && summary.queued + summary.running > 0)
+  const ready = summary?.ready ?? 0
+  const total = status?.nodes.length ?? 0
+  const complete = Boolean(summary && ready === total)
+  if (!needsLessons && !active && !submitting && !attempt) return null
+
+  return <div className="flex flex-wrap items-center gap-2">
+    {!complete && <Button size="sm" variant="outline" className="h-7" disabled={submitting || (active && !error)}
+      onClick={() => {
+        setError('')
+        setSubmitting(true)
+        setAttempt(current => current + 1)
+      }}>{submitting ? '正在提交…' : '预生成本章'}</Button>}
+    {summary && (attempt > 0 || active || complete) && <span role="status" className="text-xs text-slate-300">
+      本章预生成：{ready}/{total} 就绪{summary.failed > 0 && ` · ${summary.failed} 项待重试`}
+    </span>}
+    {error && <Alert variant="destructive" className="w-full py-1.5">
+      <AlertDescription>{error}</AlertDescription>
+    </Alert>}
+  </div>
 }
 
 function applySemanticZoom(layer: HTMLDivElement | null, zoom: number, reset = false) {
@@ -181,24 +329,72 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
   const entries = useMemo(() => new Map(project.regions.flatMap(region =>
     region.nodes.map(node => [node.id, { node, region }] as const)
   )), [project.regions])
-  const ids = mappedNodes(current)
-  const explored = ids.filter(id => project.progress[id]?.explored).length
-  const nextId = ids.find(id => !project.progress[id]?.explored)
-  const percent = ids.length ? Math.round(explored / ids.length * 100) : 0
+  const scopes = useMemo(() => mapScopes(root, entries), [root, entries])
+  const scope = scopes.get(current.id)!
+  const ids = scope.ids
+  const chapter = useMemo(() => chapterScope(current, scope, project, entries, current.id === root.id),
+    [current, scope, project, entries, root.id])
+  const seenProgress = useRef(project.progress)
+  const [refreshedMetrics, setRefreshedMetrics] = useState<Project | null>(null)
+  const hasMetrics = Boolean(project.exploration_summary)
+  useEffect(() => {
+    if (!hasMetrics || feedbackPaused || seenProgress.current === project.progress) return
+    const controller = new AbortController()
+    // The shell updates progress immediately; mistakes and aggregate rates need a fresh server snapshot.
+    void api.project(project.id, controller.signal).then(snapshot => {
+      if (controller.signal.aborted) return
+      seenProgress.current = project.progress
+      setRefreshedMetrics(snapshot)
+    }).catch(() => {})
+    return () => controller.abort()
+  }, [project.id, project.progress, feedbackPaused, hasMetrics])
+
+  const serverProject = refreshedMetrics ?? project
+  const report = seenProgress.current === project.progress ? serverProject.exploration_summary : undefined
+  const weakCounts = useMemo(() => new Map(serverProject.regions.flatMap(region =>
+    region.nodes.map(node => [node.id, node.weak_count ?? 0] as const)
+  )), [serverProject.regions])
+
   function leafStatus(id: string): Status {
     const progress = project.progress[id]
     return progress?.mastered ? 'complete' : progress?.explored ? 'explored' : progress ? 'active' : 'unseen'
   }
 
-  function mapStatus(leaves: string[]): Status {
-    if (leaves.length && leaves.every(id => project.progress[id]?.explored)) return 'complete'
-    return leaves.some(id => leafStatus(id) !== 'unseen') ? 'active' : 'unseen'
+  function mapMetrics(map: ExplorationMap) {
+    const { ids, overviewIds } = scopes.get(map.id)!
+    const named = overviewIds.find(id => entries.get(id)?.node.title.trim() === map.title.trim())
+    const anchor = named ?? overviewIds[0]
+    const aggregate = anchor ? report?.by_node?.[anchor] : undefined
+    const fallbackIds = anchor && ids.length > 1 ? ids.filter(id => id !== anchor) : ids
+    const rates = aggregate ?? (map.id === root.id && !anchor && report ? {
+      explored_rate: report.overall_explored_rate, mastered_rate: report.overall_mastered_rate,
+    } : null)
+    const total = aggregate?.descendant_count ?? fallbackIds.length
+    const explored = rates ? Math.round(rates.explored_rate * total)
+      : fallbackIds.filter(id => project.progress[id]?.explored).length
+    const mastered = rates ? Math.round(rates.mastered_rate * total)
+      : fallbackIds.filter(id => project.progress[id]?.mastered).length
+    const weakCount = aggregate && anchor ? aggregate.weak_count + (weakCounts.get(anchor) ?? 0)
+      : ids.reduce((count, id) => count + (weakCounts.get(id) ?? 0), 0)
+    const percent = total ? Math.round(100 * (rates?.explored_rate ?? explored / total)) : 0
+    const masteredPercent = total ? Math.round(100 * (rates?.mastered_rate ?? mastered / total)) : 0
+    const status: Status = percent === 100 ? 'complete'
+      : explored > 0 || ids.some(id => leafStatus(id) !== 'unseen') ? 'active' : 'unseen'
+    return { explored, total, percent, masteredPercent, weakCount, status, progressIds: fallbackIds }
   }
+
+  const metrics = mapMetrics(current)
+  const nextId = ids.find(id => !project.progress[id]?.explored)
+  const crossLinks = project.cross_links ?? []
+  const crossEdges = new Set(crossLinks.map(link => `${link.source}->${link.target}`))
+  const scopeIds = new Set(ids)
+  const relatedLinks = crossLinks.filter(link => scopeIds.has(link.source) || scopeIds.has(link.target))
 
   const activeFeedback = feedbackPaused ? null : feedback
   const pulseFor = (leaves: string[]) => leaves.some(id => activeFeedback?.gains.has(id)) ? activeFeedback?.id : undefined
-  const progressGain = ids.filter(id => activeFeedback?.gains.get(id)?.explored).length
-  const startPercent = ids.length ? Math.round((explored - progressGain) / ids.length * 100) : 0
+  const progressGain = metrics.progressIds.filter(id => activeFeedback?.gains.get(id)?.explored).length
+  const startPercent = progressGain && metrics.total
+    ? Math.max(0, metrics.percent - Math.round(progressGain / metrics.total * 100)) : metrics.percent
   const completed = activeFeedback
     ? Array.from(activeFeedback.gains, ([id, gain]) => ({
         title: entries.get(id)?.node.title,
@@ -210,11 +406,12 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
 
   current.children.forEach((map, index) => {
     const id = `map:${map.id}`
-    const leaves = mappedNodes(map)
+    const childScope = scopes.get(map.id)!
+    const leaves = childScope.ids
     for (const leaf of leaves) owners.set(leaf, id)
-    const visited = leaves.filter(leaf => project.progress[leaf]?.explored).length
+    const childMetrics = mapMetrics(map)
     const preview: PreviewStop[] = []
-    for (const leaf of map.node_ids) {
+    for (const leaf of childScope.visibleIds) {
       const entry = entries.get(leaf)
       if (entry) preview.push({
         id: leaf, title: entry.node.title, status: leafStatus(leaf), terrain: false, pulse: pulseFor([leaf]),
@@ -223,7 +420,8 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
     }
     for (const child of map.children) {
       preview.push({
-        id: `map:${child.id}`, title: child.title, status: mapStatus(mappedNodes(child)), terrain: true, pulse: pulseFor(mappedNodes(child)),
+        id: `map:${child.id}`, title: child.title, status: mapMetrics(child).status, terrain: true,
+        pulse: pulseFor(scopes.get(child.id)!.ids),
         open: () => setPath([...path, map, child]),
       })
     }
@@ -231,8 +429,8 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
       id, type: 'site', position: { x: (index % 2) * 340 + (index % 4 === 2 ? 28 : 0), y: Math.floor(index / 2) * 218 + (index % 2) * 32 },
       data: {
         title: map.title, detail: map.route, terrain: true, shape: index,
-        count: `${leaves.length ? Math.round(visited / leaves.length * 100) : 0}% 探索`,
-        status: mapStatus(leaves), pulse: pulseFor(leaves), preview: preview.slice(0, preview.length > 6 ? 5 : 6), previewTotal: preview.length,
+        count: `${childMetrics.percent}% 探索`, weakCount: childMetrics.weakCount,
+        status: childMetrics.status, pulse: pulseFor(leaves), preview: preview.slice(0, preview.length > 6 ? 5 : 6), previewTotal: preview.length,
         next: Boolean(nextId && leaves.includes(nextId)),
         open: () => setPath([...path, map]),
       },
@@ -240,7 +438,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
   })
 
   const leafY = current.children.length ? Math.ceil(current.children.length / 2) * 218 + 42 : 18
-  current.node_ids.forEach((id, index) => {
+  scope.visibleIds.forEach((id, index) => {
     const entry = entries.get(id)
     if (!entry) return
     const progress = project.progress[id]
@@ -250,7 +448,8 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
       data: {
         title: entry.node.title, detail: entry.node.summary, terrain: false, shape: 0,
         status: leafStatus(id), pulse: pulseFor([id]),
-        count: progress?.mastered ? '测验通过' : progress?.explored ? '已探索' : progress ? '探索中' : '待探索',
+        count: studyLabel(progress), weakCount: weakCounts.get(id) ?? 0,
+        guide: scope.overviewIds.includes(id) ? guideLabel(entry.node) : undefined,
         next: id === nextId,
         open: () => onOpenNode(entry.node, entry.region),
       },
@@ -259,6 +458,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
 
   const links = new Map<string, LeyLineEdge>()
   for (const edge of project.edges) {
+    if (crossEdges.has(`${edge.source}->${edge.target}`)) continue
     const source = owners.get(edge.source)
     const target = owners.get(edge.target)
     if (!source || !target || source === target) continue
@@ -320,28 +520,76 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
       </ReactFlow>
 
       <div className="terra-hud pointer-events-none absolute inset-x-0 top-0 z-10 p-3 sm:p-5">
-        <div className="terra-glass pointer-events-auto max-w-xl space-y-2 rounded-xl p-3 sm:p-4">
-          <nav className="flex flex-wrap items-center gap-x-1" aria-label="地图层级">
+        <Card className="terra-glass pointer-events-auto dark max-h-[45dvh] max-w-xl gap-2 overflow-y-auto overscroll-contain rounded-xl p-3 text-slate-100 sm:p-4">
+          <nav className="flex flex-wrap items-center gap-1" aria-label="地图层级">
             {path.length > 1 && <Button size="icon-sm" variant="ghost" aria-label="返回上层地图" onClick={() => setPath(path.slice(0, -1))}>
               <ArrowLeft className="size-4" />
             </Button>}
             {path.map((map, index) => (
-              <Button key={map.id} variant="ghost" size="sm" aria-current={map === current ? 'page' : undefined}
+              <Button key={map.id} variant="ghost" size="sm" className="h-auto max-w-full py-1 text-start whitespace-normal wrap-anywhere"
+                aria-current={map.id === current.id ? 'page' : undefined}
                 onClick={() => setPath(path.slice(0, index + 1))}>{map.title}</Button>
             ))}
           </nav>
-          <div className="flex items-center gap-3">
-            <ExplorationProgress key={current.id} explored={explored} total={ids.length} percent={percent}
+          <div className="flex flex-wrap items-center gap-2">
+            <ExplorationProgress key={current.id} explored={metrics.explored} total={metrics.total} percent={metrics.percent}
               startPercent={startPercent} feedbackId={activeFeedback?.id} />
+            {metrics.total > 0 && <Badge variant="outline" className="border-emerald-300/25 text-emerald-100 tabular-nums">
+              掌握 {metrics.masteredPercent}%
+            </Badge>}
+            <WeakBadge count={metrics.weakCount} />
           </div>
-          <p className="flex items-start gap-2 text-xs leading-relaxed text-slate-300">
-            <Compass className="mt-0.5 size-3.5 shrink-0 text-sky-300" aria-hidden="true" />{current.route}
-          </p>
+          {current.route && <p className="flex items-start gap-2 text-xs leading-relaxed text-slate-300">
+            <Compass className="mt-0.5 size-3.5 shrink-0 text-sky-300" aria-hidden="true" />
+            <span className="line-clamp-2 wrap-anywhere" title={current.route}>{current.route}</span>
+          </p>}
+          {current.children.length > 0 && scope.overviewIds.length > 0 && (
+            <div className="flex flex-wrap gap-2" aria-label="本层导览">
+              {scope.overviewIds.map(id => {
+                const { node, region } = entries.get(id)!
+                return <Button key={id} size="sm" variant="outline" className="h-auto max-w-full flex-wrap py-1"
+                  title={node.title} onClick={() => onOpenNode(node, region)}>
+                  {guideLabel(node)}
+                  <span className="text-xs text-slate-300">{studyLabel(project.progress[id])}</span>
+                  <WeakBadge count={weakCounts.get(id) ?? 0} />
+                </Button>
+              })}
+            </div>
+          )}
+          {chapter && <ChapterPreparation key={`${current.id}:${chapter.id}`} projectId={project.id}
+            chapterId={chapter.id} needsLessons={chapter.nodes.some(node => !node.lesson
+              || node.lesson.status === 'partial' || node.lesson.status === 'failed')} />}
+          {relatedLinks.length > 0 && (
+            <Collapsible key={current.id}>
+              <CollapsibleTrigger asChild>
+                <Button variant="ghost" size="sm" className="h-7">
+                  <ChevronDown aria-hidden="true" />跨章关联 <span className="tabular-nums">{relatedLinks.length}</span>
+                </Button>
+              </CollapsibleTrigger>
+              <CollapsibleContent className="max-h-36 space-y-2 overflow-y-auto overscroll-contain pt-1">
+                {relatedLinks.map(link => (
+                  <div key={`${link.source}->${link.target}`} className="flex flex-wrap items-center gap-x-1 text-xs">
+                    {([link.source, link.target] as const).map((id, index) => {
+                      const entry = entries.get(id)
+                      const title = index === 0 ? link.source_title : link.target_title
+                      const label = index === 0 ? link.source_scope : link.target_scope
+                      return <span key={id} className="inline-flex max-w-full items-center gap-1">
+                        {index === 1 && <ArrowRight className="size-3 shrink-0" aria-label="指向" />}
+                        {entry ? <Button variant="link" size="sm" className="h-auto min-w-0 p-0 text-start text-xs whitespace-normal wrap-anywhere"
+                          title={label} onClick={() => onOpenNode(entry.node, entry.region)}>{title}</Button> : title}
+                      </span>
+                    })}
+                    {link.label && <span className="text-slate-300 wrap-anywhere">（{link.label}）</span>}
+                  </div>
+                ))}
+              </CollapsibleContent>
+            </Collapsible>
+          )}
           <div role="status" aria-atomic="true" className={completed.length ? 'text-sm font-medium text-emerald-200' : 'sr-only'}>
             {completed.map(item => `${item.title}${item.verb}`).join('、')}
-            {percent > startPercent && ` · 本图探索度 +${percent - startPercent} 个百分点`}
+            {metrics.percent > startPercent && ` · 本图探索度 +${metrics.percent - startPercent} 个百分点`}
           </div>
-        </div>
+        </Card>
       </div>
     </div>
   )
@@ -375,7 +623,7 @@ function ExplorationProgress({ explored, total, percent, startPercent, feedbackI
 
   return <>
     <Progress aria-label="探索度" value={displayed} aria-valuenow={percent} aria-valuetext={`${percent}%`}
-      className="h-1.5 bg-slate-700 [&_[data-slot=progress-indicator]]:bg-sky-400 [&_[data-slot=progress-indicator]]:transition-none" />
+      className="h-1.5 min-w-20 flex-1 bg-slate-700 [&_[data-slot=progress-indicator]]:bg-sky-400 [&_[data-slot=progress-indicator]]:transition-none" />
     <Badge variant="outline" className="border-sky-300/25 text-sky-100 tabular-nums">
       探索度 {explored}/{total} · <span aria-hidden="true">{displayed}%</span>
     </Badge>
