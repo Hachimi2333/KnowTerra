@@ -121,10 +121,52 @@ interface PracticeSet {
   result: PracticeFeedback[] | null
 }
 
+export type PonderShape = 'box' | 'circle' | 'bar' | 'pill'
+export type PonderState = 'default' | 'active' | 'accent' | 'done' | 'muted' | 'warn'
+
+export interface PonderItem {
+  id: string
+  label: string
+  sublabel?: string | null
+  role?: string | null
+  shape: PonderShape
+  x: number
+  y: number
+  w?: number | null
+  h?: number | null
+  state: PonderState
+}
+
+export interface PonderLink {
+  source: string
+  target: string
+  directed?: boolean
+  dashed?: boolean
+  label?: string | null
+  state: PonderState
+}
+
+export interface PonderStep {
+  title: string
+  callout: string
+  point_at?: string | null
+  duration_ms: number
+  items: PonderItem[]
+  links: PonderLink[]
+}
+
+export interface PonderScene {
+  title: string
+  steps: PonderStep[]
+}
+
 export interface KnowledgeNode {
   id: string
   title: string
   summary: string
+  icon?: string | null
+  icon_svg?: string | null
+  ponder?: PonderScene | null
   source_pages: number[]
   source_refs: SourceRef[]
   blocks: Block[]

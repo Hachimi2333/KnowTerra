@@ -410,11 +410,7 @@
   .terra-unlock-wave, .terra-unlock-signal { display: none; }
 }
 
-.terra-sanctum-backdrop {
-  background: rgba(5, 9, 17, .68);
-  backdrop-filter: blur(3px);
-}
-.terra-sanctum.dark,
+.terra-node-portal.dark,
 .terra-utility-panel.dark {
   --card: #192336;
   --foreground: #e8effb;
@@ -431,14 +427,112 @@
   --ring: #7cb9ee;
   color-scheme: dark;
   color: var(--foreground);
-  background: rgba(20, 26, 38, .86);
-  border: 1px solid rgba(255, 255, 255, .08);
+}
+.terra-utility-panel.dark {
+  background: rgba(20, 26, 38, .88);
+  border: 1px solid rgba(255, 255, 255, .1);
   backdrop-filter: blur(24px) saturate(150%);
   box-shadow: 0 20px 40px -10px rgba(0, 0, 0, .8), 0 0 32px #5488c130;
 }
-.terra-sanctum.dark { animation: terra-sanctum-enter .37s cubic-bezier(.18, .85, .28, 1.1) both; }
-.terra-sanctum-header { background: rgba(24, 39, 57, .78); }
-.terra-sanctum [data-slot=tabs-content][hidden] { display: none; }
+.terra-node-portal.dark {
+  background:
+    radial-gradient(circle at 50% 44%, color-mix(in srgb, var(--portal-accent, #2563eb) 18%, #131c2e) 0%, #0d1320 72%);
+  will-change: clip-path, opacity;
+}
+.terra-node-portal.dark[data-portal-phase=entering] {
+  clip-path: circle(var(--portal-start-r, 38px) at var(--portal-start-x, 50%) var(--portal-start-y, 50%));
+  opacity: 0;
+  transition: none;
+}
+.terra-node-portal.dark[data-portal-phase=open] {
+  clip-path: circle(var(--portal-end-r, 1200px) at var(--portal-end-x, 50%) var(--portal-end-y, 50%));
+  opacity: 1;
+  transition: clip-path .56s cubic-bezier(.22, 1, .36, 1), opacity .2s ease;
+}
+.terra-node-portal.dark[data-portal-phase=closing] {
+  clip-path: circle(40px at var(--portal-end-x, 50%) var(--portal-end-y, 50%));
+  opacity: 0;
+  transition: clip-path .34s cubic-bezier(.4, 0, .2, 1), opacity .22s ease .14s;
+}
+.terra-node-portal-glow {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: radial-gradient(circle at 50% 50%, color-mix(in srgb, var(--portal-accent, #63b3ed) 26%, transparent) 0%, transparent 62%);
+  will-change: opacity, transform;
+}
+.terra-node-portal.dark[data-portal-phase=entering] .terra-node-portal-glow {
+  opacity: .9;
+  transform: scale(.35);
+  transition: none;
+}
+.terra-node-portal.dark[data-portal-phase=open] .terra-node-portal-glow {
+  opacity: .35;
+  transform: scale(1.1);
+  transition: opacity .56s ease, transform .6s cubic-bezier(.22, 1, .36, 1);
+}
+.terra-node-portal.dark[data-portal-phase=closing] .terra-node-portal-glow {
+  opacity: .85;
+  transform: scale(.4);
+  transition: opacity .26s ease, transform .32s ease;
+}
+.terra-node-portal-icon {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  user-select: none;
+  overflow: hidden;
+  color: #cfe4ff;
+}
+.terra-node-portal-icon-svg {
+  width: min(56vw, 56vh, 24rem);
+  height: min(56vw, 56vh, 24rem);
+  transform-origin: center center;
+  will-change: transform, opacity;
+}
+.terra-node-portal.dark[data-portal-phase=entering] .terra-node-portal-icon-svg {
+  opacity: .94;
+  transform: translate3d(var(--portal-icon-dx, 0px), var(--portal-icon-dy, 0px), 0) scale(var(--portal-icon-scale, .14));
+  transition: none;
+}
+.terra-node-portal.dark[data-portal-phase=open] .terra-node-portal-icon-svg {
+  opacity: .075;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition: transform .58s cubic-bezier(.22, 1, .36, 1), opacity .54s ease .05s;
+}
+.terra-node-portal.dark[data-portal-phase=closing] .terra-node-portal-icon-svg {
+  opacity: .76;
+  transform: translate3d(0, 0, 0) scale(.16);
+  transition: transform .34s cubic-bezier(.4, 0, .2, 1), opacity .22s ease;
+}
+.terra-node-portal-header {
+  background: rgba(15, 23, 38, .72);
+  backdrop-filter: blur(14px);
+}
+.terra-node-portal.dark[data-portal-phase=entering] .terra-node-portal-header,
+.terra-node-portal.dark[data-portal-phase=entering] .terra-node-portal-body {
+  opacity: 0;
+  transform: scale(.92);
+  transition: none;
+}
+.terra-node-portal.dark[data-portal-phase=open] .terra-node-portal-header,
+.terra-node-portal.dark[data-portal-phase=open] .terra-node-portal-body {
+  opacity: 1;
+  transform: scale(1);
+  transition: opacity .32s ease .21s, transform .4s cubic-bezier(.22, 1, .36, 1) .19s;
+}
+.terra-node-portal.dark[data-portal-phase=closing] .terra-node-portal-header,
+.terra-node-portal.dark[data-portal-phase=closing] .terra-node-portal-body {
+  opacity: 0;
+  transform: scale(.92);
+  transition: opacity .13s ease, transform .18s ease;
+}
+.terra-node-portal [data-slot=tabs-content][hidden] { display: none; }
 .terra-lesson-tabs { background: #0f1828; border: 1px solid #50668463; }
 .terra-lesson-tabs [data-state=active] { color: #ddedff; background: #263f5b; }
 @keyframes terra-sanctum-enter {
@@ -446,7 +540,11 @@
   to { opacity: 1; transform: none; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .terra-sanctum.dark { animation: none; }
+  .terra-node-portal.dark,
+  .terra-node-portal-glow,
+  .terra-node-portal-icon-svg,
+  .terra-node-portal-header,
+  .terra-node-portal-body { transition: none !important; animation: none !important; clip-path: none !important; }
 }
 
 
@@ -501,30 +599,206 @@
 
 
 @media (min-width: 64rem) {
-  .terra-sanctum-backdrop[data-tutor-open] { padding-inline-end: 27rem; }
+  .terra-node-portal[data-tutor-open] .terra-node-portal-header,
+  .terra-node-portal[data-tutor-open] .terra-node-portal-body { padding-inline-end: 26rem; }
 }
 
-
-.terra-sanctum-backdrop[data-fullscreen] {
+.terra-node-portal[data-fullscreen] {
   position: fixed;
-  padding: 0;
+  z-index: 40;
 }
-.terra-sanctum-backdrop[data-fullscreen] > .terra-sanctum {
-  height: 100%;
-  max-height: none;
-  border: 0;
-  border-radius: 0;
-}
-.terra-sanctum-backdrop[data-fullscreen] .terra-binary-diagram {
+.terra-node-portal[data-fullscreen] .terra-binary-diagram {
   height: clamp(16rem, 52dvh, 34rem);
-}
-@media (min-width: 64rem) {
-  .terra-sanctum-backdrop[data-fullscreen][data-tutor-open] { padding-inline-end: 26rem; }
 }
 
 @media (min-width: 72rem) {
-  .terra-sanctum-backdrop[data-fullscreen]:not([data-tutor-open]) .terra-binary-workspace {
+  .terra-node-portal[data-fullscreen]:not([data-tutor-open]) .terra-binary-workspace {
     grid-template-columns: minmax(15rem, 1fr) minmax(0, 2.8fr);
     align-items: start;
   }
+}
+
+/* OverviewAtlas semantic-zoom circular node canvas */
+.terra-overview-atlas .react-flow__edge,
+.terra-overview-atlas .react-flow__edge-path,
+.terra-overview-atlas .react-flow__edge-interaction,
+.terra-overview-atlas .react-flow__edge-textwrapper,
+.terra-overview-atlas .react-flow__edgelabel-renderer,
+.terra-overview-atlas .react-flow__handle {
+  pointer-events: none !important;
+}
+.terra-overview-atlas .react-flow__node,
+.terra-overview-atlas .terra-circle-node {
+  pointer-events: none;
+}
+.terra-overview-atlas .react-flow__node:has([data-note-expanded]) {
+  z-index: 100 !important;
+}
+.terra-overview-atlas .terra-circle-shell {
+  pointer-events: auto;
+  border-style: solid;
+  border-width: 5px;
+}
+.terra-overview-atlas .terra-circle-icon-svg {
+  opacity: .95;
+  transform: scale(1);
+  transition: opacity .28s ease, transform .34s cubic-bezier(.22, 1, .36, 1);
+}
+.terra-overview-atlas[data-circle-mode] .terra-circle-icon-svg {
+  opacity: .08;
+  transform: scale(1.42);
+}
+.terra-overview-atlas .terra-circle-macro-badge,
+.terra-overview-atlas .terra-circle-macro-title {
+  opacity: 1;
+  transition: opacity .22s ease;
+}
+.terra-overview-atlas[data-circle-mode] .terra-circle-macro-badge,
+.terra-overview-atlas[data-circle-mode] .terra-circle-macro-title {
+  opacity: 0;
+}
+.terra-overview-atlas .terra-circle-interior {
+  animation: terra-note-wall-in .28s cubic-bezier(.22, 1, .36, 1) both;
+}
+.terra-overview-atlas .terra-expanded-note {
+  will-change: transform, opacity;
+  contain: layout style;
+  animation: terra-note-expand .24s cubic-bezier(.22, 1, .36, 1) both;
+}
+.terra-overview-atlas .terra-expanded-note[data-closing] {
+  animation: terra-note-collapse .2s cubic-bezier(.4, 0, .2, 1) both;
+}
+/* Create-style 2.5D Ponder stage (transparent floating baseplate) */
+.terra-ponder-baseplate {
+  position: absolute;
+  inset: 40% 8% 6%;
+  border-radius: 14px;
+  border: 1px dashed rgba(100, 116, 139, 0.32);
+  background-color: rgba(148, 163, 184, 0.08);
+  background-image:
+    linear-gradient(to right, rgba(100, 116, 139, 0.14) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(100, 116, 139, 0.14) 1px, transparent 1px);
+  background-size: 24px 24px;
+  transform: perspective(460px) rotateX(48deg);
+}
+.dark .terra-ponder-baseplate {
+  border-color: rgba(148, 163, 184, 0.25);
+  background-color: rgba(15, 23, 42, 0.22);
+  background-image:
+    linear-gradient(to right, rgba(148, 163, 184, 0.14) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.14) 1px, transparent 1px);
+}
+.terra-ponder-complete {
+  border-color: rgba(16, 185, 129, 0.85) !important;
+  box-shadow: 0 0 20px rgba(16, 185, 129, 0.28);
+  transition: border-color .35s ease, box-shadow .35s ease;
+}
+.terra-ponder-ping {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: terra-ponder-pulse 1.5s ease-out infinite;
+}
+.terra-ponder-fade-in {
+  animation: terra-ponder-fade-in .22s ease-out both;
+}
+.terra-ponder-fade-out {
+  animation: terra-ponder-fade-out .2s ease-in both;
+}
+@keyframes terra-ponder-pulse {
+  0% { opacity: .75; transform: scale(.88); }
+  100% { opacity: 0; transform: scale(1.45); }
+}
+@keyframes terra-ponder-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes terra-ponder-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+/* Skeuomorphic hand-drawn sticky notes */
+.terra-sketch-note {
+  border-radius: 4px 16px 3px 14px / 14px 4px 15px 4px;
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 21px,
+    rgba(120, 100, 60, 0.08) 21px,
+    rgba(120, 100, 60, 0.08) 22px
+  );
+  box-shadow:
+    3px 4px 0px rgba(30, 25, 20, 0.18),
+    0 8px 16px -6px rgba(15, 23, 42, 0.18);
+}
+.dark .terra-sketch-note {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 21px,
+    rgba(255, 255, 255, 0.05) 21px,
+    rgba(255, 255, 255, 0.05) 22px
+  );
+  box-shadow:
+    3px 4px 0px rgba(0, 0, 0, 0.45),
+    0 10px 18px -6px rgba(0, 0, 0, 0.5);
+}
+.terra-sketch-note:hover,
+.terra-sketch-note-active {
+  box-shadow:
+    6px 10px 0px rgba(30, 25, 20, 0.24),
+    0 18px 30px -8px rgba(15, 23, 42, 0.3);
+}
+.dark .terra-sketch-note:hover,
+.dark .terra-sketch-note-active {
+  box-shadow:
+    6px 10px 0px rgba(0, 0, 0, 0.6),
+    0 20px 32px -8px rgba(0, 0, 0, 0.72);
+}
+.terra-sketch-sheet {
+  border-radius: 6px 20px 6px 18px / 18px 6px 20px 6px;
+  box-shadow:
+    6px 8px 0px rgba(30, 25, 20, 0.18),
+    0 22px 44px -12px rgba(15, 23, 42, 0.35);
+}
+.dark .terra-sketch-sheet {
+  box-shadow:
+    6px 8px 0px rgba(0, 0, 0, 0.5),
+    0 24px 48px -12px rgba(0, 0, 0, 0.72);
+}
+.terra-sketch-lined {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 27px,
+    rgba(120, 100, 60, 0.065) 27px,
+    rgba(120, 100, 60, 0.065) 28px
+  );
+}
+.dark .terra-sketch-lined {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 27px,
+    rgba(255, 255, 255, 0.035) 27px,
+    rgba(255, 255, 255, 0.035) 28px
+  );
+}
+@keyframes terra-note-wall-in {
+  from { opacity: 0; transform: scale(.94); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes terra-note-expand {
+  from { opacity: 0; transform: translate3d(52px, 0, 0) scale(.76) rotate(3deg); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1) rotate(0deg); }
+}
+@keyframes terra-note-collapse {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1) rotate(0deg); }
+  to { opacity: 0; transform: translate3d(56px, 0, 0) scale(.72) rotate(3.5deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .terra-overview-atlas .terra-circle-icon-svg,
+  .terra-overview-atlas .terra-circle-macro-badge,
+  .terra-overview-atlas .terra-circle-macro-title { transition: none; }
+  .terra-overview-atlas .terra-circle-interior,
+  .terra-overview-atlas .terra-expanded-note { animation: none; }
 }

@@ -27,7 +27,7 @@ import {
   CreateProjectDialog, MaterialDialog, SettingsDialog, SourceDialog,
 } from './components/HeaderDialogs'
 import { ExplorationAtlas } from './components/ExplorationAtlas'
-import { OverviewAtlas } from './components/OverviewAtlas'
+import { OverviewAtlas, type NodeOriginRect } from './components/OverviewAtlas'
 import { ThemeProvider, useTheme } from './components/ThemeProvider'
 import { Tutor } from './components/Tutor'
 
@@ -72,6 +72,10 @@ function KnowTerraShell() {
   const [project, setProject] = useState<Project | null>(null)
   const [service, setService] = useState<ServiceStatus | null>(null)
   const [openNodeId, setOpenNodeId] = useState<string | null>(null)
+  const [openOrigin, setOpenOrigin] = useState<NodeOriginRect | null>(null)
+  const [returningToMap, setReturningToMap] = useState(false)
+  const [atlasFocusRequest, setAtlasFocusRequest] = useState<{ nodeId: string; seq: number } | null>(null)
+  const focusSeqRef = useRef(0)
   const [tutorDraft, setTutorDraft] = useState<{ text: string } | null>(null)
   const [tutorNodeId, setTutorNodeId] = useState<string | null>(null)
   const [tutorOpen, setTutorOpen] = useState(false)
@@ -101,6 +105,9 @@ function KnowTerraShell() {
   function showProject(next: Project) {
     setProject(next)
     setOpenNodeId(null)
+    setOpenOrigin(null)
+    setReturningToMap(false)
+    setAtlasFocusRequest(null)
     setTutorNodeId(null)
     setTutorDraft(null)
     localStorage.setItem('knowterra-project', next.id)
@@ -175,8 +182,7 @@ function KnowTerraShell() {
     })
   }, [])
 
-  const openNodeCard = useCallback((next: KnowledgeNode, _area: Region) => {
-    setOpenNodeId(next.id)
+  const markNodeOpened = useCallback((next: KnowledgeNode) => {
     if (project && !project.progress[next.id]) {
       const id = project.id
       void api.progress(id, next.id, 'open')
@@ -184,6 +190,27 @@ function KnowTerraShell() {
         .catch(() => {})
     }
   }, [project, updateProgress])
+
+  const openNodeCard = useCallback((next: KnowledgeNode, _area: Region, origin?: NodeOriginRect) => {
+    setReturningToMap(false)
+    setOpenOrigin(origin ?? null)
+    setOpenNodeId(next.id)
+    markNodeOpened(next)
+  }, [markNodeOpened])
+
+  const handleAtlasFocusNode = useCallback((next: KnowledgeNode | null, _area: Region | null) => {
+    setOpenNodeId(next?.id ?? null)
+    if (next) markNodeOpened(next)
+  }, [markNodeOpened])
+
+  const handleSidebarSelectNode = useCallback((next: KnowledgeNode, area: Region) => {
+    if (project && !project.exploration_map) {
+      setAtlasFocusRequest({ nodeId: next.id, seq: ++focusSeqRef.current })
+      markNodeOpened(next)
+      return
+    }
+    openNodeCard(next, area)
+  }, [project, markNodeOpened, openNodeCard])
 
   const openSource = useCallback(async (materialId: string, number: number) => {
     if (!project) return
@@ -349,19 +376,33 @@ function KnowTerraShell() {
           onOpenNode={openNodeCard}
         />
       ) : (
-        <OverviewAtlas project={project} activeNodeId={openNodeId} onOpenNode={openNodeCard} />
+        <OverviewAtlas
+          project={project}
+          activeNodeId={openNodeId}
+          focusRequest={atlasFocusRequest}
+          onFocusNode={handleAtlasFocusNode}
+          onAskNode={handleAskNode}
+          onSource={(materialId, number) => void openSource(materialId, number)}
+          onProgress={updateProgress}
+        />
       )}
-      {openEntry && (
+      {project.exploration_map && openEntry && (
         <DocumentFloatingViewer
           key={openEntry.node.id}
           project={project}
           region={openEntry.region}
           regionIndex={openEntry.regionIndex}
           node={openEntry.node}
+          originRect={openOrigin}
           canCloseOnEscape={overlay === null && !bagOpen && !tutorOpen}
           fallbackFocus={bagTrigger}
           tutorVisible={tutorOpen}
-          onClose={() => setOpenNodeId(null)}
+          onStartClose={() => setReturningToMap(true)}
+          onClose={() => {
+            setOpenNodeId(null)
+            setOpenOrigin(null)
+            setReturningToMap(false)
+          }}
           onAskNode={handleAskNode}
           modelConfigured={Boolean(service?.model_configured)}
           onLessonCreated={mergeLesson}
@@ -401,7 +442,7 @@ function KnowTerraShell() {
             activeNodeId={openNodeId}
             onSelectProject={id => leaveBag(() => void loadProject(id))}
             onDeleteProject={id => void handleDeleteProject(id)}
-            onSelectNode={(node, region) => leaveBag(() => openNodeCard(node, region), node.id !== openNodeId)}
+            onSelectNode={(node, region) => leaveBag(() => handleSidebarSelectNode(node, region), node.id !== openNodeId)}
             onSelectMaterial={material => leaveBag(() => void openMaterial(material), true)}
             onOpenCreateProject={() => leaveBag(() => setOverlay('create'), true)}
           />
@@ -524,7 +565,7 @@ function KnowTerraShell() {
           {mainWorkspace}
 
           <Collapsible className="contents" open={tutorOpen} onOpenChange={changeTutorOpen}>
-            <div className="terra-tutor-anchor" data-lesson-open={openEntry ? true : undefined}>
+            <div className="terra-tutor-anchor" data-lesson-open={project.exploration_map && openEntry ? true : undefined}>
               <CollapsibleTrigger asChild>
                 <Button ref={tutorTrigger} size="icon" className="terra-tutor-trigger" title="AI 助教"
                   aria-label={tutorOpen ? '收起 AI 助教' : '打开 AI 助教'}>

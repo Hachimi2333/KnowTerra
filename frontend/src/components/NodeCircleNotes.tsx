@@ -1,0 +1,758 @@
+import {
+  AlertCircle, ArrowLeft, BookOpen, CheckCircle2, ChevronLeft, ChevronRight,
+  CircleHelp, FileText, FlaskConical, GitBranch, ListOrdered, MessageSquare, Sigma,
+} from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Label } from '@/components/ui/label'
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
+import { Separator } from '@/components/ui/separator'
+import {
+  api, errorText, sourceLabel,
+  type Block, type KnowledgeNode, type LabBlock, type LessonPage,
+  type NodeProgress, type Project,
+} from '@/lib/api'
+import { cn } from '@/lib/utils'
+import { DocumentSection } from './DocumentCard'
+import { AnnotatedCode, AnnotatedSlide, SearchTrace } from './LessonMedia'
+import { LessonText } from './LessonText'
+import { BuiltInLab, builtInLabs } from './labs/BuiltInLab'
+
+export type StickyNoteCategory = 'reading' | 'formula' | 'steps' | 'diagram' | 'lab' | 'quiz'
+
+export interface NodeStickyNote {
+  id: string
+  category: StickyNoteCategory
+  tag: string
+  title: string
+  preview: string
+  done?: boolean
+  block?: Block
+  labBlocks?: LabBlock[]
+  builtInLabId?: string
+  lessonPage?: LessonPage
+  isQuiz?: boolean
+  isSummary?: boolean
+}
+
+const STAGE_TAG: Record<string, string> = {
+  why: '引入',
+  what: '概念',
+  how: '推导',
+  interact: '实验',
+  warning: '易错',
+}
+
+function blockCategory(block: Block): { category: StickyNoteCategory; tag: string; preview: string } {
+  switch (block.type) {
+    case 'formula':
+      return { category: 'formula', tag: '公式', preview: block.text }
+    case 'steps':
+      return {
+        category: 'steps',
+        tag: '推导',
+        preview: block.steps.map(step => step.title).join(' → '),
+      }
+    case 'diagram':
+      return {
+        category: 'diagram',
+        tag: block.layout === 'compare' ? '对比' : '图解',
+        preview: block.items.map(item => item.title).join(' · '),
+      }
+    case 'prediction':
+      return { category: 'quiz', tag: '预测', preview: block.question }
+    case 'binary-traversal':
+    case 'tree-representation':
+    case 'lab':
+      return { category: 'lab', tag: '互动', preview: '点击进入交互演练' }
+    default:
+      return { category: 'reading', tag: '讲解', preview: block.text }
+  }
+}
+
+export function buildNodeNotes(
+  projectFormat: Project['format'],
+  node: KnowledgeNode,
+  mastered = false,
+): NodeStickyNote[] {
+  const notes: NodeStickyNote[] = []
+
+  if (node.lesson && node.lesson.pages.length > 0) {
+    node.lesson.pages.forEach((page, index) => {
+      const category: StickyNoteCategory = page.stage === 'interact'
+        ? 'lab'
+        : page.stage === 'how'
+          ? 'steps'
+          : 'reading'
+      notes.push({
+        id: `page:${page.id}`,
+        category,
+        tag: (page.stage && STAGE_TAG[page.stage]) || `第 ${index + 1} 页`,
+        title: page.title,
+        preview: page.introduction,
+        lessonPage: page,
+      })
+    })
+    return notes
+  }
+
+  const contentBlocks = node.blocks.filter(
+    block => block.type !== 'lab' && (block.type !== 'text' || block.text.trim() !== node.summary.trim()),
+  )
+  const labBlocks = node.blocks.filter((block): block is LabBlock => block.type === 'lab')
+  const builtInTitle = projectFormat === 'example' ? builtInLabs[node.id] : undefined
+
+  contentBlocks.forEach((block, index) => {
+    const meta = blockCategory(block)
+    notes.push({
+      id: `block:${index}`,
+      category: meta.category,
+      tag: meta.tag,
+      title: block.title,
+      preview: meta.preview,
+      block,
+    })
+  })
+
+  if (builtInTitle || labBlocks.length > 0) {
+    notes.push({
+      id: 'lab',
+      category: 'lab',
+      tag: '实验',
+      title: builtInTitle ?? labBlocks[0].title,
+      preview: '动手操作步骤，直观观察结构变化',
+      labBlocks,
+      builtInLabId: builtInTitle ? node.id : undefined,
+    })
+  }
+
+  if (node.quiz) {
+    notes.push({
+      id: 'quiz',
+      category: 'quiz',
+      tag: mastered ? '已掌握' : '测验',
+      title: '随堂测验',
+      preview: node.quiz.question,
+      done: mastered,
+      isQuiz: true,
+    })
+  }
+
+  if (notes.length === 0) {
+    notes.push({
+      id: 'summary',
+      category: 'reading',
+      tag: '概览',
+      title: node.title,
+      preview: node.summary,
+      isSummary: true,
+    })
+  }
+
+  return notes
+}
+
+const NOTE_STYLE: Record<StickyNoteCategory, { paper: string; badge: string; pinColor: string; tapeColor: string; foldFill: string }> = {
+  reading: {
+    paper: 'border-amber-900/55 bg-[#fff8d6] text-stone-900 dark:border-amber-300/45 dark:bg-[#332c19] dark:text-amber-50',
+    badge: 'border border-amber-800/35 bg-amber-200/75 text-amber-950 dark:border-amber-400/40 dark:bg-amber-400/20 dark:text-amber-100',
+    pinColor: '#d97706',
+    tapeColor: 'rgba(251, 191, 36, 0.42)',
+    foldFill: '#f2de9b',
+  },
+  formula: {
+    paper: 'border-violet-900/50 bg-[#f3efff] text-stone-900 dark:border-violet-300/45 dark:bg-[#272038] dark:text-violet-50',
+    badge: 'border border-violet-800/35 bg-violet-200/75 text-violet-950 dark:border-violet-400/40 dark:bg-violet-400/20 dark:text-violet-100',
+    pinColor: '#7c3aed',
+    tapeColor: 'rgba(167, 139, 250, 0.4)',
+    foldFill: '#ddd3fb',
+  },
+  steps: {
+    paper: 'border-sky-900/50 bg-[#eaf6ff] text-stone-900 dark:border-sky-300/45 dark:bg-[#192b3a] dark:text-sky-50',
+    badge: 'border border-sky-800/35 bg-sky-200/75 text-sky-950 dark:border-sky-400/40 dark:bg-sky-400/20 dark:text-sky-100',
+    pinColor: '#0284c7',
+    tapeColor: 'rgba(56, 189, 248, 0.38)',
+    foldFill: '#c8e6fb',
+  },
+  diagram: {
+    paper: 'border-emerald-900/50 bg-[#e8fbf1] text-stone-900 dark:border-emerald-300/45 dark:bg-[#173026] dark:text-emerald-50',
+    badge: 'border border-emerald-800/35 bg-emerald-200/75 text-emerald-950 dark:border-emerald-400/40 dark:bg-emerald-400/20 dark:text-emerald-100',
+    pinColor: '#059669',
+    tapeColor: 'rgba(52, 211, 153, 0.38)',
+    foldFill: '#c1f0d8',
+  },
+  lab: {
+    paper: 'border-cyan-900/50 bg-[#e5f9fc] text-stone-900 dark:border-cyan-300/45 dark:bg-[#162f36] dark:text-cyan-50',
+    badge: 'border border-cyan-800/35 bg-cyan-200/75 text-cyan-950 dark:border-cyan-400/40 dark:bg-cyan-400/20 dark:text-cyan-100',
+    pinColor: '#0891b2',
+    tapeColor: 'rgba(34, 211, 238, 0.38)',
+    foldFill: '#bcecf4',
+  },
+  quiz: {
+    paper: 'border-rose-900/50 bg-[#ffedf0] text-stone-900 dark:border-rose-300/45 dark:bg-[#361d24] dark:text-rose-50',
+    badge: 'border border-rose-800/35 bg-rose-200/75 text-rose-950 dark:border-rose-400/40 dark:bg-rose-400/20 dark:text-rose-100',
+    pinColor: '#e11d48',
+    tapeColor: 'rgba(251, 113, 133, 0.38)',
+    foldFill: '#fbcdd6',
+  },
+}
+
+function SketchFastener({ variant, pinColor, tapeColor }: {
+  variant: 'tape' | 'pin'
+  pinColor: string
+  tapeColor: string
+}) {
+  if (variant === 'pin') {
+    return (
+      <svg
+        viewBox="0 0 28 24"
+        aria-hidden="true"
+        className="pointer-events-none absolute -top-3 left-1/2 z-20 h-6 w-7 -translate-x-1/2 drop-shadow-xs"
+      >
+        {/* Hand-drawn pushpin shadow */}
+        <ellipse cx="15.5" cy="19.5" rx="5" ry="2" fill="rgba(0,0,0,0.18)" />
+        {/* Needle */}
+        <path d="M14 14 L14 20.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" opacity="0.7" />
+        {/* Pin head (hand-sketched) */}
+        <path
+          d="M9.5 6.5 C9.2 4, 18.8 3.6, 18.6 6.8 C18.5 9.2, 16.5 11.4, 16.8 13.6 C15.2 14.3, 12.6 14.3, 11.2 13.5 C11.6 11.3, 9.7 9.1, 9.5 6.5 Z"
+          fill={pinColor}
+          stroke="currentColor"
+          strokeWidth="1.45"
+          strokeLinejoin="round"
+        />
+        <path d="M11.6 6.2 C12.5 5.4, 14.5 5.3, 15.6 5.9" stroke="#ffffff" strokeWidth="1.2" strokeLinecap="round" opacity="0.7" fill="none" />
+      </svg>
+    )
+  }
+
+  return (
+    <svg
+      viewBox="0 0 68 18"
+      aria-hidden="true"
+      className="pointer-events-none absolute -top-2 left-1/2 z-20 h-4 w-14 -translate-x-1/2"
+    >
+      {/* Clean hand-drawn translucent washi tape */}
+      <path
+        d="M3 3.5 L65 3.5 L63.5 9 L65 14.5 L3 14.5 L4.5 9 Z"
+        fill={tapeColor}
+        stroke="currentColor"
+        strokeOpacity="0.3"
+        strokeWidth="1.1"
+        strokeLinejoin="round"
+      />
+      <path d="M12 6.8 L56 6.8" stroke="currentColor" strokeOpacity="0.14" strokeWidth="1" strokeDasharray="4 4" />
+    </svg>
+  )
+}
+
+function SketchFoldCorner({ foldFill }: { foldFill: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      className="pointer-events-none absolute right-0 bottom-0 z-10 size-5"
+    >
+      <path d="M24 0 L24 24 L0 24 Z" fill="rgba(0,0,0,0.08)" />
+      <path
+        d="M3 22 C8 16, 15 9, 22 3 C18 9, 17 15, 17.5 17.5 C15 17, 9 18, 3 22 Z"
+        fill={foldFill}
+        stroke="currentColor"
+        strokeOpacity="0.48"
+        strokeWidth="1.35"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+function SketchWavyRule() {
+  return (
+    <svg viewBox="0 0 120 6" aria-hidden="true" className="h-1.5 w-full text-current opacity-30">
+      <path
+        d="M1 3.2 Q15 1 30 3.2 T60 3.2 T90 3.2 T119 3.2"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+      />
+    </svg>
+  )
+}
+
+function NoteCategoryIcon({ category, done }: { category: StickyNoteCategory; done?: boolean }) {
+  if (done) return <CheckCircle2 className="size-3.5 shrink-0 text-primary" />
+  switch (category) {
+    case 'formula':
+      return <Sigma className="size-3.5 shrink-0" />
+    case 'steps':
+      return <ListOrdered className="size-3.5 shrink-0" />
+    case 'diagram':
+      return <GitBranch className="size-3.5 shrink-0" />
+    case 'lab':
+      return <FlaskConical className="size-3.5 shrink-0" />
+    case 'quiz':
+      return <CircleHelp className="size-3.5 shrink-0" />
+    default:
+      return <BookOpen className="size-3.5 shrink-0" />
+  }
+}
+
+interface NodeStickyNoteGridProps {
+  notes: NodeStickyNote[]
+  onSelectNote: (noteId: string) => void
+}
+
+export function NodeStickyNoteGrid({ notes, onSelectNote }: NodeStickyNoteGridProps) {
+  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null)
+  const leaveTimer = useRef<number | undefined>(undefined)
+
+  useEffect(() => () => window.clearTimeout(leaveTimer.current), [])
+
+  const count = notes.length
+  const mid = (count - 1) / 2
+  const angleStep = count <= 2 ? 7.5 : count === 3 ? 6.5 : count === 4 ? 5.5 : count === 5 ? 4.8 : 4
+  const spineStepY = count <= 2 ? 26 : count === 3 ? 22 : count === 4 ? 19 : count === 5 ? 16 : 14
+
+  return (
+    <div
+      className="relative h-[430px] w-[332px] shrink-0"
+      onPointerLeave={() => {
+        window.clearTimeout(leaveTimer.current)
+        setHoveredIndex(null)
+      }}
+    >
+      {notes.map((note, idx) => {
+        const style = NOTE_STYLE[note.category]
+        const isHovered = hoveredIndex === idx
+        const hasHover = hoveredIndex !== null
+        const delta = idx - mid
+
+        // Positive angle around right pivot lifts the left edge UP, so idx 0 sits at the top of the fan.
+        let angle = -delta * angleStep
+        let pullX = 0
+        let spineY = delta * spineStepY
+        let scale = 1
+        // Always keep natural deck stacking order (never jump hovered card to top layer).
+        const zIndex = idx + 1
+
+        if (isHovered) {
+          pullX = -34
+          scale = 1.04
+        } else if (hasHover && hoveredIndex !== null) {
+          const dist = Math.abs(idx - hoveredIndex)
+          if (idx < hoveredIndex) {
+            // Cards above open gently upward to give the hovered card more arc room.
+            const spreadUp = Math.max(4, 7.5 - (dist - 1) * 1.2)
+            angle += spreadUp
+            spineY -= 8
+          } else {
+            // Cards below sit higher in natural z-order, so part downward smoothly to expose the hovered card.
+            const spreadDown = Math.max(6, 12 - (dist - 1) * 1.8)
+            angle -= spreadDown
+            spineY += 24
+          }
+          scale = 0.98
+        }
+
+        angle = Math.max(-24, Math.min(24, angle))
+
+        return (
+          <Card
+            key={note.id}
+            role="button"
+            tabIndex={0}
+            aria-label={`打开便签：${note.title}`}
+            onPointerEnter={() => {
+              window.clearTimeout(leaveTimer.current)
+              setHoveredIndex(idx)
+            }}
+            onPointerLeave={() => {
+              window.clearTimeout(leaveTimer.current)
+              leaveTimer.current = window.setTimeout(() => {
+                setHoveredIndex(prev => (prev === idx ? null : prev))
+              }, 35)
+            }}
+            onClick={event => {
+              event.stopPropagation()
+              onSelectNote(note.id)
+            }}
+            onKeyDown={event => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault()
+                event.stopPropagation()
+                onSelectNote(note.id)
+              }
+            }}
+            style={{
+              top: `calc(50% - 60px + ${spineY}px)`,
+              right: 8,
+              zIndex,
+              transformOrigin: '96% 50%',
+              transform: `rotate(${angle}deg) translate3d(${pullX}px, 0, 0) scale(${scale})`,
+            }}
+            className={cn(
+              'nodrag terra-sketch-note absolute flex h-[120px] w-[238px] cursor-pointer flex-col gap-1 overflow-visible border-[1.75px] pt-2.5 pb-2 text-left transition-[transform,opacity,box-shadow] duration-200 ease-out',
+              style.paper,
+              isHovered && 'terra-sketch-note-active ring-2 ring-primary/65',
+              hasHover && !isHovered && 'opacity-85',
+            )}
+          >
+            <CardContent className="relative z-10 space-y-1 px-3">
+              <div className="flex items-center justify-between gap-1.5">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <Badge variant="secondary" className={cn('h-5 shrink-0 gap-1 rounded-sm px-1.5 text-[10.5px] font-medium', style.badge)}>
+                    <NoteCategoryIcon category={note.category} done={note.done} />
+                    {note.tag}
+                  </Badge>
+                  <span className="truncate text-[12.5px] font-bold leading-snug">
+                    {note.title}
+                  </span>
+                </div>
+                <span className="shrink-0 font-mono text-[10px] opacity-65">
+                  #{String(idx + 1).padStart(2, '0')}
+                </span>
+              </div>
+              <SketchWavyRule />
+              <p className="line-clamp-2 pr-4 text-[11px] leading-relaxed opacity-85">
+                {note.preview}
+              </p>
+            </CardContent>
+            <SketchFoldCorner foldFill={style.foldFill} />
+          </Card>
+        )
+      })}
+    </div>
+  )
+}
+
+interface ExpandedStickyNoteProps {
+  project: Project
+  node: KnowledgeNode
+  notes: NodeStickyNote[]
+  activeNoteId: string
+  closing?: boolean
+  onSelectNote: (noteId: string) => void
+  onBackToGrid: () => void
+  onAskNode: (node: KnowledgeNode) => void
+  onSource: (materialId: string, page: number) => void
+  onProgress: (projectId: string, nodeId: string, progress: NodeProgress) => void
+}
+
+export function ExpandedStickyNote({
+  project,
+  node,
+  notes,
+  activeNoteId,
+  closing = false,
+  onSelectNote,
+  onBackToGrid,
+  onAskNode,
+  onSource,
+  onProgress,
+}: ExpandedStickyNoteProps) {
+  const activeIndex = Math.max(0, notes.findIndex(item => item.id === activeNoteId))
+  const note = notes[activeIndex] ?? notes[0]
+  const saved = project.progress[node.id]
+  const [selection, setSelection] = useState<number | null>(saved?.selected_option ?? null)
+  const [result, setResult] = useState<{ correct: boolean; explanation?: string } | null>(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [activeCodeLine, setActiveCodeLine] = useState<number | null>(null)
+  const inFlight = useRef(false)
+
+  const materialMap = new Map(project.materials.map(item => [item.id, item]))
+  const refs = node.source_refs.length
+    ? node.source_refs
+    : project.materials[0]
+      ? node.source_pages.map(page => ({ material_id: project.materials[0].id, page }))
+      : []
+
+  async function submitProgress(action: 'mark' | 'answer') {
+    if (inFlight.current || (action === 'answer' && selection === null)) return
+    inFlight.current = true
+    setBusy(true)
+    setError('')
+    try {
+      const next = await api.progress(project.id, node.id, action, selection ?? undefined)
+      onProgress(project.id, node.id, next.progress)
+      if (typeof next.correct === 'boolean') {
+        setResult({ correct: next.correct, explanation: next.explanation })
+      }
+    } catch (cause) {
+      setError(errorText(cause))
+    } finally {
+      inFlight.current = false
+      setBusy(false)
+    }
+  }
+
+  if (!note) return null
+  const style = NOTE_STYLE[note.category]
+
+  return (
+    <Card
+      data-closing={closing || undefined}
+      onClick={event => event.stopPropagation()}
+      onPointerDown={event => event.stopPropagation()}
+      className="nodrag nowheel nopan terra-expanded-note terra-sketch-sheet relative flex h-[540px] w-[620px] flex-col gap-0 overflow-visible border-2 border-foreground/35 bg-[#fffdf5] py-0 text-foreground dark:border-foreground/30 dark:bg-[#1c212c]"
+    >
+      <SketchFastener variant="tape" pinColor={style.pinColor} tapeColor={style.tapeColor} />
+
+      <div className="flex h-full w-full flex-col overflow-hidden rounded-[inherit]">
+        <CardHeader className="shrink-0 space-y-2 border-b border-dashed border-foreground/20 bg-amber-50/45 px-4 pt-4 pb-3 dark:bg-white/[0.03]">
+          <div className="flex items-center justify-between gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 gap-1 px-2 text-xs"
+              onClick={onBackToGrid}
+            >
+              <ArrowLeft className="size-3.5" />
+              便签墙
+            </Button>
+            <div className="flex items-center gap-1.5">
+              <Badge variant="secondary" className={cn('h-5 gap-1 rounded-sm px-2 text-[11px]', style.badge)}>
+                <NoteCategoryIcon category={note.category} done={note.done} />
+                {note.tag}
+              </Badge>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 gap-1 px-2 text-xs"
+                onClick={() => onAskNode(node)}
+              >
+                <MessageSquare className="size-3.5" />
+                问答
+              </Button>
+            </div>
+          </div>
+
+          {notes.length > 1 && (
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {notes.map((item, idx) => (
+                <Button
+                  key={item.id}
+                  type="button"
+                  variant={item.id === note.id ? 'secondary' : 'ghost'}
+                  size="sm"
+                  className={cn(
+                    'h-6 shrink-0 gap-1 rounded-sm border border-transparent px-2 text-[11px]',
+                    item.id === note.id && 'border-foreground/25 font-semibold shadow-xs',
+                  )}
+                  onClick={() => onSelectNote(item.id)}
+                >
+                  <span className="font-mono text-[10px] opacity-65">#{idx + 1}</span>
+                  <span className="max-w-[96px] truncate">{item.title}</span>
+                </Button>
+              ))}
+            </div>
+          )}
+        </CardHeader>
+
+        <div className="terra-sketch-lined min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">
+          {note.block && <DocumentSection block={note.block} />}
+
+          {note.isSummary && (
+            <div className="space-y-3">
+              <CardTitle className="text-lg">{node.title}</CardTitle>
+              <LessonText className="text-sm leading-7 text-foreground/90" text={node.summary} />
+            </div>
+          )}
+
+          {note.lessonPage && (
+            <div className="space-y-4">
+              <CardTitle className="text-lg">{note.lessonPage.title}</CardTitle>
+              <LessonText className="text-sm leading-7 text-foreground/90" text={note.lessonPage.introduction} />
+              {note.lessonPage.images.map((slide, idx) => (
+                <AnnotatedSlide key={idx} projectId={project.id} slide={slide} />
+              ))}
+              {note.lessonPage.trace && <SearchTrace trace={note.lessonPage.trace} onLine={setActiveCodeLine} />}
+              {note.lessonPage.blocks.map((blk, idx) => (
+                <DocumentSection key={idx} block={blk} />
+              ))}
+              {note.lessonPage.code && (
+                <AnnotatedCode
+                  projectId={project.id}
+                  sourceCode={note.lessonPage.code}
+                  activeLine={activeCodeLine}
+                  onLine={setActiveCodeLine}
+                />
+              )}
+            </div>
+          )}
+
+          {(note.builtInLabId || (note.labBlocks && note.labBlocks.length > 0)) && (
+            <div className="space-y-5">
+              {note.labBlocks?.map(lab => (
+                <DocumentSection key={lab.title} block={lab} />
+              ))}
+              {note.builtInLabId && (
+                <section className="space-y-3">
+                  <div className="flex items-center gap-2">
+                    <FlaskConical className="size-4 text-primary" />
+                    <h2 className="text-base font-semibold tracking-tight">{note.title}</h2>
+                  </div>
+                  <Card className="border-dashed bg-background/75 py-3 shadow-none">
+                    <CardContent className="px-4">
+                      <BuiltInLab id={note.builtInLabId} />
+                    </CardContent>
+                  </Card>
+                </section>
+              )}
+            </div>
+          )}
+
+          {note.isQuiz && node.quiz && (
+            <div className="space-y-4">
+              <div className="flex items-center gap-2">
+                <CircleHelp className="size-4 text-primary" />
+                <h2 className="text-base font-semibold tracking-tight">随堂测验</h2>
+              </div>
+              <LessonText className="text-sm font-medium leading-relaxed text-foreground" text={node.quiz.question} />
+              <RadioGroup
+                value={selection !== null ? String(selection) : ''}
+                onValueChange={val => {
+                  if (busy || saved?.mastered) return
+                  setSelection(Number(val))
+                  setResult(null)
+                }}
+                disabled={busy || saved?.mastered}
+                className="gap-2.5"
+              >
+                {node.quiz.options.map((option, index) => {
+                  const optionId = `circle-quiz-${node.id}-${index}`
+                  const isSelected = selection === index
+                  return (
+                    <Label
+                      key={option}
+                      htmlFor={optionId}
+                      className={cn(
+                        'flex items-center gap-3 rounded-md border border-dashed bg-background/85 px-3.5 py-2.5 text-sm font-normal transition-colors',
+                        !(busy || saved?.mastered) && 'cursor-pointer hover:bg-accent/50',
+                        isSelected && 'border-solid border-primary bg-accent/60',
+                      )}
+                    >
+                      <RadioGroupItem id={optionId} value={String(index)} />
+                      <Badge variant="outline" className="font-mono text-xs">
+                        {String.fromCharCode(65 + index)}
+                      </Badge>
+                      <span className="flex-1 leading-snug">{option}</span>
+                    </Label>
+                  )
+                })}
+              </RadioGroup>
+
+              {error && (
+                <Alert variant="destructive">
+                  <AlertCircle className="size-4" />
+                  <AlertDescription>{error}</AlertDescription>
+                </Alert>
+              )}
+
+              {result && (
+                <Alert variant={result.correct ? 'default' : 'destructive'}>
+                  {result.correct ? <CheckCircle2 className="size-4" /> : <AlertCircle className="size-4" />}
+                  <AlertTitle>{result.correct ? '回答正确' : '再试一次'}</AlertTitle>
+                  {result.explanation && <AlertDescription>{result.explanation}</AlertDescription>}
+                </Alert>
+              )}
+
+              <div className="flex justify-end">
+                {saved?.mastered ? (
+                  <Badge variant="secondary" className="gap-1.5 py-1 text-xs">
+                    <CheckCircle2 className="size-3.5" />
+                    已通过测验
+                  </Badge>
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={selection === null || busy}
+                    onClick={() => void submitProgress('answer')}
+                  >
+                    {busy ? '提交中...' : '提交答案'}
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {refs.length > 0 && (
+            <>
+              <Separator className="my-4 border-dashed" />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-1.5">
+                  {refs.map(ref => {
+                    const material = materialMap.get(ref.material_id)
+                    if (!material) return null
+                    return (
+                      <Button
+                        key={`${ref.material_id}:${ref.page}`}
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 gap-1 text-xs"
+                        onClick={() => onSource(material.id, ref.page)}
+                      >
+                        <FileText className="size-3" />
+                        {sourceLabel(material.format, ref.page)}
+                      </Button>
+                    )
+                  })}
+                </div>
+                {!node.quiz && !saved?.explored && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    className="h-7 text-xs"
+                    disabled={busy}
+                    onClick={() => void submitProgress('mark')}
+                  >
+                    标记已探索
+                  </Button>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+
+        {notes.length > 1 && (
+          <div className="flex shrink-0 items-center justify-between border-t border-dashed border-foreground/20 bg-amber-50/35 px-4 py-2 dark:bg-white/[0.02]">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 gap-1 text-xs"
+              disabled={activeIndex <= 0}
+              onClick={() => onSelectNote(notes[activeIndex - 1].id)}
+            >
+              <ChevronLeft className="size-3.5" />
+              上一便签
+            </Button>
+            <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+              {activeIndex + 1} / {notes.length}
+            </span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 gap-1 text-xs"
+              disabled={activeIndex >= notes.length - 1}
+              onClick={() => onSelectNote(notes[activeIndex + 1].id)}
+            >
+              下一便签
+              <ChevronRight className="size-3.5" />
+            </Button>
+          </div>
+        )}
+      </div>
+    </Card>
+  )
+}
