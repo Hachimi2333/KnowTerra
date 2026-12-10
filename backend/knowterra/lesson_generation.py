@@ -929,7 +929,11 @@ def _quiz_settings(settings: Settings, *, tier: ModelTier = "fast") -> Settings:
 
 def verify_single_answer(settings: Settings, question: Quiz, *, stats: GenerationStats | None = None) -> None:
     _record_model_call(stats, "fast")
-    response = decode_object(complete(_quiz_settings(settings, tier="fast"), [
+    consistency_settings = (
+        replace(route_settings(settings, "fast"), stream=True, disable_thinking=True)
+        if supports_maas_lesson_streaming(settings) else _quiz_settings(settings, tier="fast")
+    )
+    response = decode_object(complete(consistency_settings, [
         {"role": "system", "content": _QUIZ_AUDIT},
         {"role": "user", "content": json.dumps(
             {"题面": question.question, "选项": question.options}, ensure_ascii=False,
@@ -944,7 +948,11 @@ def _audit_prediction(settings: Settings, question: PredictionBlock, *, stats: G
     """Solve the question independently and verify the published explanation separately."""
     verify_single_answer(settings, question, stats=stats)
     _record_model_call(stats, "fast")
-    response = decode_object(complete(_quiz_settings(settings, tier="fast"), [
+    consistency_settings = (
+        replace(route_settings(settings, "fast"), stream=True, disable_thinking=True)
+        if supports_maas_lesson_streaming(settings) else _quiz_settings(settings, tier="fast")
+    )
+    response = decode_object(complete(consistency_settings, [
         {"role": "system", "content": (
             "独立核对预测题解析是否推出所选答案。核查算式、计数口径和前后结论，不因末句正确而接受错误过程。"
             '只返回 JSON {"consistent":true,"basis":"一句核对依据"}，解析有错误或自相矛盾填 false。'
@@ -1017,9 +1025,11 @@ def _repair_practice_question(
     raise ModelError(f"迁移测验补题后仍未通过唯一解校验：{last_reason}")
 
 
-def _generate_scripted_practice(
-    settings: Settings, script: LessonScript, lesson: Lesson, stats: GenerationStats,
-) -> Lesson:
+def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> Lesson:
+    """Generate and independently verify asynchronous practice sets for a ready scripted lesson."""
+    stats = lesson.generation_stats or LessonGenerationStats()
+    use_streaming = supports_maas_lesson_streaming(settings)
+    practice_settings = replace(settings, stream=True) if use_streaming else settings
     pages = lesson.pages
     allowed_pages = {page.id: practice_page_content(page) for page in pages if page.kind not in {"hook", "close"}}
     messages = [
@@ -1028,7 +1038,7 @@ def _generate_scripted_practice(
          "合适时混合数字、术语和动作类答案；题目本身决定答案的形式。"
          "只返回 JSON 对象，practice 字段是分组的二维题目数组。" + _PRACTICE_FORMAT},
         {"role": "user", "content": json.dumps({
-            "主张": script.claim, "可回跳讲解": allowed_pages,
+            "主张": goal, "可回跳讲解": allowed_pages,
         }, ensure_ascii=False)},
     ]
     for attempt in range(2):
@@ -1036,7 +1046,7 @@ def _generate_scripted_practice(
             record_assembly_retry(stats)
         try:
             _record_model_call(stats, "strong")
-            practice = decode_object(complete(_quiz_settings(settings, tier="strong"), messages)).get("practice")
+            practice = decode_object(complete(_quiz_settings(practice_settings, tier="strong"), messages)).get("practice")
             if not isinstance(practice, list) or not 1 <= len(practice) <= 12 or any(
                 not isinstance(group, list) or not 1 <= len(group) <= 20 for group in practice
             ):
@@ -1044,12 +1054,12 @@ def _generate_scripted_practice(
             group_sizes = [len(group) for group in practice]
             with ThreadPoolExecutor(max_workers=3) as pool:
                 futures = [
-                    pool.submit(_repair_practice_question, settings, draft, script.claim, allowed_pages, stats)
+                    pool.submit(_repair_practice_question, practice_settings, draft, goal, allowed_pages, stats)
                     for group in practice for draft in group
                 ]
                 validated = iter(future.result() for future in futures)
                 groups = [[next(validated) for _ in range(size)] for size in group_sizes]
-            prepared = Lesson.model_validate({**lesson.model_dump(), "practice": groups})
+            prepared = Lesson.model_validate({**lesson.model_dump(), "practice": groups, "practice_pending": False})
             _validate_practice(prepared, all_options=True)
             findings = [(level, f"{rule} {location} {reason}") for level, rule, location, reason in
                         practice_issues([[question.model_dump() for question in group] for group in groups])]
@@ -1068,6 +1078,13 @@ def _generate_scripted_practice(
                 raise ModelError("迁移测验未通过组装校验。") from error
             messages.append({"role": "user", "content": f"请仅修正测验：{str(error)[:550]}"})
     raise AssertionError("迁移测验没有完成组装。")
+
+
+def _generate_scripted_practice(
+    settings: Settings, script: LessonScript, lesson: Lesson, stats: GenerationStats,
+) -> Lesson:
+    lesson.generation_stats = stats
+    return generate_lesson_practice(settings, lesson, script.claim)
 
 
 def _source_review_lesson(node: Node, refs: list[SourceRef], excerpts: list[str], reason: str) -> Lesson:
@@ -1430,8 +1447,8 @@ def _generate_lesson(
     chapter_context: ChapterContext | None = None,
 ) -> Lesson:
     use_streaming = supports_maas_lesson_streaming(settings)
-    extraction_settings = replace(settings, stream=True) if use_streaming else settings
-    composition_settings = replace(extraction_settings, disable_thinking=True) if use_streaming else settings
+    extraction_settings = replace(settings, stream=True, disable_thinking=True) if use_streaming else settings
+    composition_settings = extraction_settings
     allowed = {(ref.material_id, ref.page) for ref in node.source_refs}
     evidence = []
     snippets = {}

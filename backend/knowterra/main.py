@@ -23,7 +23,7 @@ from .icons import resolve_node_icon
 from .lab import LabBlock
 from .ponder import resolve_node_ponder
 from .lab_generation import generate_lab, lab_kind
-from .lesson_generation import EvidencePlan, generate_lesson
+from .lesson_generation import EvidencePlan, generate_lesson, generate_lesson_practice
 from .lesson_queue import LessonQueue
 from .model import ROOT, ModelError, Settings, generate_project, tutor_answer
 from .quality import has_current_score, regenerate_page, score_lesson
@@ -511,7 +511,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             lesson = generate_lesson(
                 settings, project_id, node, materials, neighbors, evidence_store=store, report_phase=report_phase,
-                separate_practice=operation is not None,
+                separate_practice=operation is not None or settings.scripted_lessons,
                 on_page_ready=report_page, chapter_context={"chapter_glossary": glossary} if glossary else None,
                 hierarchy_context={
                     "level": node.level,
@@ -561,20 +561,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if node.lesson is None or not node.lesson.practice_pending:
             return
         operation = operation_for(node.title, f"{definition.title} {region.title}")
-        if operation is None:
+        if operation is not None:
+            review_page = next(page.id for page in node.lesson.pages if page.stage == "interact")
+            try:
+                groups = [generate_practice(settings, operation, node.title, review_page)]
+            except ModelError as error:
+                raise HTTPException(error.status, str(error)) from error
+        elif node.lesson.source == "scripted":
+            try:
+                prepared = generate_lesson_practice(settings, node.lesson, node.lesson.goal or node.summary)
+                groups = prepared.practice
+            except ModelError as error:
+                raise HTTPException(error.status, str(error)) from error
+        else:
             raise HTTPException(422, "这个节点没有可复算的二叉搜索树测验。")
-        review_page = next(page.id for page in node.lesson.pages if page.stage == "interact")
-        try:
-            practice = generate_practice(settings, operation, node.title, review_page)
-        except ModelError as error:
-            raise HTTPException(error.status, str(error)) from error
         for _ in range(3):
             row = get_project_row(project_id)
             updated = definition_of(row)
             target, _ = get_node(updated, node_id)
             if target.lesson is None or not target.lesson.practice_pending:
                 return
-            target.lesson.practice = [practice]
+            target.lesson.practice = groups
             target.lesson.practice_pending = False
             checked = ProjectDefinition.model_validate(updated.model_dump())
             if store.update_definition(project_id, row["definition"], checked):
