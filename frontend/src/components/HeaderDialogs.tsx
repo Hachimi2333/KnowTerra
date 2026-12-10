@@ -19,7 +19,7 @@ import {
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import {
   api, errorText, sourceLabel,
-  type Citation, type MaterialDetail, type Project, type ProjectStreamEvent,
+  type Citation, type MaterialDetail, type Project, type ProjectStreamEvent, type ServiceStatus,
 } from '@/lib/api'
 import { firstCourseId, type CourseTaxonomy } from '@/lib/course-taxonomy'
 import { cn } from '@/lib/utils'
@@ -34,6 +34,8 @@ function formatFileSize(bytes: number) {
 
 interface CreateProjectDialogProps {
   configured: boolean
+  activeModel?: string
+  availableModels?: string[]
   taxonomy: CourseTaxonomy
   defaultCourseId: string
   onCreated: (project: Project, targetCourseId: string) => void
@@ -42,6 +44,8 @@ interface CreateProjectDialogProps {
 
 export function CreateProjectDialog({
   configured,
+  activeModel = '',
+  availableModels = [],
   taxonomy,
   defaultCourseId,
   onCreated,
@@ -49,6 +53,7 @@ export function CreateProjectDialog({
 }: CreateProjectDialogProps) {
   const [title, setTitle] = useState('')
   const [courseId, setCourseId] = useState(() => defaultCourseId || firstCourseId(taxonomy))
+  const [modelName, setModelName] = useState(() => activeModel || availableModels[0] || '')
   const [files, setFiles] = useState<File[]>([])
   const [step, setStep] = useState<'form' | 'progress'>('form')
   const [percent, setPercent] = useState(0)
@@ -111,7 +116,7 @@ export function CreateProjectDialog({
       const created = await api.createProjectStream(title, files, evt => {
         setStageEvent(evt)
         if ('percent' in evt) setPercent(evt.percent)
-      })
+      }, undefined, modelName || undefined)
       onCreated(created, courseId || firstCourseId(taxonomy))
     } catch (cause) {
       setError(errorText(cause))
@@ -197,6 +202,24 @@ export function CreateProjectDialog({
               </Select>
             </div>
           </div>
+
+          {availableModels.length > 1 && (
+            <div className="space-y-1.5">
+              <Label htmlFor="project-model" className="text-xs">生成模型</Label>
+              <Select value={modelName} onValueChange={setModelName}>
+                <SelectTrigger id="project-model" className="w-full">
+                  <SelectValue placeholder="选择模型" />
+                </SelectTrigger>
+                <SelectContent position="popper">
+                  {availableModels.map(item => (
+                    <SelectItem key={item} value={item}>
+                      {item}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
 
           <div className="space-y-2">
             <Label className="text-xs">上传资料（支持多份 PDF / PPTX）</Label>
@@ -326,13 +349,104 @@ export function CreateProjectDialog({
   )
 }
 
-export function SettingsDialog({ configured }: { configured: boolean }) {
+interface SettingsDialogProps {
+  configured: boolean
+  activeModel?: string
+  availableModels?: string[]
+  onModelUpdated?: (status: ServiceStatus) => void
+}
+
+export function SettingsDialog({
+  configured,
+  activeModel = '',
+  availableModels = [],
+  onModelUpdated,
+}: SettingsDialogProps) {
+  const [selected, setSelected] = useState(activeModel)
+  const [customModel, setCustomModel] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function applyModel(model: string) {
+    const clean = model.trim()
+    if (!clean || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      const next = await api.selectModel(clean)
+      setSelected(next.model_name ?? clean)
+      setCustomModel('')
+      onModelUpdated?.(next)
+    } catch (cause) {
+      setError(errorText(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <DialogContent className="sm:max-w-lg">
       <DialogHeader>
         <DialogTitle>模型配置</DialogTitle>
       </DialogHeader>
       <div className="space-y-4 text-sm">
+        {configured && (
+          <div className="space-y-3 rounded-md border bg-muted/25 p-3">
+            {availableModels.length > 0 && (
+              <div className="space-y-1.5">
+                <Label htmlFor="active-model-select" className="text-xs">当前激活模型</Label>
+                <Select
+                  value={selected || activeModel}
+                  disabled={busy}
+                  onValueChange={val => void applyModel(val)}
+                >
+                  <SelectTrigger id="active-model-select" className="w-full bg-background">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent position="popper">
+                    {availableModels.map(item => (
+                      <SelectItem key={item} value={item}>
+                        {item}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+
+            <form
+              className="flex items-end gap-2"
+              onSubmit={event => {
+                event.preventDefault()
+                void applyModel(customModel)
+              }}
+            >
+              <div className="flex-1 space-y-1.5">
+                <Label htmlFor="add-model-input" className="text-xs">新增并切换同接口模型</Label>
+                <Input
+                  id="add-model-input"
+                  value={customModel}
+                  maxLength={120}
+                  disabled={busy}
+                  placeholder="输入模型 ID，如 openPangu-2.1-Pro"
+                  className="bg-background text-xs"
+                  onChange={event => setCustomModel(event.target.value)}
+                />
+              </div>
+              <Button type="submit" size="sm" disabled={busy || !customModel.trim()}>
+                {busy ? '切换中...' : '添加并启用'}
+              </Button>
+            </form>
+
+            {error && (
+              <Alert variant="destructive">
+                <AlertCircle className="size-4" />
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
+            )}
+          </div>
+        )}
+
         <div className="overflow-hidden rounded-md border">
           <Table>
             <TableHeader>
@@ -348,7 +462,11 @@ export function SettingsDialog({ configured }: { configured: boolean }) {
               </TableRow>
               <TableRow>
                 <TableCell className="font-mono text-xs">KNOWTERRA_MODEL_NAME</TableCell>
-                <TableCell className="text-xs text-muted-foreground">Model Name</TableCell>
+                <TableCell className="text-xs text-muted-foreground">默认激活模型</TableCell>
+              </TableRow>
+              <TableRow>
+                <TableCell className="font-mono text-xs">KNOWTERRA_MODELS</TableCell>
+                <TableCell className="text-xs text-muted-foreground">可选模型列表（逗号分隔）</TableCell>
               </TableRow>
               <TableRow>
                 <TableCell className="font-mono text-xs">KNOWTERRA_API_KEY</TableCell>
@@ -359,7 +477,7 @@ export function SettingsDialog({ configured }: { configured: boolean }) {
         </div>
         <Alert>
           {configured ? <CheckCircle2 className="size-4" /> : <AlertCircle className="size-4" />}
-          <AlertTitle>{configured ? '已配置' : '未配置'}</AlertTitle>
+          <AlertTitle>{configured ? `已配置 · ${activeModel || '在线模型'}` : '未配置'}</AlertTitle>
         </Alert>
       </div>
     </DialogContent>

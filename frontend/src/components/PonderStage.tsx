@@ -1,7 +1,7 @@
 import {
   ChevronLeft, ChevronRight, Eye, Gauge, Pause, Play, RotateCcw,
 } from 'lucide-react'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import type { PonderItem, PonderLink, PonderScene, PonderState } from '@/lib/api'
@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils'
 interface PonderStageProps {
   scene: PonderScene
   active: boolean
+  autoPlayToken?: number
   className?: string
 }
 
@@ -105,12 +106,13 @@ function renderLinkGeometry(
   )
 }
 
-export function PonderStage({ scene, active, className }: PonderStageProps) {
+export function PonderStage({ scene, active, autoPlayToken = 0, className }: PonderStageProps) {
   const markerId = useId().replace(/:/g, '')
   const steps = scene.steps
   const [stepIndex, setStepIndex] = useState(0)
   const [transition, setTransition] = useState<StepTransition>(EMPTY_TRANSITION)
   const [playing, setPlaying] = useState(false)
+  const [finished, setFinished] = useState(false)
   const [slowMode, setSlowMode] = useState(false)
   const [identifyMode, setIdentifyMode] = useState(false)
   const [inspectedItem, setInspectedItem] = useState<PonderItem | null>(null)
@@ -121,6 +123,7 @@ export function PonderStage({ scene, active, className }: PonderStageProps) {
   const exitTimer = useRef<number | undefined>(undefined)
   const prevStepRef = useRef<{ scene: PonderScene; index: number }>({ scene, index: 0 })
   const seqRef = useRef(0)
+  const consumedAutoPlayRef = useRef(0)
 
   useEffect(() => {
     window.clearTimeout(exitTimer.current)
@@ -131,7 +134,21 @@ export function PonderStage({ scene, active, className }: PonderStageProps) {
     setIdentifyMode(false)
     setInspectedItem(null)
     setPlaying(false)
+    setFinished(false)
   }, [scene])
+
+  useEffect(() => {
+    if (!active || !autoPlayToken || autoPlayToken === consumedAutoPlayRef.current || steps.length <= 1) {
+      return
+    }
+    consumedAutoPlayRef.current = autoPlayToken
+    setIdentifyMode(false)
+    setInspectedItem(null)
+    setFinished(false)
+    setStepIndex(0)
+    setProgress(0)
+    setPlaying(true)
+  }, [active, autoPlayToken, steps.length])
 
   useEffect(() => () => {
     window.clearTimeout(glowTimer.current)
@@ -199,19 +216,34 @@ export function PonderStage({ scene, active, className }: PonderStageProps) {
       setProgress(frac)
       if (frac >= 1) {
         window.clearInterval(tick)
-        setStepIndex(prev => {
-          const next = (prev + 1) % steps.length
-          if (next === 0) {
-            setLoopGlow(true)
-            window.clearTimeout(glowTimer.current)
-            glowTimer.current = window.setTimeout(() => setLoopGlow(false), 900)
-          }
-          return next
-        })
+        if (safeIndex + 1 >= steps.length) {
+          setPlaying(false)
+          setFinished(true)
+          setLoopGlow(true)
+          window.clearTimeout(glowTimer.current)
+          glowTimer.current = window.setTimeout(() => setLoopGlow(false), 900)
+        } else {
+          setStepIndex(safeIndex + 1)
+        }
       }
     }, 60)
     return () => window.clearInterval(tick)
   }, [shouldTick, safeIndex, effectiveDuration, steps.length])
+
+  const togglePlay = useCallback(() => {
+    const wasIdentifying = identifyMode
+    setIdentifyMode(false)
+    if (playing && !wasIdentifying) {
+      setPlaying(false)
+      return
+    }
+    if (finished) {
+      setFinished(false)
+      setStepIndex(0)
+      setProgress(0)
+    }
+    setPlaying(true)
+  }, [identifyMode, playing, finished])
 
   // Ponder keyboard shortcuts (only while this node is focused & not typing in an input).
   useEffect(() => {
@@ -224,20 +256,22 @@ export function PonderStage({ scene, active, className }: PonderStageProps) {
       const key = event.key.toLowerCase()
       if (key === ' ') {
         event.preventDefault()
-        setIdentifyMode(false)
-        setPlaying(p => !p)
+        togglePlay()
       } else if (key === 's') {
         event.preventDefault()
         setIdentifyMode(false)
+        setFinished(false)
         setStepIndex(0)
         setProgress(0)
         setPlaying(true)
       } else if (key === 'a') {
         event.preventDefault()
+        setFinished(false)
         setStepIndex(prev => Math.max(0, prev - 1))
         setProgress(0)
       } else if (key === 'd') {
         event.preventDefault()
+        setFinished(false)
         setStepIndex(prev => Math.min(steps.length - 1, prev + 1))
         setProgress(0)
       } else if (key === 'q') {
@@ -251,7 +285,7 @@ export function PonderStage({ scene, active, className }: PonderStageProps) {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [active, steps.length])
+  }, [active, steps.length, togglePlay])
 
   const itemMap = useMemo(
     () => new Map((currentStep?.items ?? []).map(item => [item.id, item] as const)),
@@ -265,9 +299,12 @@ export function PonderStage({ scene, active, className }: PonderStageProps) {
 
   return (
     <div
-      onClick={event => event.stopPropagation()}
+      onClick={event => {
+        if (active) event.stopPropagation()
+      }}
       className={cn(
-        'nodrag nowheel terra-ponder-stage flex flex-col overflow-hidden rounded-xl border border-foreground/15 bg-transparent text-foreground',
+        'nodrag terra-ponder-stage flex flex-col overflow-hidden rounded-xl border border-foreground/15 bg-transparent text-foreground',
+        !active && 'pointer-events-none',
         loopGlow && 'terra-ponder-complete',
         className,
       )}
@@ -500,6 +537,7 @@ export function PonderStage({ scene, active, className }: PonderStageProps) {
                 title={`跳至第 ${idx + 1} 步：${step.title}`}
                 aria-label={`跳至第 ${idx + 1} 步：${step.title}`}
                 onClick={() => {
+                  setFinished(false)
                   setStepIndex(idx)
                   setProgress(0)
                 }}
@@ -530,10 +568,7 @@ export function PonderStage({ scene, active, className }: PonderStageProps) {
               className="size-7"
               aria-label={playing && !identifyMode ? '暂停 (Space)' : '播放 (Space)'}
               title={playing && !identifyMode ? '暂停 (Space)' : '播放 (Space)'}
-              onClick={() => {
-                setIdentifyMode(false)
-                setPlaying(p => !p)
-              }}
+              onClick={togglePlay}
             >
               {playing && !identifyMode ? <Pause className="size-3.5" /> : <Play className="size-3.5" />}
             </Button>
@@ -546,6 +581,7 @@ export function PonderStage({ scene, active, className }: PonderStageProps) {
               title="重播 (S)"
               onClick={() => {
                 setIdentifyMode(false)
+                setFinished(false)
                 setStepIndex(0)
                 setProgress(0)
                 setPlaying(true)
@@ -562,6 +598,7 @@ export function PonderStage({ scene, active, className }: PonderStageProps) {
               aria-label="上一步 (A)"
               title="上一步 (A)"
               onClick={() => {
+                setFinished(false)
                 setStepIndex(prev => Math.max(0, prev - 1))
                 setProgress(0)
               }}
@@ -577,6 +614,7 @@ export function PonderStage({ scene, active, className }: PonderStageProps) {
               aria-label="下一步 (D)"
               title="下一步 (D)"
               onClick={() => {
+                setFinished(false)
                 setStepIndex(prev => Math.min(steps.length - 1, prev + 1))
                 setProgress(0)
               }}

@@ -520,8 +520,12 @@ function KnowTerraShell() {
             )}
 
             <div className="flex items-center gap-1">
-              <Badge variant={service?.model_configured ? 'secondary' : 'outline'} className="hidden font-normal lg:inline-flex">
-                {service?.model_configured ? '已配置模型' : '本地'}
+              <Badge
+                variant={service?.model_configured ? 'secondary' : 'outline'}
+                title={service?.model_name || undefined}
+                className="hidden max-w-[160px] truncate font-normal lg:inline-flex"
+              >
+                {service?.model_configured ? (service.model_name || '已配置模型') : '本地'}
               </Badge>
 
               <Tooltip>
@@ -613,13 +617,22 @@ function KnowTerraShell() {
         {overlay === 'create' && (
           <CreateProjectDialog
             configured={Boolean(service?.model_configured)}
+            activeModel={service?.model_name}
+            availableModels={service?.available_models}
             taxonomy={taxonomy}
             defaultCourseId={createCourseId || projectLocation?.course.id || firstCourseId(taxonomy)}
             onCreated={handleCreatedProject}
             onConfig={() => setOverlay('settings')}
           />
         )}
-        {overlay === 'settings' && <SettingsDialog configured={Boolean(service?.model_configured)} />}
+        {overlay === 'settings' && (
+          <SettingsDialog
+            configured={Boolean(service?.model_configured)}
+            activeModel={service?.model_name}
+            availableModels={service?.available_models}
+            onModelUpdated={setService}
+          />
+        )}
         {overlay === 'source' && <SourceDialog page={page} error={sourceError} />}
         {overlay === 'material' && <MaterialDialog material={materialDetail} error={materialError} />}
       </Dialog>

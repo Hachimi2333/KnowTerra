@@ -216,6 +216,8 @@ export interface LessonJob {
 export interface ServiceStatus {
   model_configured: boolean
   example_id: string
+  model_name?: string
+  available_models?: string[]
 }
 
 export interface ProgressResult {
@@ -338,6 +340,7 @@ export const api = {
       `/projects/${projectId}/nodes/${nodeId}/practice/${set}`, { options },
     ),
   status: () => request<ServiceStatus>('/status'),
+  selectModel: (model: string) => post<ServiceStatus>('/model', { model }),
   projects: () => request<ProjectSummary[]>('/projects'),
   project: (id: string) => request<Project>(`/projects/${id}`),
   deleteProject: (id: string) => request<{ deleted: boolean }>(`/projects/${id}`, { method: 'DELETE' }),
@@ -346,9 +349,11 @@ export const api = {
     files: File[],
     onProgress: (event: ProjectStreamEvent) => void,
     signal?: AbortSignal,
+    model?: string,
   ): Promise<Project> => {
     const form = new FormData()
     if (title.trim()) form.append('title', title.trim())
+    if (model?.trim()) form.append('model', model.trim())
     for (const file of files) {
       form.append('files', file)
     }

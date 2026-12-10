@@ -12,6 +12,7 @@ import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRe
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
+import { Progress } from '@/components/ui/progress'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import type { KnowledgeNode, NodeProgress, Project, Region } from '@/lib/api'
 import { regionTone } from '@/lib/region-colors'
@@ -28,9 +29,10 @@ const NODE_HEIGHT = CIRCLE_DIAMETER + TITLE_AREA_HEIGHT
 const ZOOM_ENTER_DETAIL = 0.38
 const ZOOM_EXIT_DETAIL = 0.33
 const MIN_ZOOM = 0.05
-const MAX_ZOOM = 1.5
+const MAX_ZOOM = 2.8
 const WHEEL_ZOOM_MULTIPLIER = 2
-const PONDER_HOLD_MS = 480
+const WHEEL_ZOOM_DAMPING = 16
+const PONDER_HOLD_MS = 600
 
 interface ExpandedNoteState {
   nodeId: string
@@ -41,9 +43,11 @@ interface ExpandedNoteState {
 interface AtlasRuntimeState {
   project: Project
   inCircleMode: boolean
+  isZoomedIn: boolean
   hoveredId: string | null
   focusedNodeId: string | null
   expandedNote: ExpandedNoteState | null
+  autoPlaySignal: { nodeId: string; seq: number } | null
   visibleInteriorIds: Set<string>
   connected: Set<string>
 }
@@ -73,10 +77,12 @@ const TechTreeNodeCircle = memo(function TechTreeNodeCircle({ data }: NodeProps<
   const tone = regionTone(data.regionIndex)
   const isVertical = data.direction === 'TB'
   const inCircleMode = Boolean(runtime?.inCircleMode)
+  const isZoomedIn = Boolean(runtime?.isZoomedIn)
   const progress = runtime?.project.progress[data.node.id]
   const explored = Boolean(progress?.explored)
   const mastered = Boolean(progress?.mastered)
   const isFocused = runtime?.focusedNodeId === data.node.id
+  const canInteractInside = Boolean(inCircleMode && isFocused && isZoomedIn)
   const showInterior = Boolean(inCircleMode && runtime?.visibleInteriorIds.has(data.node.id))
   const notes = useMemo(
     () => (showInterior ? buildNodeNotes(data.projectFormat, data.node, mastered) : []),
@@ -107,6 +113,9 @@ const TechTreeNodeCircle = memo(function TechTreeNodeCircle({ data }: NodeProps<
         onPointerEnter={() => {
           if (!inCircleMode) data.onHoverStart(data.node.id)
         }}
+        onPointerMove={() => {
+          if (!inCircleMode && !isHovered) data.onHoverStart(data.node.id)
+        }}
         onPointerLeave={() => {
           if (!inCircleMode) data.onHoverEnd(data.node.id)
         }}
@@ -116,14 +125,14 @@ const TechTreeNodeCircle = memo(function TechTreeNodeCircle({ data }: NodeProps<
             data.onSelectNote(data.node, data.region, null)
             return
           }
-          if (!inCircleMode || !isFocused) {
+          if (!canInteractInside) {
             event.stopPropagation()
             data.onEnterCircle(data.node, data.region)
           }
         }}
         className={cn(
           'terra-circle-shell relative flex shrink-0 flex-col items-center justify-center rounded-full',
-          (!inCircleMode || isExpanded) && 'cursor-pointer',
+          (!canInteractInside || isExpanded) && 'cursor-pointer',
           tone.circleBorder,
           tone.circleSurface,
           mastered && 'ring-8 ring-primary/25',
@@ -218,7 +227,8 @@ const TechTreeNodeCircle = memo(function TechTreeNodeCircle({ data }: NodeProps<
                 {data.node.ponder ? (
                   <PonderStage
                     scene={data.node.ponder}
-                    active={Boolean(inCircleMode && isFocused && !isExpanded)}
+                    active={Boolean(canInteractInside && !isExpanded)}
+                    autoPlayToken={runtime?.autoPlaySignal?.nodeId === data.node.id ? runtime.autoPlaySignal.seq : 0}
                   />
                 ) : (
                   <div className="rounded-xl border border-dashed bg-background/70 p-4 text-xs text-muted-foreground">
@@ -227,7 +237,7 @@ const TechTreeNodeCircle = memo(function TechTreeNodeCircle({ data }: NodeProps<
                 )}
               </div>
 
-              <div className="flex flex-1 items-center justify-end">
+              <div className={cn('flex flex-1 items-center justify-end', !canInteractInside && 'pointer-events-none')}>
                 <NodeStickyNoteGrid
                   notes={notes}
                   onSelectNote={noteId => data.onSelectNote(data.node, data.region, noteId)}
@@ -372,12 +382,17 @@ function OverviewAtlasInner({
   const [regionFilter, setRegionFilter] = useState<string>('all')
   const [hoveredId, setHoveredId] = useState<string | null>(null)
   const [inCircleMode, setInCircleMode] = useState(false)
+  const [isZoomedIn, setIsZoomedIn] = useState(false)
   const [focusedNodeId, setFocusedNodeId] = useState<string | null>(activeNodeId)
   const [expandedNote, setExpandedNote] = useState<ExpandedNoteState | null>(null)
   const [visibleInteriorIds, setVisibleInteriorIds] = useState<Set<string>>(() => new Set())
+  const [autoPlaySignal, setAutoPlaySignal] = useState<{ nodeId: string; seq: number } | null>(null)
+  const [ponderHoldingId, setPonderHoldingId] = useState<string | null>(null)
   const [ponderCharge, setPonderCharge] = useState(0)
 
   const inCircleRef = useRef(false)
+  const isZoomedInRef = useRef(false)
+  const autoPlaySeqRef = useRef(0)
   const focusedRef = useRef<string | null>(activeNodeId)
   const hoveredRef = useRef<string | null>(null)
   hoveredRef.current = hoveredId
@@ -389,11 +404,28 @@ function OverviewAtlasInner({
   const flightFrameRef = useRef<number | undefined>(undefined)
   const flightFallbackTimer = useRef<number | undefined>(undefined)
   const ponderHoldFrameRef = useRef<number | undefined>(undefined)
+  const wheelAnimRef = useRef<{
+    active: boolean
+    targetZoom: number
+    anchorX: number
+    anchorY: number
+    rafId: number | undefined
+    lastTime: number
+  }>({ active: false, targetZoom: 1, anchorX: 0, anchorY: 0, rafId: undefined, lastTime: 0 })
   const lastFocusSeq = useRef(0)
   const hoverLeaveTimer = useRef<number | undefined>(undefined)
   const closeNoteTimer = useRef<number | undefined>(undefined)
   const onFocusNodeRef = useRef(onFocusNode)
   onFocusNodeRef.current = onFocusNode
+
+  const cancelWheelZoom = useCallback(() => {
+    const anim = wheelAnimRef.current
+    if (anim.rafId !== undefined) {
+      cancelAnimationFrame(anim.rafId)
+      anim.rafId = undefined
+    }
+    anim.active = false
+  }, [])
 
   useEffect(() => () => {
     window.clearTimeout(hoverLeaveTimer.current)
@@ -401,7 +433,8 @@ function OverviewAtlasInner({
     window.clearTimeout(flightFallbackTimer.current)
     if (flightFrameRef.current !== undefined) cancelAnimationFrame(flightFrameRef.current)
     if (ponderHoldFrameRef.current !== undefined) cancelAnimationFrame(ponderHoldFrameRef.current)
-  }, [])
+    cancelWheelZoom()
+  }, [cancelWheelZoom])
 
   const closeExpandedNote = useCallback((immediate = false) => {
     const current = expandedNoteRef.current
@@ -448,11 +481,12 @@ function OverviewAtlasInner({
 
   const computeCircleZoom = useCallback(() => {
     const rect = surfaceRef.current?.getBoundingClientRect()
-    if (!rect || rect.width <= 0 || rect.height <= 0) return 0.78
-    const padX = rect.width < 640 ? 20 : 120
-    const padY = rect.height < 640 ? 72 : 96
-    const fit = Math.min((rect.width - padX) / CIRCLE_DIAMETER, (rect.height - padY) / CIRCLE_DIAMETER)
-    return Math.min(1.06, Math.max(0.42, fit))
+    if (!rect || rect.width <= 0 || rect.height <= 0) return 1.35
+    const padX = rect.width < 640 ? 8 : 36
+    const padY = rect.height < 640 ? 16 : 24
+    const fit = Math.min((rect.width - padX) / CIRCLE_DIAMETER, (rect.height - padY) / CIRCLE_DIAMETER) * 1.52
+    const maxByWidth = Math.max(0.65, (rect.width - 24) / 780)
+    return Math.min(2.2, maxByWidth, Math.max(0.65, fit))
   }, [])
 
   const commitFocusToParent = useCallback((nodeId: string | null) => {
@@ -483,9 +517,10 @@ function OverviewAtlasInner({
     setVisibleInteriorIds(nextSet)
   }, [])
 
-  const flyToCircle = useCallback((nodeId: string, duration = 460) => {
+  const flyToCircle = useCallback((nodeId: string, duration = 460, autoPlayPonder = false) => {
     const pos = positions.get(nodeId)
     if (!pos) return
+    setAutoPlaySignal(autoPlayPonder ? { nodeId, seq: ++autoPlaySeqRef.current } : null)
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     const cx = pos.x + NODE_WIDTH / 2
     const cy = pos.y + CIRCLE_DIAMETER / 2
@@ -493,6 +528,7 @@ function OverviewAtlasInner({
 
     if (flightFrameRef.current !== undefined) cancelAnimationFrame(flightFrameRef.current)
     window.clearTimeout(flightFallbackTimer.current)
+    cancelWheelZoom()
 
     if (expandedNoteRef.current && expandedNoteRef.current.nodeId !== nodeId) {
       closeExpandedNote()
@@ -510,6 +546,8 @@ function OverviewAtlasInner({
         flyingRef.current = false
         inCircleRef.current = true
         setInCircleMode(true)
+        isZoomedInRef.current = true
+        setIsZoomedIn(true)
         updateVisibleInteriors(new Set([nodeId]))
         setFocused(nodeId, true)
       }, (reduced ? 0 : duration) + 80)
@@ -531,7 +569,7 @@ function OverviewAtlasInner({
       setFocused(nodeId, false)
       launchFlight()
     }
-  }, [positions, computeCircleZoom, setFocused, setCenter, closeExpandedNote, updateVisibleInteriors])
+  }, [positions, computeCircleZoom, setFocused, setCenter, closeExpandedNote, updateVisibleInteriors, cancelWheelZoom])
 
   const handleEnterCircle = useCallback((node: KnowledgeNode, _region: Region) => {
     flyToCircle(node.id, 520)
@@ -561,40 +599,52 @@ function OverviewAtlasInner({
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     flyingRef.current = false
     window.clearTimeout(flightFallbackTimer.current)
+    cancelWheelZoom()
     closeExpandedNote(true)
     inCircleRef.current = false
     setInCircleMode(false)
+    isZoomedInRef.current = false
+    setIsZoomedIn(false)
+    setAutoPlaySignal(null)
     updateVisibleInteriors(new Set())
     setFocused(null)
     requestAnimationFrame(() => {
       void fitView({ padding: 0.16, duration: reduced ? 0 : 420 })
     })
-  }, [fitView, setFocused, closeExpandedNote, updateVisibleInteriors])
+  }, [fitView, setFocused, closeExpandedNote, updateVisibleInteriors, cancelWheelZoom])
 
   const handleFit = useCallback(() => {
     flyingRef.current = false
     window.clearTimeout(flightFallbackTimer.current)
+    cancelWheelZoom()
     closeExpandedNote(true)
     inCircleRef.current = false
     setInCircleMode(false)
+    isZoomedInRef.current = false
+    setIsZoomedIn(false)
+    setAutoPlaySignal(null)
     updateVisibleInteriors(new Set())
     setFocused(null)
     requestAnimationFrame(() => {
       void fitView({ padding: 0.16, duration: 260 })
     })
-  }, [fitView, setFocused, closeExpandedNote, updateVisibleInteriors])
+  }, [fitView, setFocused, closeExpandedNote, updateVisibleInteriors, cancelWheelZoom])
 
   useEffect(() => {
+    cancelWheelZoom()
     setRegionFilter('all')
     setHoveredId(null)
     closeExpandedNote(true)
     inCircleRef.current = false
     setInCircleMode(false)
+    isZoomedInRef.current = false
+    setIsZoomedIn(false)
+    setAutoPlaySignal(null)
     updateVisibleInteriors(new Set())
     focusedRef.current = null
     setFocusedNodeId(null)
     onFocusNodeRef.current(null, null)
-  }, [project.id, closeExpandedNote, updateVisibleInteriors])
+  }, [project.id, closeExpandedNote, updateVisibleInteriors, cancelWheelZoom])
 
   useEffect(() => {
     // Skip redundant animated fitView on initial mount (ReactFlow's own fitView handles frame 1 instantly).
@@ -654,13 +704,14 @@ function OverviewAtlasInner({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [closeExpandedNote, handleReturnOverview, prevEntry, nextEntry, flyToCircle])
 
-  // Create-style "Hold [W] to Ponder" trigger when hovering a node in macro overview mode.
+  // Hidden Create-style "Hold [W] to Ponder" easter egg: only reveals while holding W on a hovered node.
   useEffect(() => {
     if (inCircleMode || !hoveredId) {
       if (ponderHoldFrameRef.current !== undefined) {
         cancelAnimationFrame(ponderHoldFrameRef.current)
         ponderHoldFrameRef.current = undefined
       }
+      setPonderHoldingId(null)
       setPonderCharge(0)
       return
     }
@@ -673,12 +724,17 @@ function OverviewAtlasInner({
         cancelAnimationFrame(ponderHoldFrameRef.current)
         ponderHoldFrameRef.current = undefined
       }
+      setPonderHoldingId(null)
       setPonderCharge(0)
+    }
+
+    function isWKey(event: KeyboardEvent) {
+      return event.code === 'KeyW' || event.key.toLowerCase() === 'w'
     }
 
     function onKeyDown(event: KeyboardEvent) {
       if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return
-      if (event.key.toLowerCase() !== 'w') return
+      if (!isWKey(event)) return
       const target = event.target as HTMLElement | null
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
       const targetId = hoveredRef.current
@@ -686,15 +742,17 @@ function OverviewAtlasInner({
 
       event.preventDefault()
       holding = true
+      setPonderHoldingId(targetId)
       const started = performance.now()
       const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
       if (reduced) {
         cancelCharge()
-        flyToCircle(targetId, 0)
+        flyToCircle(targetId, 0, true)
         return
       }
 
+      setPonderCharge(0.04)
       const tick = (now: number) => {
         if (!holding || hoveredRef.current !== targetId || inCircleRef.current) {
           cancelCharge()
@@ -704,7 +762,7 @@ function OverviewAtlasInner({
         setPonderCharge(frac)
         if (frac >= 1) {
           cancelCharge()
-          flyToCircle(targetId, 460)
+          flyToCircle(targetId, 460, true)
           return
         }
         ponderHoldFrameRef.current = requestAnimationFrame(tick)
@@ -713,7 +771,7 @@ function OverviewAtlasInner({
     }
 
     function onKeyUp(event: KeyboardEvent) {
-      if (event.key.toLowerCase() === 'w') cancelCharge()
+      if (isWKey(event)) cancelCharge()
     }
 
     window.addEventListener('keydown', onKeyDown)
@@ -741,6 +799,9 @@ function OverviewAtlasInner({
       if (shouldBeInCircle) {
         setHoveredId(null)
       } else {
+        isZoomedInRef.current = false
+        setIsZoomedIn(false)
+        setAutoPlaySignal(null)
         closeExpandedNote(true)
         updateVisibleInteriors(new Set())
         setFocused(null)
@@ -749,6 +810,11 @@ function OverviewAtlasInner({
     }
 
     if (!shouldBeInCircle) return
+    const zoomedEnough = viewport.zoom >= computeCircleZoom() * 0.72
+    if (zoomedEnough !== isZoomedInRef.current) {
+      isZoomedInRef.current = zoomedEnough
+      setIsZoomedIn(zoomedEnough)
+    }
     const rect = surfaceRef.current?.getBoundingClientRect()
     if (!rect || rect.width <= 0 || rect.height <= 0) return
 
@@ -809,7 +875,7 @@ function OverviewAtlasInner({
       // Defer parent breadcrumb & progress POST until drag/move settles so roaming stays 60fps.
       setFocused(bestId, false)
     }
-  }, [positions, setFocused, closeExpandedNote, updateVisibleInteriors])
+  }, [positions, computeCircleZoom, setFocused, closeExpandedNote, updateVisibleInteriors])
 
   const handleMoveEnd = useCallback((viewport: Viewport) => {
     flyingRef.current = false
@@ -818,16 +884,54 @@ function OverviewAtlasInner({
     commitFocusToParent(inCircleRef.current ? focusedRef.current : null)
   }, [syncViewportFocus, commitFocusToParent])
 
-  // 2x cursor-anchored wheel zoom (respects .nowheel scrollable panels such as expanded sticky notes).
+  // Smooth exponentially-damped 2x cursor-anchored wheel zoom (respects .nowheel scrollable panels).
   useEffect(() => {
     const el = surfaceRef.current
     if (!el) return
+
+    const stepZoom = (now: number) => {
+      const anim = wheelAnimRef.current
+      if (!anim.active) {
+        anim.rafId = undefined
+        return
+      }
+      const dt = Math.min(0.05, Math.max(0.001, (now - anim.lastTime) / 1000))
+      anim.lastTime = now
+
+      const vp = getViewport()
+      const logCur = Math.log(vp.zoom)
+      const logDst = Math.log(anim.targetZoom)
+      const diff = logDst - logCur
+      const done = Math.abs(diff) < 0.0012
+      const alpha = 1 - Math.exp(-WHEEL_ZOOM_DAMPING * dt)
+      const nextZoom = done ? anim.targetZoom : Math.exp(logCur + diff * alpha)
+      const ratio = nextZoom / vp.zoom
+      const nextViewport: Viewport = {
+        x: anim.anchorX - (anim.anchorX - vp.x) * ratio,
+        y: anim.anchorY - (anim.anchorY - vp.y) * ratio,
+        zoom: nextZoom,
+      }
+      void setViewport(nextViewport, { duration: 0 })
+      syncViewportFocus(nextViewport, done)
+
+      if (done) {
+        anim.active = false
+        anim.rafId = undefined
+        commitFocusToParent(inCircleRef.current ? focusedRef.current : null)
+        return
+      }
+      anim.rafId = requestAnimationFrame(stepZoom)
+    }
+
     function onWheel(event: WheelEvent) {
       const target = event.target as HTMLElement | null
       if (target?.closest('.nowheel, .react-flow__controls, .react-flow__minimap, [data-atlas-toolbar]')) {
         return
       }
       event.preventDefault()
+      flyingRef.current = false
+      window.clearTimeout(flightFallbackTimer.current)
+
       const rect = el!.getBoundingClientRect()
       const mx = event.clientX - rect.left
       const my = event.clientY - rect.top
@@ -835,20 +939,52 @@ function OverviewAtlasInner({
       const unitFactor = event.deltaMode === 1 ? 0.05 : event.deltaMode ? 1 : 0.002
       const pinchFactor = event.ctrlKey ? 10 : 1
       const delta = -event.deltaY * unitFactor * pinchFactor * WHEEL_ZOOM_MULTIPLIER
-      const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, vp.zoom * Math.pow(2, delta)))
-      if (nextZoom === vp.zoom) return
-      const ratio = nextZoom / vp.zoom
-      const nextViewport: Viewport = {
-        x: mx - (mx - vp.x) * ratio,
-        y: my - (my - vp.y) * ratio,
-        zoom: nextZoom,
+      if (delta === 0) return
+
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      if (reduced) {
+        cancelWheelZoom()
+        const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, vp.zoom * Math.pow(2, delta)))
+        if (nextZoom === vp.zoom) return
+        const ratio = nextZoom / vp.zoom
+        const nextViewport: Viewport = {
+          x: mx - (mx - vp.x) * ratio,
+          y: my - (my - vp.y) * ratio,
+          zoom: nextZoom,
+        }
+        void setViewport(nextViewport, { duration: 0 })
+        syncViewportFocus(nextViewport, true)
+        commitFocusToParent(inCircleRef.current ? focusedRef.current : null)
+        return
       }
-      void setViewport(nextViewport, { duration: 0 })
-      syncViewportFocus(nextViewport)
+
+      const anim = wheelAnimRef.current
+      const baseZoom = anim.active ? anim.targetZoom : vp.zoom
+      const nextTarget = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, baseZoom * Math.pow(2, delta)))
+      if (nextTarget === baseZoom && !anim.active) return
+
+      anim.targetZoom = nextTarget
+      anim.anchorX = mx
+      anim.anchorY = my
+      if (!anim.active) {
+        anim.active = true
+        anim.lastTime = performance.now()
+        anim.rafId = requestAnimationFrame(stepZoom)
+      }
     }
+
+    function onPointerDown() {
+      if (wheelAnimRef.current.active) cancelWheelZoom()
+    }
+
     el.addEventListener('wheel', onWheel, { passive: false })
-    return () => el.removeEventListener('wheel', onWheel)
-  }, [getViewport, setViewport, syncViewportFocus])
+    el.addEventListener('pointerdown', onPointerDown, { passive: true })
+    return () => {
+      el.removeEventListener('wheel', onWheel)
+      el.removeEventListener('pointerdown', onPointerDown)
+      cancelWheelZoom()
+    }
+  }, [getViewport, setViewport, syncViewportFocus, commitFocusToParent, cancelWheelZoom])
 
   const highlightId = hoveredId ?? focusedNodeId
 
@@ -867,13 +1003,15 @@ function OverviewAtlasInner({
     () => ({
       project,
       inCircleMode,
+      isZoomedIn,
       hoveredId: inCircleMode ? null : hoveredId,
       focusedNodeId,
       expandedNote,
+      autoPlaySignal,
       visibleInteriorIds,
       connected: connectedToFocus,
     }),
-    [project, inCircleMode, hoveredId, focusedNodeId, expandedNote, visibleInteriorIds, connectedToFocus],
+    [project, inCircleMode, isZoomedIn, hoveredId, focusedNodeId, expandedNote, autoPlaySignal, visibleInteriorIds, connectedToFocus],
   )
 
   const nodes: Node<TechNodeData>[] = useMemo(() => {
@@ -1021,25 +1159,28 @@ function OverviewAtlasInner({
         </Button>
       )}
 
-      {/* Create-style "Hold W to Ponder" HUD prompt when hovering a node in macro overview */}
-      {!inCircleMode && hoveredId && entryById.get(hoveredId) && (
+      {/* Hidden Create-style "Hold W to Ponder" easter egg HUD (only visible while holding W) */}
+      {!inCircleMode && ponderHoldingId && entryById.get(ponderHoldingId) && (
         <div className="pointer-events-none absolute inset-x-4 bottom-5 z-20 flex justify-center">
-          <Card className="gap-1.5 border-sky-500/40 bg-card/95 px-3.5 py-2 text-card-foreground shadow-lg">
-            <div className="flex items-center gap-2 text-xs">
-              <kbd className="inline-flex h-5 min-w-5 items-center justify-center rounded border border-sky-500/50 bg-sky-500/15 px-1.5 font-mono text-[11px] font-bold text-sky-700 dark:text-sky-300">
-                W
-              </kbd>
-              <span>
-                按住 <strong className="text-sky-700 dark:text-sky-300">W</strong> 思索「{entryById.get(hoveredId)?.node.title}」
+          <Card className="min-w-[260px] gap-2 border-sky-500/45 bg-card/95 px-4 py-2.5 text-card-foreground shadow-lg">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2">
+                <kbd className="inline-flex h-5 min-w-5 items-center justify-center rounded border border-sky-500/55 bg-sky-500/15 px-1.5 font-mono text-[11px] font-bold text-sky-700 dark:text-sky-300">
+                  W
+                </kbd>
+                <span>
+                  正在思索「<strong className="text-sky-700 dark:text-sky-300">{entryById.get(ponderHoldingId)?.node.title}</strong>」
+                </span>
+              </div>
+              <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                {Math.round(ponderCharge * 100)}%
               </span>
-              <span className="text-[11px] text-muted-foreground">· 或直接点击</span>
             </div>
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-              <div
-                className="h-full rounded-full bg-gradient-to-r from-sky-500 to-emerald-500 transition-[width] duration-75 dark:from-sky-400 dark:to-emerald-400"
-                style={{ width: `${Math.round(ponderCharge * 100)}%` }}
-              />
-            </div>
+            <Progress
+              value={Math.max(4, Math.round(ponderCharge * 100))}
+              aria-label="思索蓄力进度"
+              className="h-2 bg-muted [&_[data-slot=progress-indicator]]:bg-sky-500 [&_[data-slot=progress-indicator]]:transition-none dark:[&_[data-slot=progress-indicator]]:bg-sky-400"
+            />
           </Card>
         </div>
       )}
