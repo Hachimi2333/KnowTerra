@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import type { AtlasBiome } from './atlas-biomes'
-import { buildModularContinent, KIT_PALETTES, type ContinentRecipe } from './continent-kit'
+import { assignMapRecipes, buildModularContinent, KIT_PALETTES, type ContinentRecipe } from './continent-kit'
 
 export type Atlas3DStatus = 'unseen' | 'active' | 'explored' | 'complete'
 
@@ -199,6 +199,31 @@ function createRadialGlowTexture(size = 128, innerAlpha = 0.85, midAlpha = 0.25)
   return tex
 }
 
+function createStarFlareTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas')
+  canvas.width = 128
+  canvas.height = 128
+  const ctx = canvas.getContext('2d')!
+  const cx = 64, cy = 64
+  // Soft central halo
+  const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, 48)
+  g.addColorStop(0, 'rgba(255,255,255,0.92)')
+  g.addColorStop(0.28, 'rgba(205,235,255,0.34)')
+  g.addColorStop(1, 'rgba(255,255,255,0)')
+  ctx.fillStyle = g
+  ctx.fillRect(0, 0, 128, 128)
+  // Crisp 4-point cross starlight rays
+  ctx.fillStyle = 'rgba(235,248,255,0.75)'
+  ctx.beginPath()
+  ctx.moveTo(cx, 6); ctx.lineTo(cx + 3.5, cy - 3.5); ctx.lineTo(122, cy)
+  ctx.lineTo(cx + 3.5, cy + 3.5); ctx.lineTo(cx, 122); ctx.lineTo(cx - 3.5, cy + 3.5)
+  ctx.lineTo(6, cy); ctx.lineTo(cx - 3.5, cy - 3.5); ctx.closePath()
+  ctx.fill()
+  const tex = new THREE.CanvasTexture(canvas)
+  tex.needsUpdate = true
+  return tex
+}
+
 function createSoftBeaconTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas')
   canvas.width = 64
@@ -256,6 +281,7 @@ export class Atlas3DEngine {
   private camera: THREE.PerspectiveCamera
   private glowTex: THREE.CanvasTexture
   private haloTex: THREE.CanvasTexture
+  private flareTex: THREE.CanvasTexture
   private cloudTex: THREE.CanvasTexture
   private beaconTex: THREE.CanvasTexture
 
@@ -347,6 +373,7 @@ export class Atlas3DEngine {
 
     this.glowTex = createRadialGlowTexture(64, 0.9, 0.3)
     this.haloTex = createRadialGlowTexture(128, 0.42, 0.14)
+    this.flareTex = createStarFlareTexture()
     this.cloudTex = createRadialGlowTexture(128, 0.45, 0.14)
     this.beaconTex = createSoftBeaconTexture()
 
@@ -486,9 +513,16 @@ export class Atlas3DEngine {
     this.externalHoverId = null
     this.syncHoverState()
 
+    const continentIndices = sites.filter(s => s.terrain).length
+    const uniqueRecipes = continentIndices > 0
+      ? assignMapRecipes(hashSeed(sites.map(s => s.id).join('|') + ':' + biome), continentIndices)
+      : []
+    let continentCursor = 0
+
     sites.forEach((site, idx) => {
+      const autoRecipe = site.terrain ? uniqueRecipes[continentCursor++] : undefined
       const record = site.terrain
-        ? this.createModularContinentRecord(site, idx)
+        ? this.createModularContinentRecord(site, idx, autoRecipe)
         : this.createConstellationNodeRecord(site, idx)
       this.siteRecords.set(site.id, record)
       this.sitesGroup.add(record.root)
@@ -531,7 +565,7 @@ export class Atlas3DEngine {
     }
   }
 
-  private createModularContinentRecord(site: Atlas3DSiteInput, index: number): SiteObjectRecord {
+  private createModularContinentRecord(site: Atlas3DSiteInput, index: number, autoRecipe?: ContinentRecipe): SiteObjectRecord {
     const seed = hashSeed(site.id + ':' + site.biome)
     const root = new THREE.Group()
     root.position.set(site.x, 0, site.z)
@@ -539,7 +573,8 @@ export class Atlas3DEngine {
     const visualGroup = new THREE.Group()
     root.add(visualGroup)
 
-    const built = buildModularContinent(seed, site.biome, site.status, this.cloudTex, this.glowTex, site.recipe)
+    const mergedRecipe = autoRecipe ? { ...autoRecipe, ...site.recipe } : site.recipe
+    const built = buildModularContinent(seed, site.biome, site.status, this.cloudTex, this.glowTex, mergedRecipe)
     visualGroup.add(built.group)
 
     let beaconSprite: THREE.Sprite | undefined
@@ -622,32 +657,50 @@ export class Atlas3DEngine {
       : 0x94a8c4
     const metalColor = site.weakCount > 0 ? 0xeab354 : site.status === 'complete' ? 0x6ee7b7 : 0xd6c396
 
-    // 1. Warm restrained luminous star-core sphere (NEVER blown out white)
-    const core = new THREE.Mesh(
-      new THREE.IcosahedronGeometry(0.42, 2),
+    // 1. Jewel-like dual-layer celestial star-core (inner faceted diamond + outer translucent crystal cage + 4-point star flare)
+    const coreDiamond = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.32, 0),
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        emissive: coreColor,
+        emissiveIntensity: site.status === 'unseen' ? 0.35 : site.status === 'complete' ? 0.85 : 0.65,
+        roughness: 0.14,
+        metalness: 0.3,
+        flatShading: true,
+      }),
+    )
+    coreDiamond.scale.set(0.85, 1.25, 0.85)
+    coreDiamond.position.y = 0.65
+    visualGroup.add(coreDiamond)
+
+    const crystalShell = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(0.48, 0),
       new THREE.MeshStandardMaterial({
         color: coreColor,
         emissive: coreColor,
-        emissiveIntensity: site.status === 'unseen' ? 0.25 : site.status === 'complete' ? 0.72 : 0.52,
-        roughness: 0.22,
-        metalness: 0.25,
+        emissiveIntensity: 0.2,
+        roughness: 0.15,
+        metalness: 0.5,
+        transparent: true,
+        opacity: 0.34,
+        flatShading: true,
       }),
     )
-    core.position.y = 0.65
-    visualGroup.add(core)
+    crystalShell.position.y = 0.65
+    visualGroup.add(crystalShell)
 
-    // Soft velvety aura sprite around star-core
-    const halo = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: this.haloTex,
+    // Delicate 4-point cross starlight flare sprite
+    const flare = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: this.flareTex,
       color: coreColor,
       transparent: true,
-      opacity: site.status === 'unseen' ? 0.24 : 0.48,
+      opacity: site.status === 'unseen' ? 0.35 : 0.72,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     }))
-    halo.position.y = 0.65
-    halo.scale.set(2.4, 2.4, 1)
-    visualGroup.add(halo)
+    flare.position.y = 0.65
+    flare.scale.set(2.1, 2.1, 1)
+    visualGroup.add(flare)
 
     // 2. Precision metallic astrolabe rings strictly in the horizontal XZ plane (rotate ONLY around Z!)
     const metalMat = new THREE.MeshStandardMaterial({
@@ -722,8 +775,10 @@ export class Atlas3DEngine {
       root,
       visualGroup,
       hitMesh,
-      // Strictly rotate horizontal rings around their local Z axis (flat spin, ZERO vertical clipping!)
+      // Strictly rotate horizontal rings around their local Z axis + gently spin faceted star core
       spinners: [
+        { obj: coreDiamond, axis: 'y', speed: 0.72 },
+        { obj: crystalShell, axis: 'y', speed: -0.35 },
         { obj: innerRingGroup, axis: 'z', speed: 0.28 },
         { obj: outerRingGroup, axis: 'z', speed: -0.16 },
       ],
@@ -1110,6 +1165,7 @@ export class Atlas3DEngine {
     ;(this.stardustPoints?.material as THREE.Material | undefined)?.dispose()
     this.glowTex.dispose()
     this.haloTex.dispose()
+    this.flareTex.dispose()
     this.cloudTex.dispose()
     this.beaconTex.dispose()
     this.renderer.dispose()
