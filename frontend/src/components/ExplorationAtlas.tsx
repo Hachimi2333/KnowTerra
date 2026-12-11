@@ -1,9 +1,9 @@
 import {
   BaseEdge, Controls, getBezierPath, Handle, MiniMap, Position, ReactFlow,
-  type Edge, type EdgeProps, type Node, type NodeProps, type Viewport,
+  type Edge, type EdgeProps, type Node, type NodeProps, type ReactFlowInstance, type Viewport,
 } from '@xyflow/react'
-import { ArrowLeft, ArrowRight, ChevronDown, Compass, GitFork } from 'lucide-react'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ArrowLeft, ArrowRight, ChevronDown, Compass, GitFork, Route } from 'lucide-react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -13,6 +13,7 @@ import { Progress } from '@/components/ui/progress'
 import { api, errorText, type ChapterOrchestrateStatus, type ExplorationMap, type KnowledgeNode,
   type Project, type Region } from '@/lib/api'
 
+type SiteSpotlight = 'focus' | 'neighbor' | 'dimmed'
 type Status = 'unseen' | 'active' | 'explored' | 'complete'
 interface ProgressGain {
   explored: boolean
@@ -40,6 +41,9 @@ type Site = Node<{
   terrain: boolean
   shape: number
   weakCount: number
+  spotlight?: SiteSpotlight
+  onHover: (id: string | null) => void
+  onKeyboardFocus: (id: string | null) => void
   guide?: string
   preview?: PreviewStop[]
   previewTotal?: number
@@ -54,25 +58,35 @@ const terrainPaths = [
   'M19 83 Q31 54 63 52 L102 27 Q132 10 161 33 L183 37 Q218 24 247 52 L265 76 Q285 87 269 120 L250 134 Q223 158 192 150 L162 170 Q129 177 105 156 L68 156 Q49 154 41 133 L18 117 Q7 104 19 83 Z',
 ]
 
-function SiteNode({ data }: NodeProps<Site>) {
+function SiteNode({ id, data }: NodeProps<Site>) {
   const label = `${data.terrain ? '进入子地图' : '学习'}：${data.title}`
   const path = terrainPaths[data.shape % terrainPaths.length]
   return (
-    <div className={data.terrain ? 'terra-terrain-node' : undefined}>
+    <div className={data.terrain ? 'terra-site-wrapper terra-terrain-node' : 'terra-site-wrapper'}
+      data-spotlight={data.spotlight}
+      onPointerEnter={event => { if (event.pointerType === 'mouse') data.onHover(id) }}
+      onPointerLeave={event => { if (event.pointerType === 'mouse') data.onHover(null) }}
+      onFocus={event => { if (event.target.matches(':focus-visible')) data.onKeyboardFocus(id) }}
+      onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) data.onKeyboardFocus(null) }}>
       <Button
         type="button"
         variant="ghost"
         aria-label={label}
-        aria-description={data.weakCount > 0 ? `待巩固 ${data.weakCount}` : undefined}
+        aria-description={[data.count, data.next && '推荐下一站', data.weakCount > 0 && `待巩固 ${data.weakCount}`].filter(Boolean).join('，')}
         title={data.detail}
         onClick={data.open}
         className={data.terrain ? 'terra-site terra-island nodrag nopan pointer-events-auto' : 'terra-site terra-crystal nodrag nopan pointer-events-auto'}
         data-status={data.status}
+        data-next={data.next || undefined}
+        data-weak={data.weakCount > 0 || undefined}
       >
-        <Handle type="target" position={Position.Top} isConnectable={false} className="opacity-0!" />
+        <Handle id="top-in" type="target" position={Position.Top} isConnectable={false} className="opacity-0!" />
+        <Handle id="left-in" type="target" position={Position.Left} isConnectable={false} className="opacity-0!" />
+        <Handle id="right-in" type="target" position={Position.Right} isConnectable={false} className="opacity-0!" />
         {data.terrain && (
           <svg className="terra-land" viewBox="0 0 290 184" aria-hidden="true">
             <path d={path} className="terra-land-mass" />
+            <path d={path} className="terra-land-outline" />
             <path d={path} className="terra-contour" transform="translate(15 10) scale(.9)" />
             <path d={path} className="terra-contour" transform="translate(31 19) scale(.79)" />
           </svg>
@@ -81,13 +95,18 @@ function SiteNode({ data }: NodeProps<Site>) {
         <span className="terra-site-content">
           {data.terrain ? <GitFork className="terra-totem" aria-hidden="true" /> : <span className="terra-stone" aria-hidden="true" />}
           <span className="terra-site-name wrap-anywhere">{data.title}</span>
-          <span className="terra-site-status">{data.count}{data.next ? ' · 推荐' : ''}</span>
+          <span className="terra-site-status">{data.count}</span>
+          {data.next && <Badge variant="outline" className="terra-next-badge border-sky-400/35 bg-sky-950/70 px-1.5 text-[10px] text-sky-100">
+            推荐下一站
+          </Badge>}
           {(data.guide || data.weakCount > 0) && <span className="flex flex-wrap justify-center gap-1">
             {data.guide && <Badge variant="outline" className="border-sky-300/25 text-[10px] text-sky-100">{data.guide}</Badge>}
             <WeakBadge count={data.weakCount} />
           </span>}
         </span>
-        <Handle type="source" position={Position.Bottom} isConnectable={false} className="opacity-0!" />
+        <Handle id="bottom-out" type="source" position={Position.Bottom} isConnectable={false} className="opacity-0!" />
+        <Handle id="left-out" type="source" position={Position.Left} isConnectable={false} className="opacity-0!" />
+        <Handle id="right-out" type="source" position={Position.Right} isConnectable={false} className="opacity-0!" />
       </Button>
       {data.preview && data.preview.length > 0 && (
         <div className="terra-preview" aria-label={`${data.title}的知识节点`}>
@@ -113,21 +132,22 @@ function SiteNode({ data }: NodeProps<Site>) {
   )
 }
 
-type LeyLineEdge = Edge<{ pulse?: number }>
+type LeyLineEdge = Edge<{ pulse?: number; spotlight?: 'active' | 'dimmed'; recommended?: boolean }>
 
 function LeyLine({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data }: EdgeProps<LeyLineEdge>) {
   const [path] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition })
-  return <>
+  return <g className="terra-leyline-route" data-spotlight={data?.spotlight} data-recommended={data?.recommended || undefined}>
     <BaseEdge id={id} path={path} className="terra-leyline" />
     <path d={path} className="terra-leyline-signal" aria-hidden="true" />
     {data?.pulse !== undefined && (
       <path key={data.pulse} d={path} pathLength={100} className="terra-unlock-signal" aria-hidden="true" />
     )}
-  </>
+  </g>
 }
 
 const nodeTypes = { site: SiteNode }
 const edgeTypes = { leyline: LeyLine }
+const atlasFit = { padding: 0.23, maxZoom: 1.12 }
 
 type AtlasEntry = { node: KnowledgeNode; region: Region }
 
@@ -148,7 +168,7 @@ function studyLabel(progress: Project['progress'][string]) {
 }
 
 function WeakBadge({ count }: { count: number }) {
-  return count > 0 ? <Badge variant="outline" className="border-amber-300/30 text-amber-100">
+  return count > 0 ? <Badge variant="outline" className="border-amber-400/35 bg-amber-950/45 px-1.5 text-[10px] text-amber-100">
     待巩固 · {count}
   </Badge> : null
 }
@@ -290,6 +310,25 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
   const current = path[path.length - 1]
   const cameraByMap = useRef(new Map<string, Viewport>())
   const surface = useRef<HTMLDivElement>(null)
+  const canvas = useRef<HTMLDivElement>(null)
+  const flow = useRef<ReactFlowInstance<Site, LeyLineEdge>>(null)
+  const breadcrumb = useRef<HTMLDivElement>(null)
+  const [hoveredSiteId, setHoveredSiteId] = useState<string | null>(null)
+  const [keyboardSiteId, setKeyboardSiteId] = useState<string | null>(null)
+  useEffect(() => {
+    const element = canvas.current
+    if (!element) return
+    let width = element.clientWidth
+    const observer = new ResizeObserver(() => {
+      if (!element.clientWidth || element.clientWidth === width) return
+      width = element.clientWidth
+      cameraByMap.current.clear()
+      void flow.current?.fitView(atlasFit)
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+
   const previousProgress = useRef(project.progress)
   const pendingGains = useRef(new Map<string, ProgressGain>())
   const feedbackSequence = useRef(0)
@@ -324,6 +363,9 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
     return () => window.clearTimeout(timer)
   }, [feedback])
   useLayoutEffect(() => {
+    setHoveredSiteId(null)
+    setKeyboardSiteId(null)
+    if (breadcrumb.current) breadcrumb.current.scrollLeft = breadcrumb.current.scrollWidth
     applySemanticZoom(surface.current, cameraByMap.current.get(current.id)?.zoom ?? 1, true)
   }, [current.id])
   const entries = useMemo(() => new Map(project.regions.flatMap(region =>
@@ -378,13 +420,15 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
       : ids.reduce((count, id) => count + (weakCounts.get(id) ?? 0), 0)
     const percent = total ? Math.round(100 * (rates?.explored_rate ?? explored / total)) : 0
     const masteredPercent = total ? Math.round(100 * (rates?.mastered_rate ?? mastered / total)) : 0
-    const status: Status = percent === 100 ? 'complete'
+    const status: Status = total > 0 && mastered === total ? 'complete'
+      : total > 0 && explored === total ? 'explored'
       : explored > 0 || ids.some(id => leafStatus(id) !== 'unseen') ? 'active' : 'unseen'
-    return { explored, total, percent, masteredPercent, weakCount, status, progressIds: fallbackIds }
+    return { explored, mastered, total, percent, masteredPercent, weakCount, status, progressIds: fallbackIds }
   }
 
   const metrics = mapMetrics(current)
-  const nextId = ids.find(id => !project.progress[id]?.explored)
+  const overviewOnHud = current.children.length ? new Set(scope.overviewIds) : new Set<string>()
+  const nextId = ids.find(id => !overviewOnHud.has(id) && !project.progress[id]?.explored)
   const crossLinks = project.cross_links ?? []
   const crossEdges = new Set(crossLinks.map(link => `${link.source}->${link.target}`))
   const scopeIds = new Set(ids)
@@ -432,6 +476,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
         count: `${childMetrics.percent}% 探索`, weakCount: childMetrics.weakCount,
         status: childMetrics.status, pulse: pulseFor(leaves), preview: preview.slice(0, preview.length > 6 ? 5 : 6), previewTotal: preview.length,
         next: Boolean(nextId && leaves.includes(nextId)),
+        onHover: setHoveredSiteId, onKeyboardFocus: setKeyboardSiteId,
         open: () => setPath([...path, map]),
       },
     })
@@ -444,18 +489,24 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
     const progress = project.progress[id]
     owners.set(id, id)
     sites.push({
-      id, type: 'site', position: { x: (index % 3) * 184, y: leafY + Math.floor(index / 3) * 136 + (index % 3) * 20 },
+      id, type: 'site', position: { x: (index % 3) * 208, y: leafY + Math.floor(index / 3) * 155 + (index % 3) * 20 },
       data: {
         title: entry.node.title, detail: entry.node.summary, terrain: false, shape: 0,
         status: leafStatus(id), pulse: pulseFor([id]),
         count: studyLabel(progress), weakCount: weakCounts.get(id) ?? 0,
         guide: scope.overviewIds.includes(id) ? guideLabel(entry.node) : undefined,
         next: id === nextId,
+        onHover: setHoveredSiteId, onKeyboardFocus: setKeyboardSiteId,
         open: () => onOpenNode(entry.node, entry.region),
       },
     })
   })
 
+  const spotlightId = feedbackPaused ? null : hoveredSiteId ?? keyboardSiteId
+  const recommendedSite = nextId ? owners.get(nextId) : undefined
+  const connectedIds = new Set<string>()
+  const connectedEdgeIds = new Set<string>()
+  const siteById = new Map(sites.map(site => [site.id, site]))
   const links = new Map<string, LeyLineEdge>()
   for (const edge of project.edges) {
     if (crossEdges.has(`${edge.source}->${edge.target}`)) continue
@@ -464,12 +515,35 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
     if (!source || !target || source === target) continue
     const id = `${source}->${target}`
     const pulse = activeFeedback?.gains.has(edge.source) ? activeFeedback.id : links.get(id)?.data?.pulse
-    links.set(id, { id, type: 'leyline', source, target, data: { pulse } })
+    if (spotlightId === source || spotlightId === target) {
+      connectedIds.add(source)
+      connectedIds.add(target)
+      connectedEdgeIds.add(id)
+    }
+    const start = siteById.get(source)!.position
+    const end = siteById.get(target)!.position
+    const across = Math.abs(end.x - start.x) > Math.abs(end.y - start.y)
+    const rightward = end.x > start.x
+    links.set(id, {
+      id, type: 'leyline', source, target,
+      sourceHandle: across ? (rightward ? 'right-out' : 'left-out') : 'bottom-out',
+      targetHandle: across ? (rightward ? 'left-in' : 'right-in') : 'top-in',
+      data: { pulse, recommended: target === recommendedSite },
+    })
+  }
+  if (spotlightId) {
+    for (const site of sites) {
+      site.data.spotlight = site.id === spotlightId ? 'focus' : connectedIds.has(site.id) ? 'neighbor' : 'dimmed'
+      site.zIndex = site.id === spotlightId ? 2 : undefined
+    }
+    for (const link of links.values()) {
+      link.data = { ...link.data, spotlight: connectedEdgeIds.has(link.id) ? 'active' : 'dimmed' }
+    }
   }
   const savedCamera = cameraByMap.current.get(current.id)
 
   return (
-    <div className="terra-world relative min-h-0 flex-1 overflow-hidden" ref={surface}
+    <div className="terra-world relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" ref={surface}
       data-celebrating={activeFeedback ? true : undefined}
       onPointerMove={event => {
         if (event.pointerType !== 'mouse') return
@@ -478,70 +552,79 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
         event.currentTarget.style.setProperty('--terra-star-y', `${(event.clientY - bounds.top) / bounds.height * 10 - 5}px`)
       }}
       onPointerLeave={event => {
+        setHoveredSiteId(null)
         event.currentTarget.style.removeProperty('--terra-star-x')
         event.currentTarget.style.removeProperty('--terra-star-y')
       }}>
-      <ReactFlow
-        key={current.id}
-        className="dark"
-        nodes={sites}
-        edges={[...links.values()]}
-        nodeTypes={nodeTypes}
-        edgeTypes={edgeTypes}
-        fitView={!savedCamera}
-        defaultViewport={savedCamera}
-        fitViewOptions={{ padding: 0.23, maxZoom: 1.12 }}
-        minZoom={0.22}
-        maxZoom={2}
-        panOnDrag
-        zoomOnScroll
-        nodesDraggable={false}
-        nodesConnectable={false}
-        nodesFocusable={false}
-        edgesFocusable={false}
-        elementsSelectable={false}
-        onMove={(_, viewport) => {
-          cameraByMap.current.set(current.id, viewport)
-          applySemanticZoom(surface.current, viewport.zoom)
-        }}
-      >
-        <Controls position="bottom-left" showInteractive={false} className="terra-controls" />
-        <MiniMap
-          ariaLabel="小地图"
-          className="terra-minimap"
-          position="bottom-right"
-          pannable
-          zoomable
-          nodeColor={node => node.data.status === 'complete' ? '#48bb78' : node.data.status === 'active' ? '#63b3ed' : node.data.status === 'explored' ? '#55c8c6' : '#435678'}
-          nodeBorderRadius={15}
-          maskColor="rgba(5, 9, 17, .7)"
-          style={{ width: 112, height: 72 }}
-        />
-      </ReactFlow>
+      <div ref={canvas} className="terra-canvas relative min-h-0 min-w-0 flex-1" onPointerLeave={() => setHoveredSiteId(null)}>
+        <ReactFlow
+          key={current.id}
+          className="dark"
+          nodes={sites}
+          edges={[...links.values()]}
+          nodeTypes={nodeTypes}
+          edgeTypes={edgeTypes}
+          fitView={!savedCamera}
+          defaultViewport={savedCamera}
+          fitViewOptions={atlasFit}
+          onInit={instance => { flow.current = instance }}
+          minZoom={0.22}
+          maxZoom={2}
+          panOnDrag
+          zoomOnScroll
+          nodesDraggable={false}
+          nodesConnectable={false}
+          nodesFocusable={false}
+          edgesFocusable={false}
+          elementsSelectable={false}
+          onMove={(_, viewport) => {
+            cameraByMap.current.set(current.id, viewport)
+            applySemanticZoom(surface.current, viewport.zoom)
+          }}
+        >
+          <Controls position="bottom-left" showInteractive={false} className="terra-controls" />
+          <MiniMap
+            ariaLabel="小地图"
+            className="terra-minimap"
+            position="bottom-right"
+            pannable
+            zoomable
+            nodeColor={node => node.data.status === 'complete' ? '#48bb78' : node.data.status === 'active' ? '#63b3ed' : node.data.status === 'explored' ? '#55c8c6' : '#435678'}
+            nodeBorderRadius={15}
+            maskColor="rgba(5, 9, 17, .7)"
+            style={{ width: 112, height: 72 }}
+          />
+        </ReactFlow>
+      </div>
 
-      <div className="terra-hud pointer-events-none absolute inset-x-0 top-0 z-10 p-3 sm:p-5">
-        <Card className="terra-glass pointer-events-auto dark max-h-[45dvh] max-w-xl gap-2 overflow-y-auto overscroll-contain rounded-xl p-3 text-slate-100 sm:p-4">
-          <nav className="flex flex-wrap items-center gap-1" aria-label="地图层级">
-            {path.length > 1 && <Button size="icon-sm" variant="ghost" aria-label="返回上层地图" onClick={() => setPath(path.slice(0, -1))}>
-              <ArrowLeft className="size-4" />
-            </Button>}
-            {path.map((map, index) => (
-              <Button key={map.id} variant="ghost" size="sm" className="h-auto max-w-full py-1 text-start whitespace-normal wrap-anywhere"
-                aria-current={map.id === current.id ? 'page' : undefined}
-                onClick={() => setPath(path.slice(0, index + 1))}>{map.title}</Button>
-            ))}
+      <div className="terra-hud pointer-events-none relative z-10 order-first min-w-0 shrink-0 p-2 pb-0 sm:absolute sm:inset-x-0 sm:top-0 sm:p-5">
+        <Card className="terra-glass pointer-events-auto dark max-h-[30dvh] w-full min-w-0 gap-2 overflow-x-hidden overflow-y-auto overscroll-contain rounded-xl p-2.5 text-slate-100 sm:max-h-[48dvh] sm:max-w-lg sm:p-4">
+          <nav className="flex min-w-0 items-center gap-1" aria-label="地图层级">
+            {path.length > 1 && <Button size="icon-sm" variant="ghost" className="shrink-0" aria-label="返回上层地图"
+              onClick={() => setPath(path.slice(0, -1))}><ArrowLeft className="size-4" /></Button>}
+            <div ref={breadcrumb} className="terra-breadcrumb flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-0.5">
+              {path.map((map, index) => (
+                <Button key={map.id} variant="ghost" size="sm" className="h-7 max-w-full shrink-0 justify-start px-2"
+                  title={map.title} aria-current={map.id === current.id ? 'page' : undefined}
+                  onClick={() => setPath(path.slice(0, index + 1))}><span className="truncate">{map.title}</span></Button>
+              ))}
+            </div>
           </nav>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-2 gap-x-3 gap-y-1" aria-label="地图探索进度">
             <ExplorationProgress key={current.id} explored={metrics.explored} total={metrics.total} percent={metrics.percent}
               startPercent={startPercent} feedbackId={activeFeedback?.id} />
-            {metrics.total > 0 && <Badge variant="outline" className="border-emerald-300/25 text-emerald-100 tabular-nums">
-              掌握 {metrics.masteredPercent}%
-            </Badge>}
-            <WeakBadge count={metrics.weakCount} />
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-1 text-xs text-emerald-100">
+                <span>已掌握</span><span className="font-medium tabular-nums">{metrics.mastered}/{metrics.total} · {metrics.masteredPercent}%</span>
+              </div>
+              <Progress value={metrics.masteredPercent} aria-label="已掌握"
+                className="h-1 bg-emerald-950 [&_[data-slot=progress-indicator]]:bg-emerald-400" />
+            </div>
           </div>
+          {metrics.weakCount > 0 && <WeakBadge count={metrics.weakCount} />}
           {current.route && <p className="flex items-start gap-2 text-xs leading-relaxed text-slate-300">
             <Compass className="mt-0.5 size-3.5 shrink-0 text-sky-300" aria-hidden="true" />
-            <span className="line-clamp-2 wrap-anywhere" title={current.route}>{current.route}</span>
+            <span className="line-clamp-1 wrap-anywhere sm:line-clamp-2" title={current.route}>{current.route}</span>
           </p>}
           {current.children.length > 0 && scope.overviewIds.length > 0 && (
             <div className="flex flex-wrap gap-2" aria-label="本层导览">
@@ -560,26 +643,38 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
             chapterId={chapter.id} needsLessons={chapter.nodes.some(node => !node.lesson
               || node.lesson.status === 'partial' || node.lesson.status === 'failed')} />}
           {relatedLinks.length > 0 && (
-            <Collapsible key={current.id}>
+            <Collapsible key={current.id} className="terra-routes rounded-lg border">
               <CollapsibleTrigger asChild>
-                <Button variant="ghost" size="sm" className="h-7">
-                  <ChevronDown aria-hidden="true" />跨章关联 <span className="tabular-nums">{relatedLinks.length}</span>
+                <Button variant="ghost" size="sm" className="h-7 w-full justify-start gap-1.5 text-xs">
+                  <Route aria-hidden="true" />星际航线
+                  <span className="text-slate-300 tabular-nums">{relatedLinks.length}</span>
+                  <ChevronDown className="terra-route-chevron ml-auto" aria-hidden="true" />
                 </Button>
               </CollapsibleTrigger>
-              <CollapsibleContent className="max-h-36 space-y-2 overflow-y-auto overscroll-contain pt-1">
+              <CollapsibleContent className="max-h-36 space-y-1 overflow-y-auto overscroll-contain p-1">
                 {relatedLinks.map(link => (
-                  <div key={`${link.source}->${link.target}`} className="flex flex-wrap items-center gap-x-1 text-xs">
-                    {([link.source, link.target] as const).map((id, index) => {
-                      const entry = entries.get(id)
-                      const title = index === 0 ? link.source_title : link.target_title
-                      const label = index === 0 ? link.source_scope : link.target_scope
-                      return <span key={id} className="inline-flex max-w-full items-center gap-1">
-                        {index === 1 && <ArrowRight className="size-3 shrink-0" aria-label="指向" />}
-                        {entry ? <Button variant="link" size="sm" className="h-auto min-w-0 p-0 text-start text-xs whitespace-normal wrap-anywhere"
-                          title={label} onClick={() => onOpenNode(entry.node, entry.region)}>{title}</Button> : title}
-                      </span>
-                    })}
-                    {link.label && <span className="text-slate-300 wrap-anywhere">（{link.label}）</span>}
+                  <div key={`${link.source}->${link.target}`} className="terra-route-row space-y-1 rounded-md border px-2 py-1.5 text-xs">
+                    <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1.5 sm:gap-2">
+                      {([link.source, link.target] as const).map((id, index) => {
+                        const entry = entries.get(id)
+                        const title = index === 0 ? link.source_title : link.target_title
+                        const scopeTitle = index === 0 ? link.source_scope : link.target_scope
+                        return <Fragment key={id}>
+                          {index === 1 && <ArrowRight className="size-3 shrink-0 text-sky-300" aria-label="指向" />}
+                          <div className="min-w-0">
+                            <p className="truncate text-slate-400" title={scopeTitle}>{scopeTitle}</p>
+                            {entry ? <Button variant="link" size="sm" className="h-auto max-w-full p-0 text-start text-xs text-sky-200 whitespace-normal wrap-anywhere"
+                              onClick={() => onOpenNode(entry.node, entry.region)}>{title}</Button> : <span>{title}</span>}
+                          </div>
+                        </Fragment>
+                      })}
+                    </div>
+                    <p className="flex flex-wrap items-baseline gap-1 text-slate-300 wrap-anywhere">
+                      <Badge variant="outline" className="border-sky-300/25 text-[10px] text-sky-100">
+                        {/延伸|拓展|扩展/.test(link.label) ? '延伸' : '先修'}
+                      </Badge>
+                      {link.label}
+                    </p>
                   </div>
                 ))}
               </CollapsibleContent>
@@ -621,11 +716,11 @@ function ExplorationProgress({ explored, total, percent, startPercent, feedbackI
     return () => cancelAnimationFrame(frame)
   }, [feedbackId, startPercent, percent])
 
-  return <>
-    <Progress aria-label="探索度" value={displayed} aria-valuenow={percent} aria-valuetext={`${percent}%`}
-      className="h-1.5 min-w-20 flex-1 bg-slate-700 [&_[data-slot=progress-indicator]]:bg-sky-400 [&_[data-slot=progress-indicator]]:transition-none" />
-    <Badge variant="outline" className="border-sky-300/25 text-sky-100 tabular-nums">
-      探索度 {explored}/{total} · <span aria-hidden="true">{displayed}%</span>
-    </Badge>
-  </>
+  return <div className="space-y-1">
+    <div className="flex flex-wrap items-baseline justify-between gap-x-1 text-xs text-sky-100">
+      <span>已探索</span><span className="font-medium tabular-nums">{explored}/{total} · {displayed}%</span>
+    </div>
+    <Progress aria-label="已探索" value={displayed} aria-valuenow={percent} aria-valuetext={`${percent}%`}
+      className="h-1 bg-sky-950 [&_[data-slot=progress-indicator]]:bg-sky-400 [&_[data-slot=progress-indicator]]:transition-none" />
+  </div>
 }
