@@ -609,7 +609,6 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
   if (spotlightId) {
     for (const site of sites) {
       site.data.spotlight = site.id === spotlightId ? 'focus' : connectedIds.has(site.id) ? 'neighbor' : 'dimmed'
-      site.zIndex = site.id === spotlightId ? 2 : undefined
     }
     for (const link of links.values()) {
       link.data = { ...link.data, spotlight: connectedEdgeIds.has(link.id) ? 'active' : 'dimmed' }

@@ -204,6 +204,7 @@
 }
 
 .terra-site-wrapper { transition: opacity 180ms ease-out; }
+.react-flow__node:has(> .terra-site-wrapper[data-spotlight=focus]) { z-index: 10 !important; }
 .terra-site-wrapper[data-spotlight=dimmed] { opacity: .48; }
 .terra-site-wrapper[data-spotlight=focus] > .terra-crystal { filter: brightness(1.14); transform: translateY(-2px); }
 .terra-site-wrapper[data-spotlight=neighbor] > .terra-crystal { filter: brightness(1.07); }
