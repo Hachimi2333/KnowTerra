@@ -237,9 +237,14 @@ export function Tutor({
     }
   }
 
-  async function submit(event: FormEvent) {
-    event.preventDefault()
-    const question = draft.trim()
+  const quickPrompts = [
+    '给我一个生活类比',
+    '这里最容易踩什么坑？',
+    '帮我出个小问题检验一下',
+  ]
+
+  async function sendQuestion(rawQuestion: string) {
+    const question = rawQuestion.trim()
     if (!question || !canChat || inFlight.current) return
     inFlight.current = true
     if (soundEnabled) prepareSound()
@@ -285,11 +290,16 @@ export function Tutor({
     }
   }
 
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    await sendQuestion(draft)
+  }
+
   const singleMaterial = project.materials.length <= 1
 
   return (
     <aside className="flex h-full min-h-0 flex-col" aria-label="AI 助教">
-      <div className="flex items-center justify-between gap-2 border-b px-3 py-2.5">
+      <div className="flex items-center justify-between gap-2 border-b bg-white/85 px-3 py-2.5 backdrop-blur-sm">
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -371,10 +381,20 @@ export function Tutor({
 
       <ScrollArea className="min-h-0 flex-1 px-4 py-4">
         <div ref={messagesRef} className="space-y-3" aria-live="polite">
-          {!messages.length && !canChat && !loadingMessages && (
-            <Button type="button" variant="outline" size="sm" onClick={onConfig}>
-              模型配置
-            </Button>
+          {!messages.length && !loadingMessages && (
+            <div className="space-y-3 rounded-xl border border-indigo-200/70 bg-white/90 p-3.5 shadow-xs">
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-foreground">苏格拉底式 AI 导师</p>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  结合已核对课件事实、当前页要点与近期错题，先给线索启发，再陪你一步步推通。
+                </p>
+              </div>
+              {!canChat && (
+                <Button type="button" variant="outline" size="sm" onClick={onConfig}>
+                  去配置模型
+                </Button>
+              )}
+            </div>
           )}
 
           {loadingMessages && (
@@ -390,8 +410,8 @@ export function Tutor({
                 key={message.id}
                 className={
                   message.role === 'user'
-                    ? 'ml-6 gap-2 border-primary bg-primary py-2.5 text-primary-foreground shadow-none'
-                    : 'mr-2 gap-2 bg-muted/40 py-2.5 shadow-none'
+                    ? 'ml-6 gap-2 border-indigo-700 bg-indigo-700 py-2.5 text-white shadow-xs'
+                    : 'mr-2 gap-2 border-slate-200/80 bg-white py-2.5 text-foreground shadow-xs'
                 }
               >
                 <CardContent className="space-y-2 px-3.5 text-sm">
@@ -477,9 +497,31 @@ export function Tutor({
           </Select>
         </div>
 
-        {selectedPage?.claim && <p className="line-clamp-2 text-xs text-muted-foreground wrap-anywhere" title={selectedPage.claim}>
-          当前关联页 · {selectedPage.claim}
-        </p>}
+        {selectedPage?.claim && (
+          <div className="rounded-lg border border-indigo-200/80 border-l-4 border-l-indigo-600 bg-indigo-50/70 px-2.5 py-1.5 text-xs">
+            <p className="font-semibold text-indigo-900">当前关联页</p>
+            <p className="line-clamp-2 text-slate-700 wrap-anywhere" title={selectedPage.claim}>
+              {selectedPage.claim}
+            </p>
+          </div>
+        )}
+        {canChat && (
+          <div className="flex flex-wrap gap-1.5" aria-label="快捷追问">
+            {quickPrompts.map(prompt => (
+              <Button
+                key={prompt}
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={busy}
+                className="h-6 rounded-full border-slate-300/80 bg-white px-2.5 text-[11px] font-normal text-slate-700 hover:border-indigo-400 hover:bg-indigo-50/60 hover:text-indigo-900"
+                onClick={() => void sendQuestion(prompt)}
+              >
+                {prompt}
+              </Button>
+            ))}
+          </div>
+        )}
         <div className="flex items-end gap-2">
           <Label className="sr-only" htmlFor="tutor-question">输入问题</Label>
           <Textarea

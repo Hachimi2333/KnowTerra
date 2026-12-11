@@ -21,10 +21,10 @@ const dimensions = {
 } satisfies Record<QualityDimension, string>
 
 const rateChart = {
-  explored: { label: '探索率', color: 'var(--chart-1)' },
-  mastered: { label: '掌握率', color: 'var(--chart-2)' },
+  explored: { label: '探索率', color: '#2563eb' },
+  mastered: { label: '掌握率', color: '#10b981' },
 }
-const qualityChart = { score: { label: '得分', color: 'var(--chart-2)' } }
+const qualityChart = { score: { label: '得分', color: '#4f46e5' } }
 const percent = (rate: number) => Math.round(rate * 100)
 const scoreText = (score: number | null) => score === null ? '—' : score + ' / 25'
 
@@ -43,7 +43,16 @@ interface WorkbenchProps {
 }
 
 function Publication({ reviewed }: { reviewed: boolean }) {
-  return <Badge variant={reviewed ? 'secondary' : 'outline'}>{reviewed ? '已发布' : '待审核'}</Badge>
+  return (
+    <Badge
+      variant="outline"
+      className={reviewed
+        ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+        : 'border-amber-300 bg-amber-50 text-amber-800'}
+    >
+      {reviewed ? '已审核发布' : '待审核'}
+    </Badge>
+  )
 }
 
 function Rate({ label, rate }: { label: string; rate: number }) {
@@ -66,23 +75,33 @@ function Heatmap({ rows, generated, busy, onInspect, onPublish, onOpen }: {
   const comparison = rows.slice(0, 12).map(row => ({
     title: row.title, explored: percent(row.explored_rate), mastered: percent(row.mastered_rate),
   }))
-  return <div className="min-w-0 space-y-3">
-    {rows.length > 12 && <p className="text-xs text-muted-foreground">图中展示前 12 个节点，全部节点见下表。</p>}
-    <div className="flex flex-wrap gap-2">
-      <Badge variant="outline" className="border-[var(--chart-1)]">探索率</Badge>
-      <Badge variant="outline" className="border-[var(--chart-2)]">掌握率</Badge>
-    </div>
-    <ChartContainer config={rateChart} className="h-48 w-full min-w-0 sm:h-56" aria-label="节点探索率与掌握率对比">
-      <BarChart data={comparison} margin={{ left: 0, right: 8 }} accessibilityLayer>
-        <CartesianGrid vertical={false} />
-        <XAxis dataKey="title" minTickGap={12} tickFormatter={title => String(title).slice(0, 6)} />
-        <YAxis domain={[0, 100]} width={43} tickFormatter={value => value + '%'} />
-        <ChartTooltip content={<ChartTooltipContent />} />
-        <Bar dataKey="explored" fill="var(--color-explored)" radius={3} isAnimationActive={false} />
-        <Bar dataKey="mastered" fill="var(--color-mastered)" radius={3} isAnimationActive={false} />
-      </BarChart>
-    </ChartContainer>
-    <Table aria-label="班级节点热力图" className="block sm:table">
+  return <div className="min-w-0 space-y-4">
+    <Card className="min-w-0 border-slate-200/80 bg-white py-4 shadow-xs">
+      <CardContent className="space-y-3 px-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">知识点探索率与掌握率对比</h3>
+            {rows.length > 12 && <p className="text-xs text-muted-foreground">图中展示前 12 个节点，全部节点见下表。</p>}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Badge variant="outline" className="border-blue-300 bg-blue-50 text-blue-800">探索率</Badge>
+            <Badge variant="outline" className="border-emerald-300 bg-emerald-50 text-emerald-800">掌握率</Badge>
+          </div>
+        </div>
+        <ChartContainer config={rateChart} className="h-48 w-full min-w-0 sm:h-56" aria-label="节点探索率与掌握率对比">
+          <BarChart data={comparison} margin={{ left: 0, right: 8 }} accessibilityLayer>
+            <CartesianGrid vertical={false} strokeDasharray="3 3" stroke="#e2e8f0" />
+            <XAxis dataKey="title" minTickGap={12} tickFormatter={title => String(title).slice(0, 6)} />
+            <YAxis domain={[0, 100]} width={43} tickFormatter={value => value + '%'} />
+            <ChartTooltip content={<ChartTooltipContent />} />
+            <Bar dataKey="explored" fill="var(--color-explored)" radius={[4, 4, 0, 0]} isAnimationActive={false} />
+            <Bar dataKey="mastered" fill="var(--color-mastered)" radius={[4, 4, 0, 0]} isAnimationActive={false} />
+          </BarChart>
+        </ChartContainer>
+      </CardContent>
+    </Card>
+    <Card className="min-w-0 overflow-hidden border-slate-200/80 bg-white py-0 shadow-xs">
+      <Table aria-label="班级节点热力图" className="block sm:table">
       <TableHeader className="sr-only sm:not-sr-only sm:table-header-group">
         <TableRow>
           {['节点', '探索率', '掌握率', '错题', '质量', '审核', '操作'].map(title =>
@@ -117,6 +136,7 @@ function Heatmap({ rows, generated, busy, onInspect, onPublish, onOpen }: {
         })}
       </TableBody>
     </Table>
+    </Card>
   </div>
 }
 
@@ -339,21 +359,34 @@ export function TeacherWorkbench({ project, open, onOpenChange, modelConfigured,
   }
 
   const rows = analytics?.node_heatmap ?? []
-  const average = rows.length ? rows.reduce((sum, row) => sum + row.mastered_rate, 0) / rows.length : 0
+  const avgExplored = rows.length ? rows.reduce((sum, row) => sum + row.explored_rate, 0) / rows.length : 0
+  const avgMastered = rows.length ? rows.reduce((sum, row) => sum + row.mastered_rate, 0) / rows.length : 0
+  const alertCount = analytics?.low_quality_pages.length ?? 0
 
   return <Sheet open={open} onOpenChange={onOpenChange}>
-    <SheetContent aria-describedby={undefined} className="w-full min-w-0 gap-0 overflow-hidden sm:max-w-4xl">
-      <SheetHeader className="shrink-0 border-b py-3 pr-12"><SheetTitle>教师工作台</SheetTitle></SheetHeader>
-      {open && <div className="min-h-0 min-w-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-3 sm:p-5">
-        <div className="grid grid-cols-3 gap-2">
+    <SheetContent aria-describedby={undefined} className="terra-sanctum w-full min-w-0 gap-0 overflow-hidden border-l border-slate-200/80 sm:max-w-4xl">
+      <SheetHeader className="shrink-0 border-b bg-white/90 py-3.5 pr-12 backdrop-blur-sm">
+        <SheetTitle className="flex items-center gap-2 text-slate-900">
+          <span>教师教研工作台</span>
+          <Badge variant="outline" className="border-indigo-200 bg-indigo-50 text-xs font-normal text-indigo-800">
+            {project.title}
+          </Badge>
+        </SheetTitle>
+      </SheetHeader>
+      {open && <div className="min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-3 sm:p-5">
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
           {[
-            ['参与学习者', analytics?.learner_count],
-            ['已审核发布', rows.filter(row => row.reviewed_by_teacher).length],
-            ['全班平均掌握率', percent(average) + '%'],
-          ].map(([label, value]) => <Card key={label} className="min-w-0 gap-1 px-2 py-2 sm:px-3">
-            <p className="text-xs text-muted-foreground wrap-anywhere">{label}</p>
-            <p className="text-lg font-semibold tabular-nums">{analytics ? value : '—'}</p>
-          </Card>)}
+            { label: '班级参与人数', value: analytics?.learner_count, sub: `已发布 ${rows.filter(r => r.reviewed_by_teacher).length} 节`, accent: 'border-l-indigo-600' },
+            { label: '全班平均探索率', value: percent(avgExplored) + '%', sub: `共 ${rows.length} 个知识节点`, accent: 'border-l-blue-600' },
+            { label: '全班平均掌握率', value: percent(avgMastered) + '%', sub: '含测验通过统计', accent: 'border-l-emerald-600' },
+            { label: '低质量预警页', value: alertCount, sub: alertCount > 0 ? '建议优先单页重写' : '质量达标', accent: 'border-l-amber-500' },
+          ].map(kpi => (
+            <Card key={kpi.label} className={`min-w-0 gap-1 border-slate-200/80 border-l-4 bg-white px-3 py-2.5 shadow-xs ${kpi.accent}`}>
+              <p className="text-xs font-medium text-muted-foreground wrap-anywhere">{kpi.label}</p>
+              <p className="text-xl font-bold tracking-tight text-slate-900 tabular-nums">{analytics ? kpi.value : '—'}</p>
+              <p className="text-[11px] text-muted-foreground">{kpi.sub}</p>
+            </Card>
+          ))}
         </div>
         {analytics?.learner_count === 0 && <p className="text-xs text-muted-foreground">
           暂无班级数据，可导入演示班级数据或等待学生作答。

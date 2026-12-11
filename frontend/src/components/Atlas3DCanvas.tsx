@@ -268,3 +268,5 @@ export const Atlas3DCanvas = forwardRef<Atlas3DCanvasHandle, Atlas3DCanvasProps>
     </div>
   )
 })
+
+export default Atlas3DCanvas

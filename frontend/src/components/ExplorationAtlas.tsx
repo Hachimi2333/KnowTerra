@@ -1,5 +1,5 @@
 import { ArrowLeft, ArrowRight, ChevronDown, Compass, Route } from 'lucide-react'
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -10,7 +10,9 @@ import { api, errorText, type ChapterOrchestrateStatus, type ExplorationMap, typ
   type Project, type Region } from '@/lib/api'
 import { assignAtlasBiomes, atlasBiomeVariables } from '@/lib/atlas-biomes'
 import type { Atlas3DEdgeInput, Atlas3DSiteInput, Atlas3DStatus } from '@/lib/atlas-3d-scene'
-import { Atlas3DCanvas, type Atlas3DCanvasHandle } from './Atlas3DCanvas'
+import type { Atlas3DCanvasHandle } from './Atlas3DCanvas'
+
+const Atlas3DCanvas = lazy(() => import('./Atlas3DCanvas'))
 
 interface ProgressGain {
   explored: boolean
@@ -415,15 +417,23 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
       style={atlasBiomeVariables(biome) as CSSProperties}
       data-celebrating={activeFeedback ? true : undefined}
     >
-      <Atlas3DCanvas
-        ref={atlasRef}
-        mapId={current.id}
-        depth={path.length}
-        biome={biome}
-        sites={sites3D}
-        edges={edges3D}
-        onOpenSite={handleOpenSite}
-      />
+      <Suspense
+        fallback={
+          <div className="flex flex-1 items-center justify-center bg-[#060b14] text-sm text-sky-200/80">
+            正在展开 3D 探索星海…
+          </div>
+        }
+      >
+        <Atlas3DCanvas
+          ref={atlasRef}
+          mapId={current.id}
+          depth={path.length}
+          biome={biome}
+          sites={sites3D}
+          edges={edges3D}
+          onOpenSite={handleOpenSite}
+        />
+      </Suspense>
 
       <div className="terra-hud pointer-events-none relative z-10 order-first min-w-0 shrink-0 p-2 pb-0 sm:absolute sm:inset-x-0 sm:top-0 sm:p-4">
         <Card className="terra-glass pointer-events-auto dark max-h-[32dvh] w-full min-w-0 gap-2 overflow-x-hidden overflow-y-auto overscroll-contain rounded-xl p-2 text-slate-100 sm:max-h-[46dvh] sm:w-fit sm:max-w-lg sm:px-3 sm:py-2">

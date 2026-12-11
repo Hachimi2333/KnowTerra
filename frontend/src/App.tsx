@@ -565,7 +565,7 @@ function KnowTerraShell() {
               </CollapsibleTrigger>
             </div>
             <CollapsibleContent forceMount ref={tutorPanel} tabIndex={-1}
-              className="terra-utility-panel terra-tutor-panel dark data-[state=closed]:hidden">
+              className="terra-sanctum terra-tutor-panel data-[state=closed]:hidden">
               {tutorMounted && (
                 <Tutor
                   key={project.id}
