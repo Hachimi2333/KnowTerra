@@ -145,21 +145,23 @@ export function buildModularContinent(
   const h3 = rng() * Math.PI * 2
 
   const radiusAt = (angle: number) => {
+    const crag = 0.032 * Math.sin(angle * 7 + h3) + 0.02 * Math.cos(angle * 11 - h1)
     if (recipe.terrain === 'stepped_mesa') {
-      return baseRadius * (1 + 0.09 * Math.cos(angle * 6 + h1) + 0.05 * Math.sin(angle * 2 + h2))
+      return baseRadius * (1 + 0.09 * Math.cos(angle * 6 + h1) + 0.05 * Math.sin(angle * 2 + h2) + crag)
     }
     if (recipe.terrain === 'twin_peaks') {
-      return baseRadius * (1 + 0.13 * Math.cos(angle * 2 + h1) + 0.07 * Math.sin(angle * 3 + h2))
+      return baseRadius * (1 + 0.13 * Math.cos(angle * 2 + h1) + 0.07 * Math.sin(angle * 3 + h2) + crag)
     }
-    return baseRadius * (1 + 0.1 * Math.sin(angle * 2 + h1) + 0.065 * Math.cos(angle * 3 + h2) + 0.035 * Math.sin(angle * 5 + h3))
+    return baseRadius * (1 + 0.1 * Math.sin(angle * 2 + h1) + 0.065 * Math.cos(angle * 3 + h2) + 0.035 * Math.sin(angle * 5 + h3) + crag)
   }
 
   const surfaceYAt = (x: number, z: number): number => {
     const angle = Math.atan2(z, x)
     const maxR = radiusAt(angle)
     const frac = Math.min(1, Math.hypot(x, z) / maxR)
-    const edgeBevel = frac > 0.85 ? Math.cos(((frac - 0.85) / 0.15) * (Math.PI / 2)) : 1
-    const baseHeight = 0.28 * edgeBevel
+    // Crisp plateau cliff-shoulder: stay flat/sculpted out to 0.93, then drop sharply into rock face (zero dome-brim!)
+    const edgeBevel = frac > 0.93 ? Math.max(0.12, 1 - ((frac - 0.93) / 0.07) * 0.88) : 1
+    const baseHeight = 0.34 * edgeBevel
 
     if (recipe.terrain === 'stepped_mesa') {
       const tier = frac < 0.34 ? 1.4 : frac < 0.62 ? 0.94 : frac < 0.86 ? 0.52 : 0.08
@@ -360,10 +362,21 @@ export function buildModularContinent(
     group.add(ring)
   }
 
-  group.add(new THREE.LineLoop(
-    new THREE.BufferGeometry().setFromPoints(rimPts),
-    new THREE.LineBasicMaterial({ color: status === 'complete' ? 0x34d399 : pal.accent, transparent: true, opacity: status === 'unseen' ? 0.28 : 0.65 }),
-  ))
+  // Replace harsh wireframe LineLoop with sculpted rim cliff boulders breaking up the silhouette naturally
+  const rimRockCount = 14
+  for (let i = 0; i < rimRockCount; i++) {
+    const a = (i / rimRockCount) * Math.PI * 2 + (rng() - 0.5) * 0.18
+    const r = radiusAt(a) * (0.93 + (rng() - 0.5) * 0.06)
+    const bx = Math.cos(a) * r
+    const bz = Math.sin(a) * r
+    const sz = 0.16 + rng() * 0.18
+    const boulder = new THREE.Mesh(new THREE.DodecahedronGeometry(sz, 0), rockMat)
+    boulder.scale.set(1.35, 0.72 + rng() * 0.35, 1.15)
+    boulder.rotation.set(rng() * 0.6, a, rng() * 0.6)
+    boulder.position.set(bx, 0.06 + rng() * 0.08, bz)
+    group.add(boulder)
+  }
+  void rimPts
 
   // --- SLOT 3: FINE ARCHITECTURAL SUMMIT LANDMARKS (7 detailed boutique miniatures!) ---
   const lm = new THREE.Group()
