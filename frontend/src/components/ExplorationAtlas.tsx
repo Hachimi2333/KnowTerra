@@ -621,16 +621,8 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
       data-biome={biome}
       style={atlasBiomeVariables(biome) as CSSProperties}
       data-celebrating={activeFeedback ? true : undefined}
-      onPointerMove={event => {
-        if (event.pointerType !== 'mouse') return
-        const bounds = event.currentTarget.getBoundingClientRect()
-        event.currentTarget.style.setProperty('--terra-star-x', `${(event.clientX - bounds.left) / bounds.width * 10 - 5}px`)
-        event.currentTarget.style.setProperty('--terra-star-y', `${(event.clientY - bounds.top) / bounds.height * 10 - 5}px`)
-      }}
-      onPointerLeave={event => {
+      onPointerLeave={() => {
         setHoveredSiteId(null)
-        event.currentTarget.style.removeProperty('--terra-star-x')
-        event.currentTarget.style.removeProperty('--terra-star-y')
       }}>
       <Observatory />
       <div ref={canvas} className="terra-canvas relative min-h-0 min-w-0 flex-1" onPointerLeave={() => setHoveredSiteId(null)}>

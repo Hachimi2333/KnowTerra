@@ -173,14 +173,11 @@
 .terra-star-dial { color: var(--biome-coast); opacity: .11; }
 .terra-stars-far {
   fill: #b7c5e2;
-  transform: translate(calc(var(--terra-star-x, 0px) * .4), calc(var(--terra-star-y, 0px) * .4));
 }
 .terra-stars-near {
   fill: color-mix(in srgb, var(--biome-coast) 55%, white);
-  transform: translate(var(--terra-star-x, 0px), var(--terra-star-y, 0px));
-  animation: terra-stardust-breathe 8s ease-in-out infinite alternate;
+  opacity: .88;
 }
-@keyframes terra-stardust-breathe { from { opacity: .73; } to { opacity: 1; } }
 
 .terra-glass {
   background: rgba(13, 21, 36, .82);
@@ -203,8 +200,7 @@
   background: #22415c9c;
 }
 
-.terra-site-wrapper { transition: opacity 180ms ease-out; }
-.react-flow__node:has(> .terra-site-wrapper[data-spotlight=focus]) { z-index: 10 !important; }
+.terra-site-wrapper { transition: opacity 150ms ease-out; }
 .terra-site-wrapper[data-spotlight=dimmed] { opacity: .48; }
 .terra-site-wrapper[data-spotlight=focus] > .terra-crystal { filter: brightness(1.14); transform: translateY(-2px); }
 .terra-site-wrapper[data-spotlight=neighbor] > .terra-crystal { filter: brightness(1.07); }
@@ -290,28 +286,30 @@
   50% { opacity: 1; }
 }
 
-.terra-land, .terra-site-content { grid-area: 1 / 1; }
+.terra-land, .terra-site-content { grid-area: 1 / 1; pointer-events: none; }
 .terra-island.terra-site[data-slot=button] > .terra-land {
   width: 100%;
   height: 184px;
   overflow: visible;
-  filter: drop-shadow(0 13px 11px #000b);
+  filter: drop-shadow(0 10px 10px #030710b0);
+  transition: transform 160ms ease-out, opacity 160ms ease-out;
 }
 .terra-land-mass {
   stroke: var(--biome-coast);
   stroke-opacity: .78;
   stroke-width: 1.6px;
+  transition: stroke-opacity 160ms ease-out, stroke-width 160ms ease-out;
 }
 .terra-site[data-status=unseen] .terra-land-mass { fill-opacity: .87; stroke-opacity: .62; stroke-dasharray: 3 5; }
-.terra-island.terra-site[data-slot=button] > .terra-land {
-  filter: drop-shadow(0 0 7px color-mix(in srgb, var(--biome-glow) 35%, transparent)) drop-shadow(0 10px 9px #030710bd);
-  transition: transform 180ms ease-out, opacity 180ms ease-out, filter 180ms ease-out;
-}
 .terra-site[data-weak] .terra-land-mass { stroke: #f59e0b; }
 .terra-island.terra-site[data-slot=button]:is(:hover, :active, :focus-visible) > .terra-land,
 .terra-site-wrapper[data-spotlight=focus] .terra-island.terra-site[data-slot=button] > .terra-land {
   transform: translateY(-3px) scale(calc(1 + var(--terra-reveal) * .08));
-  filter: drop-shadow(0 0 12px color-mix(in srgb, var(--biome-glow) 70%, transparent)) drop-shadow(0 9px 8px #030710a8);
+}
+.terra-island.terra-site[data-slot=button]:is(:hover, :active, :focus-visible) .terra-land-mass,
+.terra-site-wrapper[data-spotlight=focus] .terra-land-mass {
+  stroke-opacity: 1;
+  stroke-width: 2.4px;
 }
 .terra-island:focus-visible .terra-land-mass { stroke-width: 3px; stroke-opacity: 1; }
 .terra-land-outline { fill: none; stroke: transparent; pointer-events: none; }
