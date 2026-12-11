@@ -4,6 +4,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
 import type { AtlasBiome } from './atlas-biomes'
+import { buildModularContinent, KIT_PALETTES, type ContinentRecipe } from './continent-kit'
 
 export type Atlas3DStatus = 'unseen' | 'active' | 'explored' | 'complete'
 
@@ -18,6 +19,7 @@ export interface Atlas3DSiteInput {
   percent: number
   countText: string
   guide?: string
+  recipe?: Partial<ContinentRecipe>
   x: number
   z: number
 }
@@ -38,43 +40,21 @@ export interface ProjectedLabel {
   spotlight: 'focus' | 'neighbor' | 'dimmed' | null
 }
 
-interface Biome3DPalette {
-  coast: number
-  mid: number
-  peak: number
-  cliff: number
-  emissive: number
+interface BiomeSkyPalette {
   skyA: number
   skyB: number
+  accent: number
   cloudA: number
   cloudB: number
 }
 
-const BIOME_PALETTES: Record<AtlasBiome, Biome3DPalette> = {
-  anemo: {
-    coast: 0x34d399, mid: 0x15625d, peak: 0xb2f5ea, cliff: 0x0f2b33,
-    emissive: 0x5eead4, skyA: 0x05141c, skyB: 0x114b4d, cloudA: 0x0d3840, cloudB: 0x2dd4bf,
-  },
-  geo: {
-    coast: 0xf59e0b, mid: 0x8a4b16, peak: 0xfef08a, cliff: 0x2d1b0e,
-    emissive: 0xfbbf24, skyA: 0x120b06, skyB: 0x4d280b, cloudA: 0x361e0c, cloudB: 0xf59e0b,
-  },
-  electro: {
-    coast: 0xa78bfa, mid: 0x43207c, peak: 0xf3e8ff, cliff: 0x1c1036,
-    emissive: 0xc084fc, skyA: 0x0a0618, skyB: 0x331466, cloudA: 0x24124a, cloudB: 0xa855f7,
-  },
-  hydro: {
-    coast: 0x38bdf8, mid: 0x114a7d, peak: 0xe0f2fe, cliff: 0x0b213b,
-    emissive: 0x7dd3fc, skyA: 0x040e1c, skyB: 0x0d3b66, cloudA: 0x0b2c4d, cloudB: 0x38bdf8,
-  },
-  pyro: {
-    coast: 0xfb7185, mid: 0x7a1f31, peak: 0xffedd5, cliff: 0x2b0e16,
-    emissive: 0xfb923c, skyA: 0x14070b, skyB: 0x521222, cloudA: 0x3b0f1b, cloudB: 0xf97316,
-  },
-  astral: {
-    coast: 0x93c5fd, mid: 0x283c5e, peak: 0xf1f5f9, cliff: 0x111a2e,
-    emissive: 0xbae6fd, skyA: 0x050b18, skyB: 0x162a4a, cloudA: 0x11223d, cloudB: 0x60a5fa,
-  },
+const SKY_PALETTES: Record<AtlasBiome, BiomeSkyPalette> = {
+  anemo: { skyA: 0x06131c, skyB: 0x103c42, accent: 0x4fd1c5, cloudA: 0x0c2e36, cloudB: 0x2dd4bf },
+  geo: { skyA: 0x110b06, skyB: 0x3b230d, accent: 0xeab354, cloudA: 0x2b190b, cloudB: 0xd99b38 },
+  electro: { skyA: 0x090616, skyB: 0x2a1452, accent: 0xa78bfa, cloudA: 0x1f103d, cloudB: 0x8b6fd9 },
+  hydro: { skyA: 0x050e1c, skyB: 0x0e345c, accent: 0x67c4ed, cloudA: 0x0a2542, cloudB: 0x38bdf8 },
+  pyro: { skyA: 0x13070b, skyB: 0x421320, accent: 0xe3814f, cloudA: 0x300e18, cloudB: 0xd96b38 },
+  astral: { skyA: 0x060b16, skyB: 0x162745, accent: 0x8fbce6, cloudA: 0x0f1f38, cloudB: 0x5c8fd6 },
 }
 
 const NEBULA_VERT = /* glsl */ `
@@ -124,23 +104,19 @@ const NEBULA_FRAG = /* glsl */ `
 
   void main() {
     vec3 d = normalize(vDir);
-    float band = exp(-abs(d.y * 2.2 + sin(d.x * 2.4 + d.z * 1.8) * 0.35) * 2.1);
-    float n1 = fbm(d * 3.1 + vec3(uTime * 0.012, 0.0, -uTime * 0.008));
-    float nebula = smoothstep(0.28, 0.82, n1) * (0.38 + band * 0.95);
-    float core = smoothstep(0.54, 0.88, n1) * band;
-
-    vec3 col = mix(uColorA, uColorB, nebula * 0.85);
-    col += uAccent * core * 0.52;
-    col += uColorB * smoothstep(-0.35, 0.25, -d.y) * 0.25;
+    float band = exp(-abs(d.y * 2.0 + sin(d.x * 2.2 + d.z * 1.7) * 0.32) * 2.0);
+    float n1 = fbm(d * 3.0 + vec3(uTime * 0.01, 0.0, -uTime * 0.007));
+    float nebula = smoothstep(0.28, 0.82, n1) * (0.35 + band * 0.85);
+    float core = smoothstep(0.56, 0.88, n1) * band;
+    vec3 col = mix(uColorA, uColorB, nebula * 0.8);
+    col += uAccent * core * 0.24;
     gl_FragColor = vec4(col, 1.0);
   }
 `
 
 const CLOUD_SEA_VERT = /* glsl */ `
-  varying vec2 vUv;
   varying vec3 vWorldPos;
   void main() {
-    vUv = uv;
     vec4 wp = modelMatrix * vec4(position, 1.0);
     vWorldPos = wp.xyz;
     gl_Position = projectionMatrix * viewMatrix * wp;
@@ -151,7 +127,6 @@ const CLOUD_SEA_FRAG = /* glsl */ `
   uniform float uTime;
   uniform vec3 uCloudA;
   uniform vec3 uCloudB;
-  varying vec2 vUv;
   varying vec3 vWorldPos;
 
   float hash2(vec2 p) {
@@ -183,26 +158,21 @@ const CLOUD_SEA_FRAG = /* glsl */ `
   void main() {
     vec2 pos = vWorldPos.xz;
     float dist = length(pos);
-    float radialFade = 1.0 - smoothstep(26.0, 82.0, dist);
-    if (radialFade <= 0.001) discard;
+    // Smoothly feather completely to zero well inside plane bounds -> ZERO horizon cut-line!
+    float radialFade = 1.0 - smoothstep(14.0, 52.0, dist);
+    if (radialFade <= 0.002) discard;
 
-    vec2 flow = pos * 0.058 + vec2(uTime * 0.018, -uTime * 0.011);
-    float c1 = fbm2(flow);
-    float clouds = smoothstep(0.24, 0.84, c1);
-
-    float ringWave = smoothstep(0.96, 1.0, cos(dist * 0.72 - uTime * 0.35)) * 0.18 * (1.0 - smoothstep(8.0, 48.0, dist));
-
-    vec3 col = mix(uCloudA, uCloudB, clouds * 0.65 + ringWave);
-    float alpha = (clouds * 0.46 + ringWave * 0.42) * radialFade;
+    vec2 flow = pos * 0.056 + vec2(uTime * 0.014, -uTime * 0.009);
+    float clouds = smoothstep(0.24, 0.84, fbm2(flow));
+    vec3 col = mix(uCloudA, uCloudB, clouds * 0.42);
+    float alpha = clouds * 0.3 * radialFade * radialFade;
     gl_FragColor = vec4(col, alpha);
   }
 `
 
 function hashSeed(str: string): number {
   let h = 2166136261
-  for (let i = 0; i < str.length; i++) {
-    h = Math.imul(h ^ str.charCodeAt(i), 16777619)
-  }
+  for (let i = 0; i < str.length; i++) h = Math.imul(h ^ str.charCodeAt(i), 16777619)
   return h >>> 0
 }
 
@@ -217,14 +187,14 @@ function mulberry32(seed: number) {
   }
 }
 
-function createSoftGlowTexture(size = 128, inner = 'rgba(255,255,255,1)', mid = 'rgba(255,255,255,0.35)'): THREE.CanvasTexture {
+function createRadialGlowTexture(size = 128, innerAlpha = 0.85, midAlpha = 0.25): THREE.CanvasTexture {
   const canvas = document.createElement('canvas')
   canvas.width = size
   canvas.height = size
   const ctx = canvas.getContext('2d')!
   const grad = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2)
-  grad.addColorStop(0, inner)
-  grad.addColorStop(0.36, mid)
+  grad.addColorStop(0, `rgba(255,255,255,${innerAlpha})`)
+  grad.addColorStop(0.4, `rgba(215,235,255,${midAlpha})`)
   grad.addColorStop(1, 'rgba(255,255,255,0)')
   ctx.fillStyle = grad
   ctx.fillRect(0, 0, size, size)
@@ -233,395 +203,30 @@ function createSoftGlowTexture(size = 128, inner = 'rgba(255,255,255,1)', mid = 
   return tex
 }
 
-function buildSculptedBiomeTerrain(
-  biome: AtlasBiome,
-  seed: number,
-  palette: Biome3DPalette,
-  status: Atlas3DStatus,
-): {
-  topGeo: THREE.BufferGeometry
-  cliffGeo: THREE.BufferGeometry
-  rimPoints: THREE.Vector3[]
-  summitY: number
-} {
-  const rng = mulberry32(seed)
-  const radialSegs = 40
-  const rings = 7
-  const baseRadius = 3.55
-  const h1 = rng() * Math.PI * 2
-  const h2 = rng() * Math.PI * 2
-  const h3 = rng() * Math.PI * 2
+function createSoftBeaconTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas')
+  canvas.width = 64
+  canvas.height = 256
+  const ctx = canvas.getContext('2d')!
+  const hGrad = ctx.createLinearGradient(0, 0, 64, 0)
+  hGrad.addColorStop(0, 'rgba(255,255,255,0)')
+  hGrad.addColorStop(0.5, 'rgba(255,255,255,1)')
+  hGrad.addColorStop(1, 'rgba(255,255,255,0)')
+  ctx.fillStyle = hGrad
+  ctx.fillRect(0, 0, 64, 256)
 
-  const radiusAt = (angle: number) => {
-    if (biome === 'electro') {
-      // Jagged archipelago lobes
-      return baseRadius * (1 + 0.22 * Math.sin(angle * 3 + h1) + 0.12 * Math.cos(angle * 5 + h2))
-    }
-    if (biome === 'geo') {
-      // Angular hexagonal plateau feel
-      return baseRadius * (1 + 0.14 * Math.cos(angle * 6 + h1) + 0.08 * Math.sin(angle * 2 + h2))
-    }
-    if (biome === 'hydro') {
-      // Sweeping crescent/atoll bay
-      return baseRadius * (1.04 + 0.15 * Math.sin(angle * 2 + h1) + 0.06 * Math.cos(angle * 4 + h2))
-    }
-    return baseRadius * (1 + 0.15 * Math.sin(angle * 2 + h1) + 0.1 * Math.cos(angle * 3 + h2) + 0.05 * Math.sin(angle * 5 + h3))
-  }
+  ctx.globalCompositeOperation = 'destination-in'
+  const vGrad = ctx.createLinearGradient(0, 0, 0, 256)
+  vGrad.addColorStop(0, 'rgba(255,255,255,0)')
+  vGrad.addColorStop(0.35, 'rgba(255,255,255,0.2)')
+  vGrad.addColorStop(0.84, 'rgba(255,255,255,0.62)')
+  vGrad.addColorStop(1, 'rgba(255,255,255,0)')
+  ctx.fillStyle = vGrad
+  ctx.fillRect(0, 0, 64, 256)
 
-  const elevationAt = (frac: number, angle: number, noiseJitter: number): number => {
-    if (frac >= 0.99) return 0.04
-    const baseDome = Math.pow(1 - frac, 1.2)
-    if (biome === 'geo') {
-      // Stepped Liyue-like terraces
-      const raw = baseDome * 1.9 + 0.15 * Math.sin(angle * 3 + h2)
-      return Math.max(0.12, Math.floor(raw * 3.4) / 3.4 + 0.18)
-    }
-    if (biome === 'pyro') {
-      // Dramatic caldera crater rim + depressed glowing center
-      const rim = Math.exp(-Math.pow((frac - 0.36) / 0.22, 2)) * 2.05
-      const centerDip = frac < 0.25 ? 0.32 : 0
-      return Math.max(0.12, rim + centerDip + baseDome * 0.45 + noiseJitter * 0.18)
-    }
-    if (biome === 'hydro') {
-      // Outer lagoon ridge + serene sunken mirror basin in the middle
-      const rim = Math.exp(-Math.pow((frac - 0.62) / 0.24, 2)) * 1.15
-      const centerPool = frac < 0.44 ? 0.22 : 0
-      return Math.max(0.1, rim + centerPool + noiseJitter * 0.08)
-    }
-    if (biome === 'electro') {
-      // Twin jagged crystal peaks separated by a ridge
-      const twin = Math.pow(Math.abs(Math.sin(angle + h1)), 1.5) * Math.exp(-Math.pow((frac - 0.32) / 0.28, 2)) * 2.2
-      return Math.max(0.12, baseDome * 1.1 + twin + noiseJitter * 0.22)
-    }
-    if (biome === 'astral') {
-      // Stepped circular observatory dais
-      const step = frac < 0.32 ? 1.45 : frac < 0.6 ? 0.9 : frac < 0.85 ? 0.45 : 0.14
-      return step + noiseJitter * 0.04
-    }
-    // anemo: rolling lush hills & cliffside plateau
-    const hills = Math.sin(angle * 3 + h2) * 0.28 + Math.cos(angle * 2 - h1) * 0.22
-    return Math.max(0.12, baseDome * 1.85 + hills * (1 - frac * 0.6) + noiseJitter * 0.12)
-  }
-
-  const positions: number[] = []
-  const colors: number[] = []
-  const indices: number[] = []
-
-  const cCoast = new THREE.Color(palette.coast)
-  const cMid = new THREE.Color(palette.mid)
-  const cPeak = new THREE.Color(palette.peak)
-  const cFogged = new THREE.Color(0x2a3b55)
-
-  if (status === 'unseen') {
-    cCoast.lerp(cFogged, 0.45)
-    cMid.lerp(cFogged, 0.52)
-    cPeak.lerp(cFogged, 0.42)
-  } else if (status === 'complete') {
-    cCoast.lerp(new THREE.Color(0x34d399), 0.28)
-    cPeak.lerp(new THREE.Color(0xffffff), 0.22)
-  }
-
-  const centerY = elevationAt(0, 0, 0)
-  positions.push(0, centerY, 0)
-  const centerColor = biome === 'pyro' ? new THREE.Color(0xfb923c) : biome === 'hydro' ? new THREE.Color(0x38bdf8) : cPeak
-  colors.push(centerColor.r, centerColor.g, centerColor.b)
-
-  const rimPoints: THREE.Vector3[] = []
-  const tmpColor = new THREE.Color()
-  let maxSummit = centerY
-
-  for (let r = 1; r <= rings; r++) {
-    const frac = r / rings
-    for (let s = 0; s < radialSegs; s++) {
-      const angle = (s / radialSegs) * Math.PI * 2
-      const maxR = radiusAt(angle)
-      const rad = maxR * frac
-      const x = Math.cos(angle) * rad
-      const z = Math.sin(angle) * rad
-      const y = elevationAt(frac, angle, rng() - 0.5)
-      if (y > maxSummit) maxSummit = y
-
-      positions.push(x, y, z)
-      if (r === rings) rimPoints.push(new THREE.Vector3(x, 0.1, z))
-
-      if (biome === 'pyro' && frac < 0.28) {
-        tmpColor.setHex(0xf97316).lerp(cMid, frac / 0.28)
-      } else if (biome === 'hydro' && frac < 0.44) {
-        tmpColor.setHex(0x38bdf8).lerp(cCoast, frac / 0.44)
-      } else if (frac > 0.8) {
-        tmpColor.copy(cMid).lerp(cCoast, (frac - 0.8) / 0.2)
-      } else if (y > 1.05) {
-        tmpColor.copy(cMid).lerp(cPeak, Math.min(1, (y - 1.05) / 1.0))
-      } else {
-        tmpColor.copy(cMid)
-      }
-      colors.push(tmpColor.r, tmpColor.g, tmpColor.b)
-    }
-  }
-
-  for (let s = 0; s < radialSegs; s++) {
-    const next = (s + 1) % radialSegs
-    indices.push(0, 1 + next, 1 + s)
-  }
-  for (let r = 1; r < rings; r++) {
-    const rowStart = 1 + (r - 1) * radialSegs
-    const nextRowStart = 1 + r * radialSegs
-    for (let s = 0; s < radialSegs; s++) {
-      const next = (s + 1) % radialSegs
-      const a = rowStart + s
-      const b = rowStart + next
-      const c = nextRowStart + s
-      const d = nextRowStart + next
-      indices.push(a, b, d, a, d, c)
-    }
-  }
-
-  const topGeo = new THREE.BufferGeometry()
-  topGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
-  topGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3))
-  topGeo.setIndex(indices)
-  topGeo.computeVertexNormals()
-
-  // Deep sculpted floating cliff underside
-  const cliffPos: number[] = []
-  const cliffColors: number[] = []
-  const cliffIndices: number[] = []
-  const cCliffTop = new THREE.Color(palette.cliff).lerp(cMid, 0.35)
-  const cCliffBot = new THREE.Color(palette.cliff).multiplyScalar(0.5)
-  const cliffRings = 4
-  const tipDepth = -3.4 - rng() * 0.7
-
-  for (let r = 0; r < cliffRings; r++) {
-    const frac = r / cliffRings
-    const scale = r === 0 ? 1 : r === 1 ? 0.78 : r === 2 ? 0.48 : 0.22
-    const depth = r === 0 ? 0.04 : r === 1 ? tipDepth * 0.32 : r === 2 ? tipDepth * 0.65 : tipDepth * 0.88
-    for (let s = 0; s < radialSegs; s++) {
-      const angle = (s / radialSegs) * Math.PI * 2
-      const jitter = r === 0 ? 1 : 0.84 + rng() * 0.32
-      const rad = radiusAt(angle) * scale * jitter
-      const yJitter = r === 0 ? 0 : (rng() - 0.5) * 0.35
-      cliffPos.push(Math.cos(angle) * rad, depth + yJitter, Math.sin(angle) * rad)
-      tmpColor.copy(cCliffTop).lerp(cCliffBot, frac)
-      cliffColors.push(tmpColor.r, tmpColor.g, tmpColor.b)
-    }
-  }
-  const tipIdx = cliffRings * radialSegs
-  cliffPos.push(0, tipDepth, 0)
-  cliffColors.push(cCliffBot.r, cCliffBot.g, cCliffBot.b)
-
-  for (let r = 0; r < cliffRings - 1; r++) {
-    const rowStart = r * radialSegs
-    const nextRowStart = (r + 1) * radialSegs
-    for (let s = 0; s < radialSegs; s++) {
-      const next = (s + 1) % radialSegs
-      const a = rowStart + s
-      const b = rowStart + next
-      const c = nextRowStart + s
-      const d = nextRowStart + next
-      cliffIndices.push(a, c, d, a, d, b)
-    }
-  }
-  const lastRow = (cliffRings - 1) * radialSegs
-  for (let s = 0; s < radialSegs; s++) {
-    const next = (s + 1) % radialSegs
-    cliffIndices.push(lastRow + s, tipIdx, lastRow + next)
-  }
-
-  const cliffGeo = new THREE.BufferGeometry()
-  cliffGeo.setAttribute('position', new THREE.Float32BufferAttribute(cliffPos, 3))
-  cliffGeo.setAttribute('color', new THREE.Float32BufferAttribute(cliffColors, 3))
-  cliffGeo.setIndex(cliffIndices)
-  cliffGeo.computeVertexNormals()
-
-  return { topGeo, cliffGeo, rimPoints, summitY: Math.max(centerY, maxSummit * 0.72) }
-}
-
-function buildBiomeDetailsAndLandmarks(
-  biome: AtlasBiome,
-  seed: number,
-  palette: Biome3DPalette,
-  status: Atlas3DStatus,
-): {
-  group: THREE.Group
-  spinner?: THREE.Object3D
-  spinner2?: THREE.Object3D
-  orbiters: { mesh: THREE.Object3D; angle: number; radius: number; y: number; speed: number }[]
-} {
-  const rng = mulberry32(seed ^ 0x51a7)
-  const group = new THREE.Group()
-  const orbiters: { mesh: THREE.Object3D; angle: number; radius: number; y: number; speed: number }[] = []
-
-  const glowIntensity = status === 'unseen' ? 0.55 : status === 'complete' ? 1.85 : 1.25
-  const crystalMat = new THREE.MeshStandardMaterial({
-    color: palette.peak,
-    emissive: palette.emissive,
-    emissiveIntensity: glowIntensity,
-    roughness: 0.14,
-    metalness: 0.38,
-    transparent: true,
-    opacity: 0.92,
-    flatShading: true,
-  })
-  const metalMat = new THREE.MeshStandardMaterial({
-    color: palette.coast,
-    emissive: palette.emissive,
-    emissiveIntensity: glowIntensity * 0.45,
-    roughness: 0.28,
-    metalness: 0.72,
-    flatShading: true,
-  })
-  const rockMat = new THREE.MeshStandardMaterial({
-    color: palette.cliff,
-    roughness: 0.85,
-    metalness: 0.1,
-    flatShading: true,
-  })
-
-  // Satellite floating mini-islets & rocky fragments around every continent (fills negative space!)
-  const satCount = 9
-  for (let i = 0; i < satCount; i++) {
-    const angle = (i / satCount) * Math.PI * 2 + rng() * 0.4
-    const radius = 3.9 + rng() * 1.45
-    const y = -0.75 + rng() * 1.4
-    const sz = 0.22 + rng() * 0.34
-    const islet = new THREE.Group()
-    const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(sz, 0), rockMat)
-    rock.scale.set(1.2, 0.65 + rng() * 0.5, 1.1)
-    islet.add(rock)
-    if (i % 3 === 0) {
-      const cap = new THREE.Mesh(new THREE.OctahedronGeometry(sz * 0.45, 0), crystalMat)
-      cap.position.y = sz * 0.72
-      islet.add(cap)
-    }
-    islet.position.set(Math.cos(angle) * radius, y, Math.sin(angle) * radius)
-    group.add(islet)
-    orbiters.push({ mesh: islet, angle, radius, y, speed: (i % 2 === 0 ? 1 : -1) * (0.04 + rng() * 0.05) })
-  }
-
-  // Biome-specific sculpted landmarks & surface flora/architecture
-  if (biome === 'anemo') {
-    // Low-poly emerald pine clusters around slopes
-    const treeMat = new THREE.MeshStandardMaterial({ color: 0x2dd4bf, roughness: 0.65, flatShading: true })
-    for (let i = 0; i < 8; i++) {
-      const a = (i / 8) * Math.PI * 2 + rng() * 0.3
-      const rad = 1.45 + rng() * 1.25
-      const tree = new THREE.Mesh(new THREE.ConeGeometry(0.22 + rng() * 0.12, 0.68 + rng() * 0.35, 5), treeMat)
-      tree.position.set(Math.cos(a) * rad, 0.75 + rng() * 0.35, Math.sin(a) * rad)
-      group.add(tree)
-    }
-    const spire = new THREE.Mesh(new THREE.ConeGeometry(0.28, 1.9, 6), metalMat)
-    spire.position.y = 2.05
-    group.add(spire)
-    const r1 = new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.045, 10, 40), crystalMat)
-    r1.position.y = 2.2
-    r1.rotation.x = Math.PI * 0.4
-    group.add(r1)
-    const r2 = new THREE.Mesh(new THREE.TorusGeometry(0.62, 0.032, 8, 32), crystalMat)
-    r2.position.y = 2.45
-    r2.rotation.x = Math.PI * 0.28
-    group.add(r2)
-    return { group, spinner: r1, spinner2: r2, orbiters }
-  }
-
-  if (biome === 'geo') {
-    // Stepped golden basalt columns + floating amber monolith
-    for (let i = 0; i < 7; i++) {
-      const a = (i / 7) * Math.PI * 2
-      const rad = 0.85 + rng() * 1.5
-      const h = 0.85 + rng() * 1.25
-      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, h, 6), metalMat)
-      col.position.set(Math.cos(a) * rad, 0.9 + h * 0.35, Math.sin(a) * rad)
-      group.add(col)
-    }
-    const monolith = new THREE.Mesh(new THREE.OctahedronGeometry(0.48, 0), crystalMat)
-    monolith.scale.set(0.8, 1.55, 0.8)
-    monolith.position.y = 2.65
-    group.add(monolith)
-    const halo = new THREE.Mesh(new THREE.TorusGeometry(0.88, 0.035, 8, 36), metalMat)
-    halo.position.y = 2.45
-    halo.rotation.x = Math.PI / 2
-    group.add(halo)
-    return { group, spinner: monolith, spinner2: halo, orbiters }
-  }
-
-  if (biome === 'electro') {
-    // Dramatic cluster of glowing violet crystal spires + tilted electro arc ring
-    const spires = [
-      [0, 1.85, 0, 0.28, 2.2, 0.05],
-      [-0.75, 1.35, 0.42, 0.22, 1.55, -0.28],
-      [0.72, 1.45, -0.38, 0.24, 1.75, 0.3],
-      [-0.35, 1.1, -0.85, 0.18, 1.2, -0.18],
-      [0.52, 1.05, 0.78, 0.19, 1.3, 0.24],
-    ]
-    for (const [x, y, z, r, h, tilt] of spires) {
-      const s = new THREE.Mesh(new THREE.ConeGeometry(r, h, 5), crystalMat)
-      s.position.set(x, y, z)
-      s.rotation.z = tilt
-      group.add(s)
-    }
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(1.15, 0.04, 8, 40), crystalMat)
-    ring.position.y = 2.1
-    ring.rotation.set(0.58, 0.25, 0.35)
-    group.add(ring)
-    return { group, spinner: ring, orbiters }
-  }
-
-  if (biome === 'hydro') {
-    // Glowing mirror lagoon disc + fountain crystal prism + concentric water rings
-    const mirror = new THREE.Mesh(
-      new THREE.CircleGeometry(1.55, 36),
-      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.48, side: THREE.DoubleSide }),
-    )
-    mirror.rotation.x = -Math.PI / 2
-    mirror.position.y = 0.42
-    group.add(mirror)
-    const prism = new THREE.Mesh(new THREE.OctahedronGeometry(0.52, 0), crystalMat)
-    prism.scale.set(0.7, 1.65, 0.7)
-    prism.position.y = 1.95
-    group.add(prism)
-    const r1 = new THREE.Mesh(new THREE.TorusGeometry(1.18, 0.038, 8, 40), crystalMat)
-    r1.rotation.x = Math.PI / 2
-    r1.position.y = 0.85
-    group.add(r1)
-    const r2 = new THREE.Mesh(new THREE.TorusGeometry(0.75, 0.03, 8, 32), metalMat)
-    r2.rotation.x = Math.PI / 2
-    r2.position.y = 1.45
-    group.add(r2)
-    return { group, spinner: prism, spinner2: r2, orbiters }
-  }
-
-  if (biome === 'pyro') {
-    // Glowing caldera magma core + levitating solar ember + obsidian rim shards
-    const magma = new THREE.Mesh(
-      new THREE.CircleGeometry(0.95, 24),
-      new THREE.MeshBasicMaterial({ color: 0xfb923c, transparent: true, opacity: 0.85 }),
-    )
-    magma.rotation.x = -Math.PI / 2
-    magma.position.y = 0.55
-    group.add(magma)
-    const ember = new THREE.Mesh(new THREE.OctahedronGeometry(0.45, 0), crystalMat)
-    ember.position.y = 2.25
-    group.add(ember)
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.035, 8, 36), crystalMat)
-    ring.position.y = 2.25
-    ring.rotation.set(0.65, 0.3, 0)
-    group.add(ring)
-    return { group, spinner: ember, spinner2: ring, orbiters }
-  }
-
-  // astral: grand 3-axis armillary astrolabe observatory
-  const core = new THREE.Mesh(new THREE.IcosahedronGeometry(0.36, 0), crystalMat)
-  core.position.y = 2.35
-  group.add(core)
-  const outer = new THREE.Mesh(new THREE.TorusGeometry(1.02, 0.042, 10, 44), metalMat)
-  outer.position.y = 2.35
-  outer.rotation.x = 0.55
-  group.add(outer)
-  const inner = new THREE.Mesh(new THREE.TorusGeometry(0.72, 0.032, 8, 36), crystalMat)
-  inner.position.y = 2.35
-  inner.rotation.y = 0.85
-  group.add(inner)
-  return { group, spinner: outer, spinner2: inner, orbiters }
+  const tex = new THREE.CanvasTexture(canvas)
+  tex.needsUpdate = true
+  return tex
 }
 
 interface SiteObjectRecord {
@@ -629,11 +234,10 @@ interface SiteObjectRecord {
   root: THREE.Group
   visualGroup: THREE.Group
   hitMesh: THREE.Mesh
-  spinner?: THREE.Object3D
-  spinner2?: THREE.Object3D
-  orbiters: { mesh: THREE.Object3D; angle: number; radius: number; y: number; speed: number }[]
+  spinners: { obj: THREE.Object3D; axis: 'x' | 'y' | 'z'; speed: number }[]
+  orbiters: { obj: THREE.Object3D; angle: number; radius: number; y: number; speed: number }[]
   fogGroup?: THREE.Group
-  beacon?: THREE.Mesh
+  beaconSprite?: THREE.Sprite
   phase: number
   labelOffsetY: number
   currentLift: number
@@ -644,7 +248,7 @@ interface EdgeObjectRecord {
   input: Atlas3DEdgeInput
   curve: THREE.QuadraticBezierCurve3
   tubeMat: THREE.MeshBasicMaterial
-  orbs: { mesh: THREE.Mesh; offset: number }[]
+  orbs: { mesh: THREE.Sprite; offset: number }[]
   baseOpacity: number
   currentOpacity: number
 }
@@ -657,7 +261,9 @@ export class Atlas3DEngine {
   private scene: THREE.Scene
   private camera: THREE.PerspectiveCamera
   private glowTex: THREE.CanvasTexture
+  private haloTex: THREE.CanvasTexture
   private cloudTex: THREE.CanvasTexture
+  private beaconTex: THREE.CanvasTexture
 
   private nebulaMat: THREE.ShaderMaterial
   private cloudSeaMat: THREE.ShaderMaterial
@@ -665,13 +271,11 @@ export class Atlas3DEngine {
   private edgesGroup = new THREE.Group()
   private stardustPoints: THREE.Points | null = null
   private deepStars: THREE.Points | null = null
-  private centerLight: THREE.PointLight
 
   private siteRecords = new Map<string, SiteObjectRecord>()
   private edgeRecords: EdgeObjectRecord[] = []
   private hitMeshes: THREE.Mesh[] = []
 
-  // Camera smooth damped state
   private panTarget = new THREE.Vector3(0, 0, 0)
   private panCurrent = new THREE.Vector3(0, 0, 0)
   private distanceTarget = 22
@@ -683,19 +287,17 @@ export class Atlas3DEngine {
   private defaultPan = new THREE.Vector3(0, 0, 0)
   private defaultDistance = 22
 
-  // Biome shader uniforms lerp targets
-  private skyACurrent = new THREE.Color(0x050b18)
-  private skyATarget = new THREE.Color(0x050b18)
-  private skyBCurrent = new THREE.Color(0x162a4a)
-  private skyBTarget = new THREE.Color(0x162a4a)
-  private accentCurrent = new THREE.Color(0xbae6fd)
-  private accentTarget = new THREE.Color(0xbae6fd)
-  private cloudACurrent = new THREE.Color(0x11223d)
-  private cloudATarget = new THREE.Color(0x11223d)
-  private cloudBCurrent = new THREE.Color(0x60a5fa)
-  private cloudBTarget = new THREE.Color(0x60a5fa)
+  private skyACurrent = new THREE.Color(0x060b16)
+  private skyATarget = new THREE.Color(0x060b16)
+  private skyBCurrent = new THREE.Color(0x162745)
+  private skyBTarget = new THREE.Color(0x162745)
+  private accentCurrent = new THREE.Color(0x8fbce6)
+  private accentTarget = new THREE.Color(0x8fbce6)
+  private cloudACurrent = new THREE.Color(0x0f1f38)
+  private cloudATarget = new THREE.Color(0x0f1f38)
+  private cloudBCurrent = new THREE.Color(0x5c8fd6)
+  private cloudBTarget = new THREE.Color(0x5c8fd6)
 
-  // Interaction & bidirectional hover
   private raycaster = new THREE.Raycaster()
   private pointer = new THREE.Vector2(-99, -99)
   private rayHoverId: string | null = null
@@ -733,45 +335,43 @@ export class Atlas3DEngine {
     this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
     this.scene = new THREE.Scene()
-    this.scene.fog = new THREE.FogExp2(0x060b16, 0.0082)
 
     const width = Math.max(1, container.clientWidth)
     const height = Math.max(1, container.clientHeight)
     this.camera = new THREE.PerspectiveCamera(42, width / height, 0.2, 320)
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false, powerPreference: 'high-performance' })
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25))
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' })
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.35))
     this.renderer.setSize(width, height)
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
-    this.renderer.toneMappingExposure = 1.12
+    this.renderer.toneMappingExposure = 1.02
     this.renderer.domElement.style.display = 'block'
     this.renderer.domElement.style.width = '100%'
     this.renderer.domElement.style.height = '100%'
     container.appendChild(this.renderer.domElement)
 
-    // Cinematic Post-Processing (half-res UnrealBloomPass for locked 60fps)
+    // Ultra-restrained, silky half-res Bloom (threshold 0.86 -> ZERO white blowout, locked 60fps)
     this.composer = new EffectComposer(this.renderer)
     this.composer.addPass(new RenderPass(this.scene, this.camera))
-    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(Math.max(1, width >> 1), Math.max(1, height >> 1)), 0.54, 0.5, 0.48)
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(Math.max(1, width >> 1), Math.max(1, height >> 1)), 0.24, 0.35, 0.86)
     this.composer.addPass(this.bloomPass)
     this.composer.addPass(new OutputPass())
 
-    this.glowTex = createSoftGlowTexture(128, 'rgba(255,255,255,1)', 'rgba(205,235,255,0.38)')
-    this.cloudTex = createSoftGlowTexture(128, 'rgba(220,236,255,0.68)', 'rgba(148,184,228,0.22)')
+    this.glowTex = createRadialGlowTexture(64, 0.9, 0.3)
+    this.haloTex = createRadialGlowTexture(128, 0.42, 0.14)
+    this.cloudTex = createRadialGlowTexture(128, 0.45, 0.14)
+    this.beaconTex = createSoftBeaconTexture()
 
-    // Lighting
-    this.scene.add(new THREE.HemisphereLight(0xbcd6ff, 0x0e182d, 1.05))
-    const keyLight = new THREE.DirectionalLight(0xfff3db, 1.65)
+    // Balanced studio lighting (rich terrain contrast, never harsh)
+    this.scene.add(new THREE.HemisphereLight(0xbcd4f5, 0x162033, 0.92))
+    const keyLight = new THREE.DirectionalLight(0xfff1d6, 1.35)
     keyLight.position.set(16, 26, 15)
     this.scene.add(keyLight)
-    const rimLight = new THREE.DirectionalLight(0x60a5fa, 0.95)
+    const rimLight = new THREE.DirectionalLight(0x6fa8e8, 0.65)
     rimLight.position.set(-18, 12, -16)
     this.scene.add(rimLight)
-    this.centerLight = new THREE.PointLight(0x7dd3fc, 1.8, 56, 1.3)
-    this.centerLight.position.set(0, 6, 0)
-    this.scene.add(this.centerLight)
 
-    // 1. Procedural GLSL 360° Volumetric Nebula Skybox
+    // 1. 360° GLSL Nebula Skybox
     this.nebulaMat = new THREE.ShaderMaterial({
       vertexShader: NEBULA_VERT,
       fragmentShader: NEBULA_FRAG,
@@ -784,9 +384,9 @@ export class Atlas3DEngine {
         uAccent: { value: this.accentCurrent.clone() },
       },
     })
-    this.scene.add(new THREE.Mesh(new THREE.SphereGeometry(165, 48, 32), this.nebulaMat))
+    this.scene.add(new THREE.Mesh(new THREE.SphereGeometry(170, 40, 28), this.nebulaMat))
 
-    // 2. Animated GLSL Cloud Sea / Astral Ocean Plane beneath the floating continents
+    // 2. Smooth Radial-Faded Cloud Sea (ZERO horizon seam)
     this.cloudSeaMat = new THREE.ShaderMaterial({
       vertexShader: CLOUD_SEA_VERT,
       fragmentShader: CLOUD_SEA_FRAG,
@@ -799,9 +399,9 @@ export class Atlas3DEngine {
         uCloudB: { value: this.cloudBCurrent.clone() },
       },
     })
-    const cloudPlane = new THREE.Mesh(new THREE.PlaneGeometry(180, 180), this.cloudSeaMat)
+    const cloudPlane = new THREE.Mesh(new THREE.PlaneGeometry(160, 160), this.cloudSeaMat)
     cloudPlane.rotation.x = -Math.PI / 2
-    cloudPlane.position.y = -4.6
+    cloudPlane.position.y = -4.2
     this.scene.add(cloudPlane)
 
     this.buildStarsAndDust()
@@ -817,7 +417,7 @@ export class Atlas3DEngine {
 
   private buildStarsAndDust() {
     const rng = mulberry32(0x71c33)
-    const starCount = 2600
+    const starCount = 2200
     const starPos = new Float32Array(starCount * 3)
     const starCol = new Float32Array(starCount * 3)
     const palette = [new THREE.Color(0xffffff), new THREE.Color(0xbae6fd), new THREE.Color(0xfef3c7), new THREE.Color(0xe9d5ff)]
@@ -829,7 +429,7 @@ export class Atlas3DEngine {
       starPos[i * 3 + 1] = r * Math.cos(phi)
       starPos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta)
       const c = palette[Math.floor(rng() * palette.length)]
-      const b = 0.4 + rng() * 0.6
+      const b = 0.35 + rng() * 0.55
       starCol[i * 3] = c.r * b
       starCol[i * 3 + 1] = c.g * b
       starCol[i * 3 + 2] = c.b * b
@@ -840,35 +440,34 @@ export class Atlas3DEngine {
     this.deepStars = new THREE.Points(
       starGeo,
       new THREE.PointsMaterial({
-        size: 0.55,
+        size: 0.45,
         map: this.glowTex,
         vertexColors: true,
         transparent: true,
-        opacity: 0.92,
+        opacity: 0.82,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
       }),
     )
     this.scene.add(this.deepStars)
 
-    // Drifting glowing foreground stardust
-    const dustCount = 280
+    const dustCount = 200
     const dustPos = new Float32Array(dustCount * 3)
     for (let i = 0; i < dustCount; i++) {
-      dustPos[i * 3] = (rng() - 0.5) * 52
-      dustPos[i * 3 + 1] = -3.8 + rng() * 12
-      dustPos[i * 3 + 2] = (rng() - 0.5) * 44
+      dustPos[i * 3] = (rng() - 0.5) * 48
+      dustPos[i * 3 + 1] = -3.2 + rng() * 10
+      dustPos[i * 3 + 2] = (rng() - 0.5) * 40
     }
     const dustGeo = new THREE.BufferGeometry()
     dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3))
     this.stardustPoints = new THREE.Points(
       dustGeo,
       new THREE.PointsMaterial({
-        size: 0.26,
+        size: 0.2,
         map: this.glowTex,
-        color: 0xd8f0ff,
+        color: 0xcbe4ff,
         transparent: true,
-        opacity: 0.58,
+        opacity: 0.42,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
       }),
@@ -883,13 +482,12 @@ export class Atlas3DEngine {
     transition: 'none' | 'dive' | 'ascend',
   ) {
     this.transitioning = false
-    const pal = BIOME_PALETTES[biome]
+    const pal = SKY_PALETTES[biome]
     this.skyATarget.setHex(pal.skyA)
     this.skyBTarget.setHex(pal.skyB)
-    this.accentTarget.setHex(pal.emissive)
+    this.accentTarget.setHex(pal.accent)
     this.cloudATarget.setHex(pal.cloudA)
     this.cloudBTarget.setHex(pal.cloudB)
-    this.centerLight.color.setHex(pal.emissive)
 
     this.clearGroup(this.sitesGroup)
     this.clearGroup(this.edgesGroup)
@@ -901,7 +499,9 @@ export class Atlas3DEngine {
     this.syncHoverState()
 
     sites.forEach((site, idx) => {
-      const record = site.terrain ? this.createContinentRecord(site, idx) : this.createCrystalRecord(site, idx)
+      const record = site.terrain
+        ? this.createModularContinentRecord(site, idx)
+        : this.createConstellationNodeRecord(site, idx)
       this.siteRecords.set(site.id, record)
       this.sitesGroup.add(record.root)
       this.hitMeshes.push(record.hitMesh)
@@ -917,7 +517,7 @@ export class Atlas3DEngine {
     if (sites.length > 0) {
       let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
       for (const s of sites) {
-        const pad = s.terrain ? 4.4 : 2.1
+        const pad = s.terrain ? 4.2 : 2.2
         minX = Math.min(minX, s.x - pad)
         maxX = Math.max(maxX, s.x + pad)
         minZ = Math.min(minZ, s.z - pad)
@@ -929,7 +529,7 @@ export class Atlas3DEngine {
       const spanZ = Math.max(8, maxZ - minZ)
       const span = Math.max(spanX * 0.72, spanZ * 0.96)
       this.defaultPan.set(cx, 0, cz)
-      this.defaultDistance = THREE.MathUtils.clamp(span * 1.24, 13.5, 32)
+      this.defaultDistance = THREE.MathUtils.clamp(span * 1.24, 13.5, 31)
 
       if (transition !== 'none') {
         this.worldEnterTime = this.clock.elapsedTime
@@ -938,14 +538,12 @@ export class Atlas3DEngine {
         this.distanceTarget = this.defaultDistance
         this.azimuthTarget = 0
         this.polarTarget = 0.84
-        // Cinematic arrival swoop
-        this.distanceCurrent = transition === 'dive' ? this.defaultDistance * 1.38 : this.defaultDistance * 0.72
+        this.distanceCurrent = transition === 'dive' ? this.defaultDistance * 1.32 : this.defaultDistance * 0.76
       }
     }
   }
 
-  private createContinentRecord(site: Atlas3DSiteInput, index: number): SiteObjectRecord {
-    const pal = BIOME_PALETTES[site.biome]
+  private createModularContinentRecord(site: Atlas3DSiteInput, index: number): SiteObjectRecord {
     const seed = hashSeed(site.id + ':' + site.biome)
     const root = new THREE.Group()
     root.position.set(site.x, 0, site.z)
@@ -953,70 +551,48 @@ export class Atlas3DEngine {
     const visualGroup = new THREE.Group()
     root.add(visualGroup)
 
-    const { topGeo, cliffGeo, rimPoints } = buildSculptedBiomeTerrain(site.biome, seed, pal, site.status)
-    visualGroup.add(new THREE.Mesh(
-      topGeo,
-      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.58, metalness: 0.14, flatShading: true }),
-    ))
-    visualGroup.add(new THREE.Mesh(
-      cliffGeo,
-      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86, metalness: 0.08, flatShading: true }),
-    ))
+    const built = buildModularContinent(seed, site.biome, site.status, this.cloudTex, this.glowTex, site.recipe)
+    visualGroup.add(built.group)
 
-    // Luminous shoreline rim
-    const rimColor = site.weakCount > 0 ? 0xf59e0b : site.status === 'complete' ? 0x34d399 : pal.coast
-    visualGroup.add(new THREE.LineLoop(
-      new THREE.BufferGeometry().setFromPoints(rimPoints),
-      new THREE.LineBasicMaterial({ color: rimColor, transparent: true, opacity: site.status === 'unseen' ? 0.45 : 0.92 }),
-    ))
-
-    // Sculpted biome landmarks + satellite floating islets
-    const { group: details, spinner, spinner2, orbiters } = buildBiomeDetailsAndLandmarks(site.biome, seed, pal, site.status)
-    visualGroup.add(details)
-
-    // Recommended quest beacon beam
-    let beacon: THREE.Mesh | undefined
+    let beaconSprite: THREE.Sprite | undefined
     if (site.next) {
-      beacon = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.18, 0.72, 6.2, 20, 1, true),
-        new THREE.MeshBasicMaterial({
-          color: pal.emissive,
-          transparent: true,
-          opacity: 0.18,
-          side: THREE.DoubleSide,
-          depthWrite: false,
-          blending: THREE.AdditiveBlending,
-        }),
-      )
-      beacon.position.y = 3.8
-      visualGroup.add(beacon)
+      beaconSprite = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: this.beaconTex,
+        color: KIT_PALETTES[site.biome].accent,
+        transparent: true,
+        opacity: 0.36,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }))
+      beaconSprite.position.set(0, 3.8, 0)
+      beaconSprite.scale.set(1.9, 5.2, 1)
+      visualGroup.add(beaconSprite)
     }
 
-    // 3D Fog of War billowing cloud veil for unseen continents
     let fogGroup: THREE.Group | undefined
     if (site.status === 'unseen') {
       fogGroup = new THREE.Group()
       const rng = mulberry32(seed ^ 0x9999)
-      for (let i = 0; i < 6; i++) {
-        const angle = (i / 6) * Math.PI * 2 + rng() * 0.4
-        const dist = 0.8 + rng() * 1.6
+      for (let i = 0; i < 4; i++) {
+        const angle = (i / 4) * Math.PI * 2 + rng() * 0.4
+        const dist = 1.0 + rng() * 1.2
         const puff = new THREE.Sprite(new THREE.SpriteMaterial({
           map: this.cloudTex,
-          color: 0xa5c4e8,
+          color: 0xa2bddc,
           transparent: true,
-          opacity: 0.34,
+          opacity: 0.26,
           depthWrite: false,
         }))
-        puff.position.set(Math.cos(angle) * dist, 1.65 + rng() * 0.6, Math.sin(angle) * dist)
-        const sc = 3.2 + rng() * 1.5
-        puff.scale.set(sc, sc * 0.62, 1)
+        puff.position.set(Math.cos(angle) * dist, 1.45 + rng() * 0.5, Math.sin(angle) * dist)
+        const sc = 2.8 + rng() * 1.0
+        puff.scale.set(sc, sc * 0.58, 1)
         fogGroup.add(puff)
       }
       visualGroup.add(fogGroup)
     }
 
     const hitMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(3.85, 3.2, 4.4, 16),
+      new THREE.CylinderGeometry(3.6, 3.0, 4.4, 16),
       new THREE.MeshBasicMaterial({ visible: false }),
     )
     hitMesh.position.y = 0.6
@@ -1028,11 +604,10 @@ export class Atlas3DEngine {
       root,
       visualGroup,
       hitMesh,
-      spinner,
-      spinner2,
-      orbiters,
+      spinners: built.spinners,
+      orbiters: built.orbiters,
       fogGroup,
-      beacon,
+      beaconSprite,
       phase: (seed % 1000) / 100,
       labelOffsetY: -1.45,
       currentLift: 0,
@@ -1040,8 +615,12 @@ export class Atlas3DEngine {
     }
   }
 
-  private createCrystalRecord(site: Atlas3DSiteInput, index: number): SiteObjectRecord {
-    const pal = BIOME_PALETTES[site.biome]
+  /**
+   * Precision Constellation Astrolabe Node (Honkai: Star Rail / Observatory aesthetic):
+   * Warm restrained pearl star-core + ultra-fine horizontal metallic astrolabe rings with cardinal ticks.
+   * ZERO overexposure, ZERO vertical clipping!
+   */
+  private createConstellationNodeRecord(site: Atlas3DSiteInput, index: number): SiteObjectRecord {
     const seed = hashSeed(site.id)
     const root = new THREE.Group()
     root.position.set(site.x, 0, site.z)
@@ -1049,98 +628,104 @@ export class Atlas3DEngine {
     const visualGroup = new THREE.Group()
     root.add(visualGroup)
 
-    const colorHex = site.status === 'complete' ? 0x34d399
-      : site.status === 'explored' ? 0x67e8f9
-      : site.status === 'active' ? 0x60a5fa
-      : 0x94b2d6
-    const emissiveHex = site.status === 'complete' ? 0x10b981
-      : site.status === 'explored' ? 0x22d3ee
-      : site.status === 'active' ? 0x38bdf8
-      : pal.emissive
+    const coreColor = site.status === 'complete' ? 0x34d399
+      : site.status === 'explored' ? 0x7dd3fc
+      : site.status === 'active' ? 0x93c5fd
+      : 0x94a8c4
+    const metalColor = site.weakCount > 0 ? 0xeab354 : site.status === 'complete' ? 0x6ee7b7 : 0xd6c396
 
-    // Translucent glass-like outer crystal + brilliant luminous inner core (pops with UnrealBloomPass!)
-    const crystalGroup = new THREE.Group()
-    crystalGroup.position.y = 1.45
-
-    const outerCrystal = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.86, 0),
+    // 1. Warm restrained luminous star-core sphere (NEVER blown out white)
+    const core = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(0.42, 2),
       new THREE.MeshStandardMaterial({
-        color: colorHex,
-        emissive: emissiveHex,
-        emissiveIntensity: site.status === 'unseen' ? 0.45 : site.status === 'complete' ? 1.65 : 1.15,
-        roughness: 0.12,
-        metalness: 0.35,
-        transparent: true,
-        opacity: 0.88,
-        flatShading: true,
+        color: coreColor,
+        emissive: coreColor,
+        emissiveIntensity: site.status === 'unseen' ? 0.25 : site.status === 'complete' ? 0.72 : 0.52,
+        roughness: 0.22,
+        metalness: 0.25,
       }),
     )
-    outerCrystal.scale.set(0.68, 1.5, 0.68)
-    crystalGroup.add(outerCrystal)
+    core.position.y = 0.65
+    visualGroup.add(core)
 
-    const innerCore = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.36, 0),
-      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: site.status === 'unseen' ? 0.45 : 0.9 }),
-    )
-    innerCore.scale.set(0.6, 1.4, 0.6)
-    crystalGroup.add(innerCore)
-    visualGroup.add(crystalGroup)
+    // Soft velvety aura sprite around star-core
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: this.haloTex,
+      color: coreColor,
+      transparent: true,
+      opacity: site.status === 'unseen' ? 0.24 : 0.48,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }))
+    halo.position.y = 0.65
+    halo.scale.set(2.4, 2.4, 1)
+    visualGroup.add(halo)
 
-    // Floating runic sanctuary pedestal (not a harsh black lump)
-    const baseStone = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.85, 0.55, 0.42, 8),
-      new THREE.MeshStandardMaterial({ color: pal.cliff, roughness: 0.55, metalness: 0.35, flatShading: true }),
-    )
-    baseStone.position.y = -0.05
-    visualGroup.add(baseStone)
+    // 2. Precision metallic astrolabe rings strictly in the horizontal XZ plane (rotate ONLY around Z!)
+    const metalMat = new THREE.MeshStandardMaterial({
+      color: metalColor,
+      emissive: metalColor,
+      emissiveIntensity: 0.16,
+      roughness: 0.28,
+      metalness: 0.85,
+    })
 
-    const baseRing = new THREE.Mesh(
-      new THREE.TorusGeometry(1.18, 0.045, 8, 40),
+    const innerRingGroup = new THREE.Group()
+    innerRingGroup.position.y = 0.65
+    innerRingGroup.rotation.x = Math.PI / 2
+    innerRingGroup.add(new THREE.Mesh(new THREE.TorusGeometry(0.82, 0.022, 8, 56), metalMat))
+    // 4 precision cardinal dial ticks
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2
+      const tick = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.025, 0.02), metalMat)
+      tick.position.set(Math.cos(a) * 0.82, Math.sin(a) * 0.82, 0)
+      tick.rotation.z = a
+      innerRingGroup.add(tick)
+    }
+    visualGroup.add(innerRingGroup)
+
+    const outerRingGroup = new THREE.Group()
+    outerRingGroup.position.y = 0.65
+    outerRingGroup.rotation.x = Math.PI / 2
+    outerRingGroup.add(new THREE.Mesh(
+      new THREE.TorusGeometry(1.22, 0.016, 8, 64),
       new THREE.MeshBasicMaterial({
-        color: site.weakCount > 0 ? 0xf59e0b : colorHex,
+        color: site.weakCount > 0 ? 0xf59e0b : coreColor,
         transparent: true,
-        opacity: site.status === 'unseen' ? 0.5 : 0.92,
+        opacity: site.status === 'unseen' ? 0.3 : 0.62,
       }),
-    )
-    baseRing.rotation.x = Math.PI / 2
-    baseRing.position.y = 0.12
-    visualGroup.add(baseRing)
+    ))
+    // 12 fine astronomical degree ticks around outer ring
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2
+      const dot = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.018, 0.015), metalMat)
+      dot.position.set(Math.cos(a) * 1.22, Math.sin(a) * 1.22, 0)
+      dot.rotation.z = a
+      outerRingGroup.add(dot)
+    }
+    visualGroup.add(outerRingGroup)
 
-    const outerRune = new THREE.Mesh(
-      new THREE.TorusGeometry(1.52, 0.025, 6, 40),
-      new THREE.MeshBasicMaterial({
-        color: site.weakCount > 0 ? 0xf59e0b : emissiveHex,
-        transparent: true,
-        opacity: site.status === 'complete' || site.weakCount > 0 ? 0.85 : 0.38,
-      }),
-    )
-    outerRune.rotation.x = Math.PI / 2
-    outerRune.position.y = 0.22
-    visualGroup.add(outerRune)
-
-    // Recommended quest sky-beacon
-    let beacon: THREE.Mesh | undefined
+    // Soft upward-feathered light-veil for recommended next stop (ZERO flat cut top)
+    let beaconSprite: THREE.Sprite | undefined
     if (site.next) {
-      beacon = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.14, 0.55, 5.4, 18, 1, true),
-        new THREE.MeshBasicMaterial({
-          color: 0x7dd3fc,
-          transparent: true,
-          opacity: 0.22,
-          side: THREE.DoubleSide,
-          depthWrite: false,
-          blending: THREE.AdditiveBlending,
-        }),
-      )
-      beacon.position.y = 3.1
-      visualGroup.add(beacon)
+      beaconSprite = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: this.beaconTex,
+        color: 0x7dd3fc,
+        transparent: true,
+        opacity: 0.38,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }))
+      beaconSprite.position.set(0, 2.75, 0)
+      beaconSprite.scale.set(1.3, 4.0, 1)
+      visualGroup.add(beaconSprite)
     }
 
     const hitMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.65, 1.65, 3.2, 12),
+      new THREE.CylinderGeometry(1.45, 1.45, 2.4, 16),
       new THREE.MeshBasicMaterial({ visible: false }),
     )
-    hitMesh.position.y = 1.15
+    hitMesh.position.y = 0.7
     hitMesh.userData.siteId = site.id
     root.add(hitMesh)
 
@@ -1149,29 +734,32 @@ export class Atlas3DEngine {
       root,
       visualGroup,
       hitMesh,
-      spinner: crystalGroup,
-      spinner2: outerRune,
+      // Strictly rotate horizontal rings around their local Z axis (flat spin, ZERO vertical clipping!)
+      spinners: [
+        { obj: innerRingGroup, axis: 'z', speed: 0.28 },
+        { obj: outerRingGroup, axis: 'z', speed: -0.16 },
+      ],
       orbiters: [],
-      beacon,
+      beaconSprite,
       phase: (seed % 1000) / 100,
-      labelOffsetY: -0.7,
+      labelOffsetY: -0.45,
       currentLift: 0,
       riseDelay: index * 0.05,
     }
   }
 
   private createEdgeRecord(edge: Atlas3DEdgeInput, src: Atlas3DSiteInput, dst: Atlas3DSiteInput): EdgeObjectRecord {
-    const start = new THREE.Vector3(src.x, src.terrain ? 0.55 : 0.55, src.z)
-    const end = new THREE.Vector3(dst.x, dst.terrain ? 0.55 : 0.55, dst.z)
+    const start = new THREE.Vector3(src.x, src.terrain ? 0.35 : 0.65, src.z)
+    const end = new THREE.Vector3(dst.x, dst.terrain ? 0.35 : 0.65, dst.z)
     const dist = start.distanceTo(end)
     const mid = start.clone().lerp(end, 0.5)
-    mid.y += Math.min(4.2, Math.max(1.4, dist * 0.24))
+    mid.y += src.terrain ? Math.min(3.5, Math.max(1.2, dist * 0.2)) : Math.min(1.6, Math.max(0.45, dist * 0.1))
 
     const curve = new THREE.QuadraticBezierCurve3(start, mid, end)
-    const tubeGeo = new THREE.TubeGeometry(curve, 36, edge.recommended ? 0.065 : 0.04, 6, false)
-    const baseOpacity = edge.recommended ? 0.7 : 0.3
+    const tubeGeo = new THREE.TubeGeometry(curve, 36, edge.recommended ? 0.036 : 0.022, 6, false)
+    const baseOpacity = edge.recommended ? 0.62 : 0.28
     const tubeMat = new THREE.MeshBasicMaterial({
-      color: edge.recommended ? 0x93c5fd : 0x6488b8,
+      color: edge.recommended ? 0x93c5fd : 0x7292bf,
       transparent: true,
       opacity: baseOpacity,
       depthWrite: false,
@@ -1179,19 +767,19 @@ export class Atlas3DEngine {
     })
     this.edgesGroup.add(new THREE.Mesh(tubeGeo, tubeMat))
 
-    const orbs: { mesh: THREE.Mesh; offset: number }[] = []
+    const orbs: { mesh: THREE.Sprite; offset: number }[] = []
     const orbCount = edge.recommended ? 3 : 2
     for (let i = 0; i < orbCount; i++) {
-      const orb = new THREE.Mesh(
-        new THREE.SphereGeometry(edge.recommended ? 0.14 : 0.1, 8, 8),
-        new THREE.MeshBasicMaterial({
-          color: 0xe0f2fe,
-          transparent: true,
-          opacity: edge.recommended ? 0.95 : 0.78,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        }),
-      )
+      const orb = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: this.glowTex,
+        color: edge.recommended ? 0xe0f2fe : 0x93c5fd,
+        transparent: true,
+        opacity: edge.recommended ? 0.85 : 0.6,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }))
+      const sz = edge.recommended ? 0.38 : 0.28
+      orb.scale.set(sz, sz, 1)
       this.edgesGroup.add(orb)
       orbs.push({ mesh: orb, offset: i / orbCount })
     }
@@ -1224,7 +812,7 @@ export class Atlas3DEngine {
   }
 
   public zoomBy(delta: number) {
-    this.distanceTarget = THREE.MathUtils.clamp(this.distanceTarget + delta, 8.5, 44)
+    this.distanceTarget = THREE.MathUtils.clamp(this.distanceTarget + delta, 8.5, 42)
   }
 
   public resetView() {
@@ -1257,7 +845,7 @@ export class Atlas3DEngine {
       return
     }
     this.transitioning = true
-    this.distanceTarget = Math.min(42, this.distanceCurrent * 1.48)
+    this.distanceTarget = Math.min(40, this.distanceCurrent * 1.44)
     window.setTimeout(() => {
       if (!this.disposed) {
         this.transitioning = false
@@ -1276,7 +864,7 @@ export class Atlas3DEngine {
     this.distanceTarget = Math.min(this.distanceTarget, 12.5)
     window.setTimeout(() => {
       if (!this.disposed) onDone()
-    }, 160)
+    }, 150)
   }
 
   private updateRayHover(clientX: number, clientY: number) {
@@ -1329,8 +917,8 @@ export class Atlas3DEngine {
         this.panTarget.x = THREE.MathUtils.clamp(this.panTarget.x + (-dx * cos - dy * sin) * panScale, -32, 32)
         this.panTarget.z = THREE.MathUtils.clamp(this.panTarget.z + (dx * sin - dy * cos) * panScale, -28, 28)
       } else if (this.dragging === 'orbit') {
-        this.azimuthTarget -= dx * 0.0065
-        this.polarTarget = THREE.MathUtils.clamp(this.polarTarget - dy * 0.0055, 0.44, 1.2)
+        this.azimuthTarget -= dx * 0.006
+        this.polarTarget = THREE.MathUtils.clamp(this.polarTarget - dy * 0.005, 0.45, 1.18)
       }
     }
 
@@ -1400,7 +988,6 @@ export class Atlas3DEngine {
     const t = this.clock.elapsedTime
     const damp = 1 - Math.exp(-8.5 * dt)
 
-    // Smooth camera damping
     this.panCurrent.lerp(this.panTarget, damp)
     this.distanceCurrent = THREE.MathUtils.lerp(this.distanceCurrent, this.distanceTarget, damp)
     this.azimuthCurrent = THREE.MathUtils.lerp(this.azimuthCurrent, this.azimuthTarget, damp)
@@ -1415,7 +1002,6 @@ export class Atlas3DEngine {
     )
     this.camera.lookAt(this.panCurrent)
 
-    // Smooth shader biome color transitions
     const colorDamp = 1 - Math.exp(-3.2 * dt)
     this.skyACurrent.lerp(this.skyATarget, colorDamp)
     this.skyBCurrent.lerp(this.skyBTarget, colorDamp)
@@ -1431,14 +1017,12 @@ export class Atlas3DEngine {
     this.cloudSeaMat.uniforms.uTime.value = this.reducedMotion ? 0 : t
     this.cloudSeaMat.uniforms.uCloudA.value.copy(this.cloudACurrent)
     this.cloudSeaMat.uniforms.uCloudB.value.copy(this.cloudBCurrent)
-    if (this.scene.fog instanceof THREE.FogExp2) this.scene.fog.color.copy(this.skyACurrent)
 
     if (!this.reducedMotion) {
       if (this.deepStars) this.deepStars.rotation.y = t * 0.004
-      if (this.stardustPoints) this.stardustPoints.rotation.y = -t * 0.012
+      if (this.stardustPoints) this.stardustPoints.rotation.y = -t * 0.011
     }
 
-    // Animate continents, crystals, satellite islets, rise-in arrival & project labels
     const width = this.container.clientWidth
     const height = this.container.clientHeight
     const proj = new THREE.Vector3()
@@ -1450,43 +1034,30 @@ export class Atlas3DEngine {
       const isFocus = this.activeHoverId === rec.input.id
       const isNeighbor = this.activeHoverId !== null && this.connectedIds.has(rec.input.id)
 
-      // Smooth rise-in animation when entering a new layer
-      const rawRise = this.reducedMotion ? 1 : THREE.MathUtils.clamp((sinceEnter - rec.riseDelay) / 0.48, 0, 1)
+      const rawRise = this.reducedMotion ? 1 : THREE.MathUtils.clamp((sinceEnter - rec.riseDelay) / 0.45, 0, 1)
       const riseEase = 1 - Math.pow(1 - rawRise, 3)
-      const riseOffsetY = (1 - riseEase) * -2.8
-      const riseScale = 0.72 + 0.28 * riseEase
+      const riseOffsetY = (1 - riseEase) * -2.2
+      const riseScale = 0.76 + 0.24 * riseEase
       rec.visualGroup.scale.setScalar(riseScale)
 
-      const targetLift = isFocus ? 0.62 : isNeighbor ? 0.2 : 0
+      const targetLift = isFocus ? 0.52 : isNeighbor ? 0.16 : 0
       rec.currentLift = THREE.MathUtils.lerp(rec.currentLift, targetLift, damp)
-      const bob = this.reducedMotion ? 0 : Math.sin(t * 0.92 + rec.phase) * (rec.input.terrain ? 0.14 : 0.17)
+      const bob = this.reducedMotion ? 0 : Math.sin(t * 0.9 + rec.phase) * (rec.input.terrain ? 0.12 : 0.14)
       rec.visualGroup.position.y = riseOffsetY + rec.currentLift + bob
 
       if (!this.reducedMotion) {
-        if (rec.spinner) {
-          rec.spinner.rotation.y += dt * (rec.input.terrain ? 0.55 : 0.95)
-          if (rec.input.biome === 'astral' && rec.input.terrain) rec.spinner.rotation.x += dt * 0.28
+        for (const s of rec.spinners) s.obj.rotation[s.axis] += dt * s.speed
+        for (const o of rec.orbiters) {
+          const a = o.angle + t * o.speed
+          o.obj.position.set(Math.cos(a) * o.radius, o.y + Math.sin(t * 1.1 + a) * 0.12, Math.sin(a) * o.radius)
         }
-        if (rec.spinner2) {
-          rec.spinner2.rotation.z -= dt * 0.42
-          rec.spinner2.rotation.y -= dt * 0.35
-        }
-        if (rec.fogGroup) rec.fogGroup.rotation.y = t * 0.07 + rec.phase
-        for (const orb of rec.orbiters) {
-          const a = orb.angle + t * orb.speed
-          orb.mesh.position.set(
-            Math.cos(a) * orb.radius,
-            orb.y + Math.sin(t * 1.1 + a) * 0.14,
-            Math.sin(a) * orb.radius,
-          )
-          orb.mesh.rotation.y += dt * 0.25
-        }
+        if (rec.fogGroup) rec.fogGroup.rotation.y = t * 0.06 + rec.phase
       }
-      if (rec.beacon) {
-        ;(rec.beacon.material as THREE.MeshBasicMaterial).opacity = 0.16 + Math.sin(t * 2.2 + rec.phase) * 0.07
+      if (rec.beaconSprite) {
+        rec.beaconSprite.material.opacity = 0.3 + Math.sin(t * 2.0 + rec.phase) * 0.08
       }
 
-      worldAnchor.set(rec.input.x, rec.labelOffsetY + rec.currentLift * 0.5 + riseOffsetY, rec.input.z + (rec.input.terrain ? 2.45 : 1.15))
+      worldAnchor.set(rec.input.x, rec.labelOffsetY + rec.currentLift * 0.4 + riseOffsetY, rec.input.z + (rec.input.terrain ? 2.15 : 1.05))
       const camDist = this.camera.position.distanceTo(worldAnchor)
       const distScale = THREE.MathUtils.clamp(21 / Math.max(10, camDist), 0.78, 1.08)
 
@@ -1505,12 +1076,12 @@ export class Atlas3DEngine {
     for (const edge of this.edgeRecords) {
       const isHot = this.activeHoverId !== null && this.connectedEdgeIds.has(edge.input.id)
       const isDim = this.activeHoverId !== null && !isHot
-      const targetOp = isHot ? 0.95 : isDim ? 0.08 : edge.baseOpacity
+      const targetOp = isHot ? 0.88 : isDim ? 0.08 : edge.baseOpacity
       edge.currentOpacity = THREE.MathUtils.lerp(edge.currentOpacity, targetOp, damp)
       edge.tubeMat.opacity = edge.currentOpacity
-      edge.tubeMat.color.setHex(isHot ? 0xe0f2fe : edge.input.recommended ? 0x93c5fd : 0x6488b8)
+      edge.tubeMat.color.setHex(isHot ? 0xe0f2fe : edge.input.recommended ? 0x93c5fd : 0x7292bf)
 
-      const speed = isHot ? 0.44 : edge.input.recommended ? 0.28 : 0.16
+      const speed = isHot ? 0.4 : edge.input.recommended ? 0.25 : 0.14
       for (const orb of edge.orbs) {
         const u = (t * speed + orb.offset) % 1
         edge.curve.getPoint(u, orb.mesh.position)
@@ -1552,7 +1123,9 @@ export class Atlas3DEngine {
     this.stardustPoints?.geometry.dispose()
     ;(this.stardustPoints?.material as THREE.Material | undefined)?.dispose()
     this.glowTex.dispose()
+    this.haloTex.dispose()
     this.cloudTex.dispose()
+    this.beaconTex.dispose()
     this.composer.dispose()
     this.renderer.dispose()
     if (this.renderer.domElement.parentNode === this.container) {
