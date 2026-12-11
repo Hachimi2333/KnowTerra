@@ -1,22 +1,23 @@
 import asyncio
 import json
+import logging
 from collections import defaultdict
 from collections.abc import Callable
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import ValidationError
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from .bst import generate_practice, operation_for, walkthrough
 from .chapter_orchestrator import chapter_glossary, chapter_nodes, detect_duplicate_definitions, is_ready
-from .course_images import prepare_course_images, remove_course_images, render_missing_pdf_images
+from .course_images import course_image_key, lesson_image_workspace, prepare_course_images, remove_course_images
 from .documents import MAX_UPLOAD_BYTES, DocumentError, extract_document
 from .example import EXAMPLE_ID
 from .icons import resolve_node_icon
@@ -43,11 +44,13 @@ from .schema import (
     SendMessageRequest,
     SourceRef,
 )
+from .storage import AssetStorageError, LocalAssetStorage, create_asset_storage
 from .store import MaterialRecord, Store
 
 MAX_FILES_PER_PROJECT = 8
 PRACTICE_JOB_SUFFIX = "#practice"
 EXPERIMENT_JOB_SUFFIX = "#experiment"
+logger = logging.getLogger(__name__)
 
 
 def _exploration_overview(definition: ProjectDefinition, progress: dict, weak_counts: dict[str, int]):
@@ -142,6 +145,7 @@ def _tutor_pedagogy(store: Store, project_id: str, node: Node, page_id: str | No
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_environment()
     store = Store(settings.database)
+    asset_storage = create_asset_storage(settings.database.parent / "course-assets")
     asset_tasks: dict[str, asyncio.Task] = {}
     quality_tasks: dict[tuple[str, str], asyncio.Task] = {}
     quality_running: set[tuple[str, str]] = set()
@@ -282,6 +286,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/status")
     def status():
         return {
+            "database_backend": store.backend,
+            "asset_storage_backend": asset_storage.backend,
             "model_configured": settings.configured,
             "fast_model_configured": settings.fast_model_configured,
             "example_id": EXAMPLE_ID,
@@ -316,17 +322,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def project(project_id: str, learner_id: str = Depends(_request_learner)):
         return project_payload(get_project_row(project_id), learner_id)
 
+    def prepare_project_images(project_id, definition, material_records, raw_files):
+        try:
+            prepare_course_images(asset_storage, project_id, definition, material_records, raw_files)
+        except AssetStorageError:
+            # Keep the imported course. The original PDF is available to retry on demand.
+            logger.warning("Could not store rendered course images for project %s", project_id)
+
     @app.delete("/api/projects/{project_id}")
     async def delete_project(project_id: str):
         row = get_project_row(project_id)
         if row["format"] == "example":
             raise HTTPException(422, "演示工程不支持删除。")
         lesson_queue.discard(project_id)
-        store.delete_project(project_id)
+        local_assets = isinstance(asset_storage, LocalAssetStorage)
+        if local_assets:
+            store.delete_project(project_id)
         task = asset_tasks.get(project_id)
         if task:
             await asyncio.shield(task)
-        await run_in_threadpool(remove_course_images, settings.database, project_id)
+        try:
+            await run_in_threadpool(remove_course_images, asset_storage, project_id)
+        except AssetStorageError as error:
+            raise HTTPException(503, "暂时无法清理课件图片，请重试删除。") from error
+        if not local_assets:
+            store.delete_project(project_id)
         return {"deleted": True}
 
     @app.post("/api/projects", status_code=201)
@@ -352,7 +372,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         project_id = await run_in_threadpool(store.create_project, definition, material_records, raw_files)
         if settings.vision:
             await run_in_threadpool(
-                prepare_course_images, settings.database, project_id, definition, material_records, raw_files
+                prepare_project_images, project_id, definition, material_records, raw_files
             )
         return await run_in_threadpool(lambda: project_payload(get_project_row(project_id)))
 
@@ -396,7 +416,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     async def prepare_assets():
                         try:
                             await run_in_threadpool(
-                                prepare_course_images, settings.database, project_id, definition, material_records, raw_files
+                                prepare_project_images, project_id, definition, material_records, raw_files
                             )
                         finally:
                             asset_tasks.pop(project_id, None)
@@ -432,10 +452,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "pages": [page.model_dump() for page in pages],
         }
 
-    def available_page_image(project_id: str, material_id: str, number: int) -> Path | None:
-        assets = (settings.database.parent / "course-assets").resolve()
-        path = (assets / project_id / material_id / f"{number}.png").resolve()
-        return path if path.is_relative_to(assets) and path.is_file() else None
+    def available_page_image(project_id: str, material_id: str, number: int) -> bool:
+        try:
+            return asset_storage.exists(course_image_key(project_id, material_id, number))
+        except ValueError:
+            return False
+        except AssetStorageError as error:
+            raise HTTPException(503, "课件图片存储暂不可用。") from error
 
     @app.get("/api/projects/{project_id}/materials/{material_id}/pages/{number}")
     def material_page(project_id: str, material_id: str, number: int):
@@ -461,10 +484,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         row = store.get_material(project_id, material_id)
         if not row or number not in {page.number for page in store.pages(row)}:
             raise HTTPException(404, "找不到这个课件页。")
-        path = available_page_image(project_id, material_id, number)
-        if path is None:
-            raise HTTPException(404, "这个课件页的原图未导入。")
-        return FileResponse(path, media_type="image/png")
+        key = course_image_key(project_id, material_id, number)
+        try:
+            if isinstance(asset_storage, LocalAssetStorage):
+                if asset_storage.exists(key):
+                    return FileResponse(asset_storage.path(key), media_type="image/png")
+            else:
+                image = asset_storage.get_bytes(key)
+                if image is not None:
+                    return Response(image, media_type="image/png")
+        except ValueError:
+            pass
+        except AssetStorageError as error:
+            raise HTTPException(503, "课件图片存储暂不可用。") from error
+        raise HTTPException(404, "这个课件页的原图未导入。")
 
     def related_titles(definition: ProjectDefinition, node_id: str) -> dict[str, str]:
         linked = {edge.target for edge in definition.edges if edge.source == node_id}
@@ -491,39 +524,44 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         materials = store.list_material_records(project_id)
         if not node.source_refs and materials:
             node.source_refs = [SourceRef(material_id=materials[0].id, page=page) for page in node.source_pages]
-        if settings.vision and row["format"] == "custom":
-            asset_root = settings.database.parent / "course-assets" / project_id
-            for material in materials:
-                if material.format != "pdf":
-                    continue
-                destination = asset_root / material.id
-                missing = {ref.page for ref in node.source_refs
-                           if ref.material_id == material.id and not (destination / f"{ref.page}.png").is_file()}
-                if missing:
-                    data = store.pdf_upload(material.id)
-                    if data is not None:
-                        missing = render_missing_pdf_images(destination, data, missing)
-                    if missing and not settings.scripted_lessons:
-                        pages = "、".join(map(str, sorted(missing)))
-                        detail = "请重试，若仍失败请检查 PDF 渲染服务。" if data is not None else "请重新导入原 PDF，旧工程没有保存原文件。"
-                        raise HTTPException(424, f"缺少「{material.filename}」第 {pages} 页的原图。{detail}")
-        neighbors = related_titles(definition, node_id)
-        try:
-            lesson = generate_lesson(
-                settings, project_id, node, materials, neighbors, evidence_store=store, report_phase=report_phase,
-                separate_practice=operation is not None or settings.scripted_lessons,
-                on_page_ready=report_page, chapter_context={"chapter_glossary": glossary} if glossary else None,
-                hierarchy_context={
-                    "level": node.level,
-                    "ancestors": [ancestor.title for ancestor in ancestors],
-                    "direct_children": [child.title for child in definition.direct_children(node_id)],
-                },
-                neighbor_claims={candidate.id: candidate.lesson.goal for group in definition.regions
-                                 for candidate in group.nodes if candidate.id in neighbors
-                                 and candidate.lesson and candidate.lesson.goal},
-            )
-        except ModelError as error:
-            raise HTTPException(error.status, str(error)) from error
+        with ExitStack() as stack:
+            generation_settings = settings
+            if settings.vision and row["format"] == "custom":
+                pages_by_material = {
+                    material.id: {ref.page for ref in node.source_refs if ref.material_id == material.id}
+                    for material in materials if material.format == "pdf"
+                }
+                try:
+                    database, missing_by_material = stack.enter_context(lesson_image_workspace(
+                        asset_storage, settings.database, project_id, pages_by_material, store.pdf_upload,
+                    ))
+                except AssetStorageError as error:
+                    raise HTTPException(503, "课件图片存储暂不可用。") from error
+                if database != settings.database:
+                    generation_settings = replace(settings, database=database)
+                if missing_by_material and not settings.scripted_lessons:
+                    material = next(item for item in materials if item.id in missing_by_material)
+                    missing, has_pdf = missing_by_material[material.id]
+                    pages = "、".join(map(str, sorted(missing)))
+                    detail = "请重试，若仍失败请检查 PDF 渲染服务。" if has_pdf else "请重新导入原 PDF，旧工程没有保存原文件。"
+                    raise HTTPException(424, f"缺少「{material.filename}」第 {pages} 页的原图。{detail}")
+            neighbors = related_titles(definition, node_id)
+            try:
+                lesson = generate_lesson(
+                    generation_settings, project_id, node, materials, neighbors, evidence_store=store, report_phase=report_phase,
+                    separate_practice=operation is not None or settings.scripted_lessons,
+                    on_page_ready=report_page, chapter_context={"chapter_glossary": glossary} if glossary else None,
+                    hierarchy_context={
+                        "level": node.level,
+                        "ancestors": [ancestor.title for ancestor in ancestors],
+                        "direct_children": [child.title for child in definition.direct_children(node_id)],
+                    },
+                    neighbor_claims={candidate.id: candidate.lesson.goal for group in definition.regions
+                                     for candidate in group.nodes if candidate.id in neighbors
+                                     and candidate.lesson and candidate.lesson.goal},
+                )
+            except ModelError as error:
+                raise HTTPException(error.status, str(error)) from error
         if operation:
             for page in lesson.pages:
                 page.blocks = [block for block in page.blocks if not isinstance(block, (PredictionBlock, BinaryTraversalBlock))]

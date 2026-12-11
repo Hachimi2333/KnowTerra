@@ -1,7 +1,11 @@
 import json
+import os
+import re
 import sqlite3
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 from uuid import uuid4
 
@@ -53,6 +57,114 @@ _WRONG_ANSWERS = """
 """
 
 
+# Only unquoted SQL tokens are rewritten. App SQL uses TEXT for serialized JSON and UTC dates.
+_SQL_TOKEN = re.compile(
+    r"(?P<literal>'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|(?P<dollar>\$(?:[A-Za-z_]\w*)?\$).*?(?P=dollar)"
+    r"|--[^\n]*|/\*.*?\*/)|(?P<named>(?<!:):[a-zA-Z_]\w*)|(?P<q>\?)"
+    r"|(?P<word>\b(?:BLOB|rowid|CURRENT_TIMESTAMP)\b)",
+    re.IGNORECASE | re.DOTALL,
+)
+_PG_SQL_WORDS = {
+    "blob": "BYTEA",
+    "rowid": "kt_order",
+    "current_timestamp": "to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')",
+}
+_PG_ORDERED_TABLES = {"projects", "materials", "lesson_jobs", "lesson_attempts", "chat_sessions", "chat_messages"}
+_PG_CONFLICT_KEYS = {
+    "projects": ("id",), "materials": ("id",), "progress": ("project_id", "node_id"),
+    "learner_progress": ("project_id", "node_id", "learner_id"), "material_uploads": ("material_id",),
+    "lesson_jobs": ("project_id", "node_id"), "lesson_evidence": ("project_id", "node_id"),
+    "lesson_cache": ("fingerprint",), "chat_sessions": ("id",), "chat_messages": ("id",),
+}
+
+
+def _postgres_sql(sql: str, *, bindings: bool = True) -> str:
+    # psycopg requires literal percent signs to be escaped when parameters are supplied.
+    if bindings:
+        sql = sql.replace("%", "%%")
+
+    def convert(match):
+        if match["q"]:
+            return "%s"
+        if match["named"]:
+            return "%(" + match["named"][1:] + ")s"
+        if match["word"]:
+            return _PG_SQL_WORDS[match["word"].lower()]
+        return match[0]
+
+    statement = _SQL_TOKEN.sub(convert, sql)
+    ignore = re.match(r"\s*INSERT OR IGNORE\b", statement, re.IGNORECASE)
+    if ignore:
+        return "INSERT" + statement[ignore.end():].rstrip().removesuffix(";") + " ON CONFLICT DO NOTHING"
+    replace = re.match(r"\s*INSERT OR REPLACE INTO (\w+)\s*\(([^)]+)\)", statement, re.IGNORECASE)
+    if replace:
+        table = replace[1].lower()
+        keys = _PG_CONFLICT_KEYS[table]
+        columns = [column.strip() for column in replace[2].split(",")]
+        if not all(key in columns for key in keys):
+            raise ValueError("PostgreSQL replacement requires all conflict key columns")
+        updates = ", ".join(f"{column} = excluded.{column}" for column in columns if column not in keys)
+        action = "DO UPDATE SET " + updates if updates else "DO NOTHING"
+        return ("INSERT INTO " + statement[replace.start(1):].rstrip().removesuffix(";")
+                + f" ON CONFLICT ({', '.join(keys)}) {action}")
+    return statement
+
+
+def _postgres_schema(sql: str) -> str:
+    def add_order(match):
+        table = match[1]
+        return match[0] + ("kt_order BIGSERIAL NOT NULL," if table in _PG_ORDERED_TABLES else "")
+    sql = re.sub(r"CREATE TABLE IF NOT EXISTS (\w+) \(", add_order, sql)
+    sql = sql.replace("id INTEGER PRIMARY KEY", "id BIGSERIAL PRIMARY KEY")
+    return sql.replace("retry_at REAL", "retry_at DOUBLE PRECISION")
+
+
+def _postgres_params(parameters):
+    # SQLite stores the application's boolean progress flags as 0/1 in INTEGER columns.
+    if isinstance(parameters, dict):
+        return {key: int(value) if isinstance(value, bool) else value for key, value in parameters.items()}
+    return tuple(int(value) if isinstance(value, bool) else value for value in parameters)
+
+
+class _PostgresConnection:
+    def __init__(self, connection):
+        self._connection = connection
+
+    def execute(self, sql, parameters=None):
+        statement = _postgres_sql(sql, bindings=parameters is not None)
+        return self._connection.execute(statement, None if parameters is None else _postgres_params(parameters))
+
+    def executemany(self, sql, parameters):
+        with self._connection.cursor() as cursor:
+            cursor.executemany(_postgres_sql(sql), map(_postgres_params, parameters))
+
+    def executescript(self, schema):
+        # The schema contains only fixed DDL with one statement per semicolon.
+        for statement in _postgres_schema(schema).split(";"):
+            if statement.strip():
+                self.execute(statement)
+
+
+def _decode_attempt(raw: str):
+    try:
+        result = json.loads(raw)
+    except (TypeError, ValueError):
+        return 0, []
+    if isinstance(result, dict):
+        answers = result.get("answers")
+        return result.get("revision") or 0, answers if isinstance(answers, list) else []
+    return 0, result if isinstance(result, list) else []
+
+
+def _wrong_options(answers):
+    return ((index, answer) for index, answer in enumerate(answers)
+            if isinstance(answer, dict) and answer.get("correct") is False)
+
+
+def _mistake_text(value) -> str:
+    return "" if value is None else str(value).strip(" ")
+
+
 @dataclass(frozen=True)
 class MaterialRecord:
     id: str
@@ -62,11 +174,35 @@ class MaterialRecord:
 
 
 class Store:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, database_url: str | None = None):
         self.path = path
+        self._database_url = (os.environ.get("KNOWTERRA_DATABASE_URL", "") if database_url is None
+                              else database_url).strip()
+        if self._database_url and not self._database_url.startswith(("postgres://", "postgresql://")):
+            raise ValueError("KNOWTERRA_DATABASE_URL must use postgres:// or postgresql://")
+        self.backend = "postgresql" if self._database_url else "sqlite"
+
+    @contextmanager
+    def _postgres_connection(self):
+        try:
+            import psycopg
+            from psycopg.rows import dict_row
+        except ImportError:
+            raise RuntimeError("Install PostgreSQL support with: pip install -r backend/requirements.txt") from None
+        try:
+            connection = psycopg.connect(self._database_url, row_factory=dict_row, connect_timeout=10,
+                                         prepare_threshold=None)
+        except psycopg.OperationalError:
+            raise RuntimeError("PostgreSQL connection failed. Check the database endpoint, credentials and TLS.") from None
+        with connection:
+            yield _PostgresConnection(connection)
 
     @contextmanager
     def connection(self):
+        if self.backend == "postgresql":
+            with self._postgres_connection() as db:
+                yield db
+            return
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys = ON")
@@ -77,10 +213,15 @@ class Store:
             db.close()
 
     def initialize(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if self.backend == "sqlite":
+            self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connection() as db:
-            db.execute("PRAGMA journal_mode = WAL")
-            self._migrate_legacy_tables(db)
+            if self.backend == "sqlite":
+                db.execute("PRAGMA journal_mode = WAL")
+                self._migrate_legacy_tables(db)
+            else:
+                # Serialize shared-schema creation when several replicas start at once.
+                db.execute("SELECT pg_advisory_xact_lock(824078239)")
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS projects (
                     id TEXT PRIMARY KEY,
@@ -180,17 +321,20 @@ class Store:
                     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
             """)
-            db.execute("BEGIN IMMEDIATE")
-            if "learner_id" not in self._table_columns(db, "lesson_attempts"):
-                db.execute("ALTER TABLE lesson_attempts ADD COLUMN learner_id TEXT NOT NULL DEFAULT 'default'")
+            if self.backend == "sqlite":
+                db.execute("BEGIN IMMEDIATE")
+                if "learner_id" not in self._table_columns(db, "lesson_attempts"):
+                    db.execute("ALTER TABLE lesson_attempts ADD COLUMN learner_id TEXT NOT NULL DEFAULT 'default'")
+                job_columns = self._table_columns(db, "lesson_jobs")
+                if "retries" not in job_columns:
+                    db.execute("ALTER TABLE lesson_jobs ADD COLUMN retries INTEGER NOT NULL DEFAULT 0")
+                if "retry_at" not in job_columns:
+                    db.execute("ALTER TABLE lesson_jobs ADD COLUMN retry_at REAL NOT NULL DEFAULT 0")
+                self._import_legacy_rows(db)
+            else:
+                db.execute("ALTER TABLE lesson_attempts ADD COLUMN IF NOT EXISTS learner_id TEXT NOT NULL DEFAULT 'default'")
             db.execute("""CREATE INDEX IF NOT EXISTS lesson_attempts_by_learner
                           ON lesson_attempts(project_id, learner_id, node_id, set_index)""")
-            job_columns = {row["name"] for row in db.execute("PRAGMA table_info(lesson_jobs)")}
-            if "retries" not in job_columns:
-                db.execute("ALTER TABLE lesson_jobs ADD COLUMN retries INTEGER NOT NULL DEFAULT 0")
-            if "retry_at" not in job_columns:
-                db.execute("ALTER TABLE lesson_jobs ADD COLUMN retry_at REAL NOT NULL DEFAULT 0")
-            self._import_legacy_rows(db)
             example = _builtin_project(example_project())
             seeded = self._insert_project(
                 db,
@@ -538,14 +682,15 @@ class Store:
         scope = " AND learner_id = ?" if learner else ""
         values = ", ?" if learner else ""
         explored = action == "mark" or correct
+        greatest = "GREATEST" if self.backend == "postgresql" else "MAX"
         db.execute(f"""
             INSERT INTO {table} (project_id, node_id, explored, mastered, attempts, selected_option{key})
             VALUES (?, ?, ?, ?, ?, ?{values})
             ON CONFLICT(project_id, node_id{key}) DO UPDATE SET
-                explored = MAX({table}.explored, excluded.explored),
-                mastered = MAX({table}.mastered, excluded.mastered),
+                explored = {greatest}({table}.explored, excluded.explored),
+                mastered = {greatest}({table}.mastered, excluded.mastered),
                 attempts = {table}.attempts + excluded.attempts,
-                selected_option = CASE WHEN {table}.mastered AND NOT excluded.mastered
+                selected_option = CASE WHEN {table}.mastered != 0 AND excluded.mastered = 0
                     THEN {table}.selected_option ELSE COALESCE(excluded.selected_option, {table}.selected_option) END
             """, (project_id, node_id, explored, correct, action == "answer", option, *learner))
         row = db.execute(
@@ -553,8 +698,51 @@ class Store:
         ).fetchone()
         return self.progress_record(row)
 
+    @staticmethod
+    def _pg_attempts(db, project_id, *, learner_id=None, node_id=None, set_index=None):
+        criteria = [("project_id", project_id), ("learner_id", learner_id), ("node_id", node_id), ("set_index", set_index)]
+        where = " AND ".join(f"{column} = ?" for column, value in criteria if value is not None)
+        rows = db.execute(
+            f"SELECT node_id, set_index, result FROM lesson_attempts WHERE {where} ORDER BY rowid DESC",
+            tuple(value for _, value in criteria if value is not None),
+        )
+        for row in rows:
+            revision, answers = _decode_attempt(row["result"])
+            yield row["node_id"], row["set_index"], revision, answers
+
+    def _pg_recent_attempt(self, project_id, node_id, learner_id, revision, *, set_index=None):
+        with self.connection() as db:
+            for _, group, observed, answers in self._pg_attempts(
+                db, project_id, learner_id=learner_id, node_id=node_id, set_index=set_index,
+            ):
+                expected = revision if set_index is not None or group == 0 else 0
+                if observed == expected:
+                    return answers
+        return None
+
+    def _pg_class_mistakes(self, db, project_id):
+        wrong_counts = Counter()
+        hints = Counter()
+        for node, _, _, answers in self._pg_attempts(db, project_id):
+            for _, answer in _wrong_options(answers):
+                wrong_counts[node] += 1
+                hint = _mistake_text(answer.get("hint")) or _mistake_text(answer.get("explanation"))
+                if hint:
+                    hints[node, answer.get("review_page"), hint] += 1
+        ordered = sorted(hints.items(), key=lambda item: (
+            -item[1], item[0][0], item[0][1] is not None, item[0][1] or "", item[0][2],
+        ))
+        return dict(wrong_counts), [
+            {"node_id": node, "review_page": page, "hint": hint, "count": count}
+            for (node, page, hint), count in ordered
+        ]
+
     def wrong_answer_counts(self, project_id: str, learner_id: str = "default") -> dict[str, int]:
         with self.connection() as db:
+            if self.backend == "postgresql":
+                return dict(Counter(node for node, _, _, answers in self._pg_attempts(
+                    db, project_id, learner_id=learner_id,
+                ) for _ in _wrong_options(answers)))
             rows = db.execute(
                 "SELECT attempt.node_id, count(*) AS count " + _WRONG_ANSWERS
                 + " AND attempt.learner_id = ? GROUP BY attempt.node_id",
@@ -564,6 +752,14 @@ class Store:
 
     def recent_wrong_answers(self, project_id: str, node_id: str, limit: int = 5, learner_id: str = "default") -> list[dict]:
         with self.connection() as db:
+            if self.backend == "postgresql":
+                results = (
+                    {"set_index": group, "revision": revision, "question_index": index, "result": answer}
+                    for _, group, revision, answers in self._pg_attempts(
+                        db, project_id, learner_id=learner_id, node_id=node_id,
+                    ) for index, answer in reversed(list(_wrong_options(answers)))
+                )
+                return list(results if limit < 0 else islice(results, limit))
             rows = db.execute(
                 """SELECT attempt.set_index, coalesce(json_extract(attempt.result, '$.revision'), 0) AS revision,
                           answer.key AS question_index, answer.value AS result """ + _WRONG_ANSWERS
@@ -575,6 +771,8 @@ class Store:
                  "result": json.loads(row["result"])} for row in rows]
 
     def lesson_attempt(self, project_id, node_id, set_index, revision=0, learner_id: str = "default"):
+        if self.backend == "postgresql":
+            return self._pg_recent_attempt(project_id, node_id, learner_id, revision, set_index=set_index)
         with self.connection() as db:
             row = db.execute(
                 """SELECT result FROM lesson_attempts WHERE project_id = ? AND node_id = ? AND set_index = ?
@@ -585,6 +783,8 @@ class Store:
             return self._lesson_result(row)
 
     def latest_lesson_attempt(self, project_id, node_id, first_revision=0, learner_id: str = "default"):
+        if self.backend == "postgresql":
+            return self._pg_recent_attempt(project_id, node_id, learner_id, first_revision)
         with self.connection() as db:
             row = db.execute(
                 """SELECT result FROM lesson_attempts WHERE project_id = ? AND node_id = ? AND learner_id = ?
@@ -615,14 +815,14 @@ class Store:
 
     def class_analytics(self, project_id: str):
         with self.connection() as db:
-            db.execute("BEGIN")
+            db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ" if self.backend == "postgresql" else "BEGIN")
             learner_count = db.execute("""
-                SELECT count(*) FROM (
+                SELECT count(*) AS learner_count FROM (
                     SELECT 'default' AS learner_id FROM progress WHERE project_id = :project
                     UNION SELECT learner_id FROM learner_progress WHERE project_id = :project
                     UNION SELECT learner_id FROM lesson_attempts WHERE project_id = :project
-                )
-                """, {"project": project_id}).fetchone()[0]
+                ) AS learners
+                """, {"project": project_id}).fetchone()["learner_count"]
             progress = {
                 row["node_id"]: dict(row) for row in db.execute("""
                     WITH activity AS (
@@ -637,13 +837,17 @@ class Store:
                     ), per_learner AS (
                         -- Submission history can outlive its progress row in older databases.
                         -- Use the larger count per learner because both sources track the same submissions.
-                        SELECT node_id, max(explored != 0) AS explored, max(mastered != 0) AS mastered,
+                        SELECT node_id, max(CASE WHEN explored != 0 THEN 1 ELSE 0 END) AS explored,
+                               max(CASE WHEN mastered != 0 THEN 1 ELSE 0 END) AS mastered,
                                max(attempts) AS attempts FROM activity GROUP BY node_id, learner_id
                     )
                     SELECT node_id, sum(explored) AS explored, sum(mastered) AS mastered,
-                           sum(attempts) AS attempts FROM per_learner GROUP BY node_id
+                           CAST(sum(attempts) AS BIGINT) AS attempts FROM per_learner GROUP BY node_id
                     """, {"project": project_id})
             }
+            if self.backend == "postgresql":
+                wrong_counts, misconceptions = self._pg_class_mistakes(db, project_id)
+                return learner_count, progress, wrong_counts, misconceptions
             wrong_counts = {}
             misconceptions = []
             rows = db.execute("""
