@@ -199,6 +199,14 @@
   border-color: #7dd3fc73;
   background: #22415c9c;
 }
+.terra-3d-label { transition: opacity 160ms ease-out; }
+.terra-3d-label[data-spotlight=focus] .terra-3d-plate {
+  border-color: rgba(125, 211, 252, .65);
+  box-shadow: 0 0 18px rgba(56, 189, 248, .28), 0 12px 24px -8px rgba(2, 6, 18, .85);
+}
+.terra-3d-label[data-spotlight=neighbor] .terra-3d-plate {
+  border-color: rgba(125, 211, 252, .38);
+}
 
 .terra-site-wrapper { transition: opacity 150ms ease-out; }
 .terra-site-wrapper[data-spotlight=dimmed] { opacity: .48; }
