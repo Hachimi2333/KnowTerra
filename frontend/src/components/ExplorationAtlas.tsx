@@ -103,7 +103,7 @@ const Observatory = memo(function Observatory() {
   </div>
 })
 
-function SiteNode({ id, data }: NodeProps<Site>) {
+const SiteNode = memo(function SiteNode({ id, data }: NodeProps<Site>) {
   const label = `${data.terrain ? '进入子地图' : '学习'}：${data.title}`
   const gradient = useId()
   const path = terrainPaths[data.biome]
@@ -113,8 +113,6 @@ function SiteNode({ id, data }: NodeProps<Site>) {
       data-spotlight={data.spotlight}
       data-biome={data.terrain ? data.biome : undefined}
       style={data.terrain ? atlasBiomeVariables(data.biome) as CSSProperties : undefined}
-      onPointerEnter={event => { if (event.pointerType === 'mouse') data.onHover(id) }}
-      onPointerLeave={event => { if (event.pointerType === 'mouse') data.onHover(null) }}
       onFocus={event => { if (event.target.matches(':focus-visible')) data.onKeyboardFocus(id) }}
       onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) data.onKeyboardFocus(null) }}>
       <Button
@@ -186,11 +184,11 @@ function SiteNode({ id, data }: NodeProps<Site>) {
       )}
     </div>
   )
-}
+})
 
 type LeyLineEdge = Edge<{ pulse?: number; spotlight?: 'active' | 'dimmed'; recommended?: boolean }>
 
-function LeyLine({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data }: EdgeProps<LeyLineEdge>) {
+const LeyLine = memo(function LeyLine({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data }: EdgeProps<LeyLineEdge>) {
   const [path] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition })
   return <g className="terra-leyline-route" data-spotlight={data?.spotlight} data-recommended={data?.recommended || undefined}>
     <BaseEdge id={id} path={path} className="terra-leyline" />
@@ -199,7 +197,7 @@ function LeyLine({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targe
       <path key={data.pulse} d={path} pathLength={100} className="terra-unlock-signal" aria-hidden="true" />
     )}
   </g>
-}
+})
 
 const nodeTypes = { site: SiteNode }
 const edgeTypes = { leyline: LeyLine }
@@ -633,6 +631,8 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
           edges={[...links.values()]}
           nodeTypes={nodeTypes}
           edgeTypes={edgeTypes}
+          onNodeMouseEnter={(_, node) => setHoveredSiteId(node.id)}
+          onNodeMouseLeave={() => setHoveredSiteId(null)}
           fitView={!savedCamera}
           defaultViewport={savedCamera}
           fitViewOptions={atlasFit}

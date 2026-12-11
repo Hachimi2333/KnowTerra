@@ -202,8 +202,8 @@
 
 .terra-site-wrapper { transition: opacity 150ms ease-out; }
 .terra-site-wrapper[data-spotlight=dimmed] { opacity: .48; }
-.terra-site-wrapper[data-spotlight=focus] > .terra-crystal { filter: brightness(1.14); transform: translateY(-2px); }
-.terra-site-wrapper[data-spotlight=neighbor] > .terra-crystal { filter: brightness(1.07); }
+.terra-site-wrapper[data-spotlight=focus] > .terra-crystal { border-color: #93c5fd; }
+.terra-site-wrapper[data-spotlight=neighbor] > .terra-crystal { border-color: #7dd3fc; }
 
 .terra-site[data-slot=button] {
   --terra-fill: #1c2535;
@@ -224,7 +224,7 @@
 }
 
 @media (hover: hover) {
-  .terra-crystal[data-slot=button]:hover { transform: translateY(-2px); color: var(--terra-light); }
+  .terra-crystal[data-slot=button]:hover { border-color: #93c5fd; color: #f0f7ff; }
 }
 .terra-crystal[data-slot=button]:focus-visible { outline: 2px solid #8cceff; outline-offset: 4px; }
 
