@@ -2,8 +2,8 @@ import {
   BaseEdge, Controls, getBezierPath, Handle, MiniMap, Position, ReactFlow,
   type Edge, type EdgeProps, type Node, type NodeProps, type ReactFlowInstance, type Viewport,
 } from '@xyflow/react'
-import { ArrowLeft, ArrowRight, ChevronDown, Compass, GitFork, Route } from 'lucide-react'
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ArrowLeft, ArrowRight, ChevronDown, Compass, Route } from 'lucide-react'
+import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -12,6 +12,8 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { Progress } from '@/components/ui/progress'
 import { api, errorText, type ChapterOrchestrateStatus, type ExplorationMap, type KnowledgeNode,
   type Project, type Region } from '@/lib/api'
+
+import { assignAtlasBiomes, atlasBiomes, atlasBiomeVariables, type AtlasBiome } from '@/lib/atlas-biomes'
 
 type SiteSpotlight = 'focus' | 'neighbor' | 'dimmed'
 type Status = 'unseen' | 'active' | 'explored' | 'complete'
@@ -39,7 +41,7 @@ type Site = Node<{
   count: string
   next: boolean
   terrain: boolean
-  shape: number
+  biome: AtlasBiome
   weakCount: number
   spotlight?: SiteSpotlight
   onHover: (id: string | null) => void
@@ -51,19 +53,66 @@ type Site = Node<{
   open: () => void
 }>
 
-const terrainPaths = [
-  'M28 75 Q28 45 69 37 L107 15 Q130 5 159 28 L194 36 Q226 35 250 63 L272 86 Q287 112 263 134 L225 148 Q204 173 172 164 L133 173 Q111 179 88 157 L57 147 Q18 145 15 115 Z',
-  'M23 77 Q40 51 80 48 L107 24 Q134 10 169 30 L194 25 Q224 20 248 53 L271 71 Q288 100 263 120 L245 144 Q226 167 189 158 L151 177 Q124 182 99 158 L62 156 Q33 153 27 127 L12 108 Q7 93 23 77 Z',
-  'M27 84 Q26 57 55 52 L83 40 Q115 9 150 25 L174 41 Q205 24 231 43 L252 66 Q282 77 275 114 L255 133 Q250 155 212 158 L181 168 Q145 151 118 170 L86 168 Q63 165 48 138 L23 128 Q7 110 27 84 Z',
-  'M19 83 Q31 54 63 52 L102 27 Q132 10 161 33 L183 37 Q218 24 247 52 L265 76 Q285 87 269 120 L250 134 Q223 158 192 150 L162 170 Q129 177 105 156 L68 156 Q49 154 41 133 L18 117 Q7 104 19 83 Z',
-]
+const terrainPaths: Record<AtlasBiome, string> = {
+  anemo: 'M23 77 Q28 59 64 52 Q82 48 106 24 Q125 7 151 27 Q171 39 201 40 Q233 42 250 65 Q278 87 266 108 Q255 131 222 135 Q194 166 155 155 Q121 178 86 156 Q46 158 36 131 Q12 111 23 77Z',
+  geo: 'M22 76 L56 46 L80 48 L115 21 L155 18 L181 38 L218 41 L245 59 L267 91 L257 122 L225 132 L206 157 L161 161 L125 150 L91 169 L61 152 L35 127 L19 107Z',
+  electro: 'M15 91 L45 66 L60 44 L88 50 L120 22 L149 29 L163 16 L190 39 L220 33 L239 62 L268 73 L257 95 L275 117 L231 134 L217 157 L175 153 L141 170 L119 150 L86 164 L66 139 L35 143 L22 120Z',
+  hydro: 'M17 84 Q25 63 61 62 Q88 49 106 28 Q136 9 170 31 Q194 57 217 43 Q228 35 246 52 Q276 75 274 101 Q263 125 234 125 Q215 127 200 153 Q180 166 154 151 Q133 151 109 168 Q74 159 58 137 Q21 132 17 84Z',
+  pyro: 'M21 97 L43 64 L67 61 L84 37 L101 46 L132 19 L155 25 L186 48 L208 37 L234 47 L245 72 L267 81 L276 113 L248 119 L218 149 L192 150 L164 168 L134 154 L111 166 L83 139 L55 148 L34 119Z',
+  astral: 'M22 85 Q30 57 65 40 Q98 21 132 29 Q161 13 190 34 Q227 39 249 62 Q276 86 266 113 Q253 139 221 146 Q203 174 168 156 Q140 175 106 160 Q69 166 46 141 Q21 122 22 85Z',
+}
+
+const stars = (() => {
+  let seed = 0x61ca1
+  const random = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    return seed / 2 ** 32
+  }
+  return Array.from({ length: 140 }, () => ({
+    x: random() * 1440, y: random() * 900, radius: .35 + random() * .9, opacity: .18 + random() * .5,
+  }))
+})()
+const polarTicks = Array.from({ length: 48 }, (_, index) => {
+  const angle = index * Math.PI / 24
+  const near = index % 4 === 0 ? 303 : 310
+  return { x1: Math.cos(angle) * near, y1: Math.sin(angle) * near,
+    x2: Math.cos(angle) * 319, y2: Math.sin(angle) * 319 }
+})
+
+const Observatory = memo(function Observatory() {
+  return <div className="terra-observatory" aria-hidden="true">
+    <svg className="terra-star-dial" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice">
+      <g transform="translate(720 450)" fill="none" stroke="currentColor">
+        <path d="M-560 0H560 M0 -390V390" strokeDasharray="3 8" />
+        <circle r="102" strokeDasharray="2 5" />
+        <circle r="208" /><circle r="314" /><circle r="330" strokeDasharray="1 7" />
+        {polarTicks.map((tick, index) => <line key={index} {...tick} />)}
+        <path d="M-6 0H6 M0 -6V6" />
+      </g>
+      <path d="M32 69V32H69 M1371 32H1408V69 M32 831V868H69 M1371 868H1408V831"
+        fill="none" stroke="currentColor" />
+    </svg>
+    <svg className="terra-stardust" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice">
+      {[stars.slice(0, 105), stars.slice(105)].map((layer, depth) => (
+        <g key={depth} className={depth ? 'terra-stars-near' : 'terra-stars-far'}>
+          {layer.map((star, index) => <circle key={index} cx={star.x} cy={star.y}
+            r={star.radius * (depth ? 1.12 : .65)} opacity={star.opacity} />)}
+        </g>
+      ))}
+    </svg>
+  </div>
+})
 
 function SiteNode({ id, data }: NodeProps<Site>) {
   const label = `${data.terrain ? '进入子地图' : '学习'}：${data.title}`
-  const path = terrainPaths[data.shape % terrainPaths.length]
+  const gradient = useId()
+  const path = terrainPaths[data.biome]
+  const biome = atlasBiomes[data.biome]
   return (
     <div className={data.terrain ? 'terra-site-wrapper terra-terrain-node' : 'terra-site-wrapper'}
       data-spotlight={data.spotlight}
+      data-biome={data.terrain ? data.biome : undefined}
+      style={data.terrain ? atlasBiomeVariables(data.biome) as CSSProperties : undefined}
       onPointerEnter={event => { if (event.pointerType === 'mouse') data.onHover(id) }}
       onPointerLeave={event => { if (event.pointerType === 'mouse') data.onHover(null) }}
       onFocus={event => { if (event.target.matches(':focus-visible')) data.onKeyboardFocus(id) }}
@@ -73,7 +122,7 @@ function SiteNode({ id, data }: NodeProps<Site>) {
         variant="ghost"
         aria-label={label}
         aria-description={[data.count, data.next && '推荐下一站', data.weakCount > 0 && `待巩固 ${data.weakCount}`].filter(Boolean).join('，')}
-        title={data.detail}
+        title={data.terrain ? [data.detail, biome.title, biome.landmark].filter(Boolean).join(' · ') : data.detail}
         onClick={data.open}
         className={data.terrain ? 'terra-site terra-island nodrag nopan pointer-events-auto' : 'terra-site terra-crystal nodrag nopan pointer-events-auto'}
         data-status={data.status}
@@ -85,7 +134,14 @@ function SiteNode({ id, data }: NodeProps<Site>) {
         <Handle id="right-in" type="target" position={Position.Right} isConnectable={false} className="opacity-0!" />
         {data.terrain && (
           <svg className="terra-land" viewBox="0 0 290 184" aria-hidden="true">
-            <path d={path} className="terra-land-mass" />
+            <defs>
+              <linearGradient id={gradient} x1="10%" x2="88%" y1="0%" y2="100%">
+                <stop offset="0%" className="terra-coast-stop" />
+                <stop offset="52%" className="terra-shelf-stop" />
+                <stop offset="100%" className="terra-deep-stop" />
+              </linearGradient>
+            </defs>
+            <path d={path} className="terra-land-mass" style={{ fill: 'url(#' + gradient + ')' }} />
             <path d={path} className="terra-land-outline" />
             <path d={path} className="terra-contour" transform="translate(15 10) scale(.9)" />
             <path d={path} className="terra-contour" transform="translate(31 19) scale(.79)" />
@@ -93,7 +149,7 @@ function SiteNode({ id, data }: NodeProps<Site>) {
         )}
         {data.pulse !== undefined && <span key={data.pulse} className="terra-unlock-wave" aria-hidden="true" />}
         <span className="terra-site-content">
-          {data.terrain ? <GitFork className="terra-totem" aria-hidden="true" /> : <span className="terra-stone" aria-hidden="true" />}
+          {data.terrain ? <span className="terra-totem"><biome.Icon className="size-4" aria-hidden="true" />{biome.title}</span> : <span className="terra-stone" aria-hidden="true" />}
           <span className="terra-site-name wrap-anywhere">{data.title}</span>
           <span className="terra-site-status">{data.count}</span>
           {data.next && <Badge variant="outline" className="terra-next-badge border-sky-400/35 bg-sky-950/70 px-1.5 text-[10px] text-sky-100">
@@ -308,6 +364,18 @@ interface ExplorationAtlasProps {
 export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: ExplorationAtlasProps) {
   const [path, setPath] = useState([root])
   const current = path[path.length - 1]
+  const continentBiomes = useMemo(() => assignAtlasBiomes(project.id, root.children.map(map => map.id)),
+    [project.id, root.children])
+  const biome = continentBiomes.get(path[1]?.id ?? '') ?? 'astral'
+
+  function enterMaps(...maps: ExplorationMap[]) {
+    setPath(previous => {
+      const last = previous[previous.length - 1]
+      // Ignore pending events from the map that has already been exited.
+      if (last.id !== current.id || maps.some(map => previous.some(ancestor => ancestor.id === map.id))) return previous
+      return [...previous, ...maps]
+    })
+  }
   const cameraByMap = useRef(new Map<string, Viewport>())
   const surface = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLDivElement>(null)
@@ -454,6 +522,11 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
     const leaves = childScope.ids
     for (const leaf of leaves) owners.set(leaf, id)
     const childMetrics = mapMetrics(map)
+    const ready = leaves.filter(id => {
+      const lesson = entries.get(id)?.node.lesson
+      return lesson && lesson.status !== 'partial' && lesson.status !== 'failed'
+    }).length
+    const childBiome = current.id === root.id ? continentBiomes.get(map.id) ?? biome : biome
     const preview: PreviewStop[] = []
     for (const leaf of childScope.visibleIds) {
       const entry = entries.get(leaf)
@@ -466,18 +539,20 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
       preview.push({
         id: `map:${child.id}`, title: child.title, status: mapMetrics(child).status, terrain: true,
         pulse: pulseFor(scopes.get(child.id)!.ids),
-        open: () => setPath([...path, map, child]),
+        open: () => enterMaps(map, child),
       })
     }
+    const columns = current.id === root.id && current.children.length >= 5 ? 3 : 2
     sites.push({
-      id, type: 'site', position: { x: (index % 2) * 340 + (index % 4 === 2 ? 28 : 0), y: Math.floor(index / 2) * 218 + (index % 2) * 32 },
+      id, type: 'site', position: { x: (index % columns) * 324, y: Math.floor(index / columns) * 204 + (index % columns) * 18 },
       data: {
-        title: map.title, detail: map.route, terrain: true, shape: index,
-        count: `${childMetrics.percent}% 探索`, weakCount: childMetrics.weakCount,
+        title: map.title, detail: map.route, terrain: true, biome: childBiome,
+        count: ready ? '已就绪 ' + ready + '/' + leaves.length + ' 节 · ' + childMetrics.percent + '% 探索'
+          : '共 ' + leaves.length + ' 节 · 待开荒', weakCount: childMetrics.weakCount,
         status: childMetrics.status, pulse: pulseFor(leaves), preview: preview.slice(0, preview.length > 6 ? 5 : 6), previewTotal: preview.length,
         next: Boolean(nextId && leaves.includes(nextId)),
         onHover: setHoveredSiteId, onKeyboardFocus: setKeyboardSiteId,
-        open: () => setPath([...path, map]),
+        open: () => enterMaps(map),
       },
     })
   })
@@ -491,7 +566,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
     sites.push({
       id, type: 'site', position: { x: (index % 3) * 208, y: leafY + Math.floor(index / 3) * 155 + (index % 3) * 20 },
       data: {
-        title: entry.node.title, detail: entry.node.summary, terrain: false, shape: 0,
+        title: entry.node.title, detail: entry.node.summary, terrain: false, biome,
         status: leafStatus(id), pulse: pulseFor([id]),
         count: studyLabel(progress), weakCount: weakCounts.get(id) ?? 0,
         guide: scope.overviewIds.includes(id) ? guideLabel(entry.node) : undefined,
@@ -544,6 +619,8 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
 
   return (
     <div className="terra-world relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" ref={surface}
+      data-biome={biome}
+      style={atlasBiomeVariables(biome) as CSSProperties}
       data-celebrating={activeFeedback ? true : undefined}
       onPointerMove={event => {
         if (event.pointerType !== 'mouse') return
@@ -556,6 +633,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
         event.currentTarget.style.removeProperty('--terra-star-x')
         event.currentTarget.style.removeProperty('--terra-star-y')
       }}>
+      <Observatory />
       <div ref={canvas} className="terra-canvas relative min-h-0 min-w-0 flex-1" onPointerLeave={() => setHoveredSiteId(null)}>
         <ReactFlow
           key={current.id}
@@ -601,12 +679,15 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
         <Card className="terra-glass pointer-events-auto dark max-h-[30dvh] w-full min-w-0 gap-2 overflow-x-hidden overflow-y-auto overscroll-contain rounded-xl p-2.5 text-slate-100 sm:max-h-[48dvh] sm:max-w-lg sm:p-4">
           <nav className="flex min-w-0 items-center gap-1" aria-label="地图层级">
             {path.length > 1 && <Button size="icon-sm" variant="ghost" className="shrink-0" aria-label="返回上层地图"
-              onClick={() => setPath(path.slice(0, -1))}><ArrowLeft className="size-4" /></Button>}
+              onClick={() => setPath(previous => previous.length > 1 ? previous.slice(0, -1) : previous)}><ArrowLeft className="size-4" /></Button>}
             <div ref={breadcrumb} className="terra-breadcrumb flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-0.5">
-              {path.map((map, index) => (
+              {path.map(map => (
                 <Button key={map.id} variant="ghost" size="sm" className="h-7 max-w-full shrink-0 justify-start px-2"
                   title={map.title} aria-current={map.id === current.id ? 'page' : undefined}
-                  onClick={() => setPath(path.slice(0, index + 1))}><span className="truncate">{map.title}</span></Button>
+                  onClick={() => setPath(previous => {
+                    const position = previous.findIndex(ancestor => ancestor.id === map.id)
+                    return position >= 0 ? previous.slice(0, position + 1) : previous
+                  })}><span className="truncate">{map.title}</span></Button>
               ))}
             </div>
           </nav>

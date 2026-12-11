@@ -147,24 +147,40 @@
   padding-block: 0.25rem;
 }
 
+@property --biome-glow { syntax: "<color>"; inherits: true; initial-value: #94a3b8; }
+@property --biome-coast { syntax: "<color>"; inherits: true; initial-value: #cbd5e1; }
+@property --biome-fog { syntax: "<color>"; inherits: true; initial-value: #1e293b; }
+
 .terra-world {
-  --bg-deep-space: #080d17;
-  --bg-terrain: #151d2c;
   --glow-active: 0 0 16px #60a5fa66;
   --glow-mastered: 0 0 0 3px #34d39955, 0 0 16px #34d39977;
   --terra-reveal: 0;
   color: #e5eefb;
-  background-color: var(--bg-deep-space);
+  background-color: #060b14;
   background-image:
-    radial-gradient(circle, #9eb8df77 .75px, transparent 1.35px),
-    radial-gradient(circle, #738cb455 .65px, transparent 1.15px),
-    radial-gradient(ellipse at 54% 48%, #23294a 0%, #141e36 46%, transparent 76%);
-  background-size: 137px 113px, 61px 67px, 100% 100%;
-  background-position:
-    calc(25px + var(--terra-star-x, 0px)) calc(30px + var(--terra-star-y, 0px)),
-    calc(3px + var(--terra-star-x, 0px) * .45) calc(8px + var(--terra-star-y, 0px) * .45),
-    center;
+    radial-gradient(ellipse at 62% 46%, var(--biome-fog), transparent 66%),
+    radial-gradient(ellipse at 18% 72%, color-mix(in srgb, var(--biome-fog) 65%, #11142b), transparent 42%),
+    radial-gradient(ellipse at 80% 12%, color-mix(in srgb, var(--biome-glow) 12%, #060b14), transparent 40%);
+  transition: --biome-fog .45s ease, --biome-coast .45s ease, --biome-glow .45s ease;
 }
+.terra-observatory, .terra-observatory svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.terra-star-dial { color: var(--biome-coast); opacity: .11; }
+.terra-stars-far {
+  fill: #b7c5e2;
+  transform: translate(calc(var(--terra-star-x, 0px) * .4), calc(var(--terra-star-y, 0px) * .4));
+}
+.terra-stars-near {
+  fill: color-mix(in srgb, var(--biome-coast) 55%, white);
+  transform: translate(var(--terra-star-x, 0px), var(--terra-star-y, 0px));
+  animation: terra-stardust-breathe 8s ease-in-out infinite alternate;
+}
+@keyframes terra-stardust-breathe { from { opacity: .73; } to { opacity: 1; } }
 
 .terra-glass {
   background: rgba(13, 21, 36, .82);
@@ -188,9 +204,9 @@
 }
 
 .terra-site-wrapper { transition: opacity 180ms ease-out; }
-.terra-site-wrapper[data-spotlight=dimmed] { opacity: .28; }
-.terra-site-wrapper[data-spotlight=focus] > .terra-site { filter: brightness(1.14); transform: translateY(-2px); }
-.terra-site-wrapper[data-spotlight=neighbor] > .terra-site { filter: brightness(1.07); }
+.terra-site-wrapper[data-spotlight=dimmed] { opacity: .48; }
+.terra-site-wrapper[data-spotlight=focus] > .terra-crystal { filter: brightness(1.14); transform: translateY(-2px); }
+.terra-site-wrapper[data-spotlight=neighbor] > .terra-crystal { filter: brightness(1.07); }
 
 .terra-site[data-slot=button] {
   --terra-fill: #1c2535;
@@ -204,14 +220,16 @@
   height: auto;
   border-radius: 22px;
   color: var(--terra-light);
+  background: transparent !important;
+  box-shadow: none !important;
   white-space: normal;
   transition: transform .24s ease, filter .24s ease;
 }
 
 @media (hover: hover) {
-  .terra-site[data-slot=button]:hover { transform: translateY(-2px); color: var(--terra-light); }
+  .terra-crystal[data-slot=button]:hover { transform: translateY(-2px); color: var(--terra-light); }
 }
-.terra-site[data-slot=button]:focus-visible { outline: 2px solid #8cceff; outline-offset: 4px; }
+.terra-crystal[data-slot=button]:focus-visible { outline: 2px solid #8cceff; outline-offset: 4px; }
 
 .terra-site[data-status=active] {
   --terra-fill: #182f4b;
@@ -227,15 +245,32 @@
   --terra-halo: #34d39977;
 }
 
-.terra-island { width: 290px; min-height: 184px; }
+.terra-island.terra-site[data-slot=button],
+.terra-island.terra-site[data-slot=button]:is(:hover, :active, :focus, :focus-visible) {
+  width: 290px;
+  min-height: 184px;
+  outline: none;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+.terra-coast-stop { stop-color: color-mix(in srgb, var(--biome-glow) 42%, #122031); }
+.terra-shelf-stop { stop-color: color-mix(in srgb, var(--biome-fog) 78%, #0a1523); }
+.terra-deep-stop { stop-color: color-mix(in srgb, var(--biome-fog) 27%, #05101d); }
 .terra-crystal.terra-site[data-slot=button] {
   width: 162px;
   min-height: 112px;
   border: 1px solid var(--terra-edge);
   border-radius: 18px;
+  padding-block: 8px;
+}
+.terra-crystal::before {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
   background: radial-gradient(ellipse at 50% 0%, var(--terra-fill), #0d1829 90%);
   box-shadow: inset 0 1px 0 #ebf5ff14, 0 0 15px var(--terra-halo), 0 8px 14px #0509108c;
-  padding-block: 8px;
+  content: '';
+  pointer-events: none;
 }
 .terra-crystal.terra-site[data-status=unseen] { border-style: dashed; }
 .terra-crystal.terra-site[data-weak] { border-color: #f59e0b; }
@@ -262,24 +297,31 @@
   filter: drop-shadow(0 13px 11px #000b);
 }
 .terra-land-mass {
-  fill: var(--terra-fill, var(--bg-terrain));
-  stroke: var(--terra-edge);
-  stroke-width: 1.5px;
+  stroke: var(--biome-coast);
+  stroke-opacity: .78;
+  stroke-width: 1.6px;
 }
-.terra-site[data-status=unseen] .terra-land-mass { fill-opacity: .63; stroke-dasharray: 4 5; }
-.terra-island.terra-site[data-slot=button]:not([data-status=unseen]) > .terra-land {
-  filter: drop-shadow(0 0 10px var(--terra-halo)) drop-shadow(0 13px 11px #000b);
+.terra-site[data-status=unseen] .terra-land-mass { fill-opacity: .87; stroke-opacity: .62; stroke-dasharray: 3 5; }
+.terra-island.terra-site[data-slot=button] > .terra-land {
+  filter: drop-shadow(0 0 7px color-mix(in srgb, var(--biome-glow) 35%, transparent)) drop-shadow(0 10px 9px #030710bd);
+  transition: transform 180ms ease-out, opacity 180ms ease-out, filter 180ms ease-out;
 }
 .terra-site[data-weak] .terra-land-mass { stroke: #f59e0b; }
+.terra-island.terra-site[data-slot=button]:is(:hover, :active, :focus-visible) > .terra-land,
+.terra-site-wrapper[data-spotlight=focus] .terra-island.terra-site[data-slot=button] > .terra-land {
+  transform: translateY(-3px) scale(calc(1 + var(--terra-reveal) * .08));
+  filter: drop-shadow(0 0 12px color-mix(in srgb, var(--biome-glow) 70%, transparent)) drop-shadow(0 9px 8px #030710a8);
+}
+.terra-island:focus-visible .terra-land-mass { stroke-width: 3px; stroke-opacity: 1; }
 .terra-land-outline { fill: none; stroke: transparent; pointer-events: none; }
 .terra-island[data-next] .terra-land-outline {
-  stroke: #7dd3fc;
+  stroke: var(--biome-coast);
   stroke-width: 3px;
   stroke-dasharray: 2 7;
-  filter: drop-shadow(0 0 3px #60a5fa);
+  filter: drop-shadow(0 0 3px var(--biome-glow));
   animation: terra-recommend 3s ease-in-out infinite;
 }
-.terra-contour { fill: none; stroke: var(--terra-edge); stroke-opacity: .37; stroke-dasharray: 3 6; }
+.terra-contour { fill: none; stroke: var(--biome-coast); stroke-opacity: .26; stroke-dasharray: 3 6; }
 
 .terra-site-content {
   z-index: 1;
@@ -289,7 +331,13 @@
   padding-inline: 12px;
   text-align: center;
 }
-.terra-site .terra-site-content > .terra-totem { width: 28px; height: 28px; opacity: var(--terra-detail, 1); }
+.terra-site .terra-totem {
+  align-items: center;
+  gap: 5px;
+  color: var(--biome-coast);
+  font-size: 10px;
+  font-weight: 600;
+}
 .terra-site-name { font-size: 15px; line-height: 1.25; font-weight: 650; }
 .terra-site-status { font-size: 11px; color: #b1c4e0; }
 .terra-next-badge { line-height: 1.3; }
@@ -350,7 +398,7 @@
   display: none;
 }
 .terra-world:not([data-detail]) .terra-terrain-node .terra-totem {
-  display: block;
+  display: inline-flex;
 }
 
 .terra-preview {
@@ -461,7 +509,12 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .terra-world { --terra-star-x: 0px !important; --terra-star-y: 0px !important; }
+  .terra-world { --terra-star-x: 0px !important; --terra-star-y: 0px !important; transition: none; }
+  .terra-stars-near { animation: none; }
+  .terra-world .terra-island.terra-site[data-slot=button] > .terra-land {
+    transform: scale(calc(1 + var(--terra-reveal) * .08));
+    transition: none;
+  }
   .terra-world .terra-land,
   .terra-world .terra-site-content,
   .terra-world .terra-preview,
