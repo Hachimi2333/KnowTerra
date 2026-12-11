@@ -1,8 +1,4 @@
 import * as THREE from 'three'
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js'
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
 import type { AtlasBiome } from './atlas-biomes'
 import { buildModularContinent, KIT_PALETTES, type ContinentRecipe } from './continent-kit'
 
@@ -158,14 +154,14 @@ const CLOUD_SEA_FRAG = /* glsl */ `
   void main() {
     vec2 pos = vWorldPos.xz;
     float dist = length(pos);
-    // Smoothly feather completely to zero well inside plane bounds -> ZERO horizon cut-line!
-    float radialFade = 1.0 - smoothstep(14.0, 52.0, dist);
+    // Feather completely to zero well inside the 220x220 plane -> ZERO seam from any angle
+    float radialFade = 1.0 - smoothstep(10.0, 42.0, dist);
     if (radialFade <= 0.002) discard;
 
     vec2 flow = pos * 0.056 + vec2(uTime * 0.014, -uTime * 0.009);
     float clouds = smoothstep(0.24, 0.84, fbm2(flow));
     vec3 col = mix(uCloudA, uCloudB, clouds * 0.42);
-    float alpha = clouds * 0.3 * radialFade * radialFade;
+    float alpha = clouds * 0.26 * radialFade * radialFade * radialFade;
     gl_FragColor = vec4(col, alpha);
   }
 `
@@ -256,8 +252,6 @@ interface EdgeObjectRecord {
 export class Atlas3DEngine {
   private container: HTMLElement
   private renderer: THREE.WebGLRenderer
-  private composer: EffectComposer
-  private bloomPass: UnrealBloomPass
   private scene: THREE.Scene
   private camera: THREE.PerspectiveCamera
   private glowTex: THREE.CanvasTexture
@@ -341,21 +335,15 @@ export class Atlas3DEngine {
     this.camera = new THREE.PerspectiveCamera(42, width / height, 0.2, 320)
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' })
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.35))
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
     this.renderer.setSize(width, height)
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
-    this.renderer.toneMappingExposure = 1.02
+    this.renderer.toneMappingExposure = 1.08
     this.renderer.domElement.style.display = 'block'
     this.renderer.domElement.style.width = '100%'
     this.renderer.domElement.style.height = '100%'
     container.appendChild(this.renderer.domElement)
-
-    // Ultra-restrained, silky half-res Bloom (threshold 0.86 -> ZERO white blowout, locked 60fps)
-    this.composer = new EffectComposer(this.renderer)
-    this.composer.addPass(new RenderPass(this.scene, this.camera))
-    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(Math.max(1, width >> 1), Math.max(1, height >> 1)), 0.24, 0.35, 0.86)
-    this.composer.addPass(this.bloomPass)
-    this.composer.addPass(new OutputPass())
 
     this.glowTex = createRadialGlowTexture(64, 0.9, 0.3)
     this.haloTex = createRadialGlowTexture(128, 0.42, 0.14)
@@ -399,7 +387,7 @@ export class Atlas3DEngine {
         uCloudB: { value: this.cloudBCurrent.clone() },
       },
     })
-    const cloudPlane = new THREE.Mesh(new THREE.PlaneGeometry(160, 160), this.cloudSeaMat)
+    const cloudPlane = new THREE.Mesh(new THREE.PlaneGeometry(220, 220), this.cloudSeaMat)
     cloudPlane.rotation.x = -Math.PI / 2
     cloudPlane.position.y = -4.2
     this.scene.add(cloudPlane)
@@ -976,8 +964,6 @@ export class Atlas3DEngine {
     this.camera.aspect = w / h
     this.camera.updateProjectionMatrix()
     this.renderer.setSize(w, h)
-    this.composer.setSize(w, h)
-    this.bloomPass.setSize(Math.max(1, w >> 1), Math.max(1, h >> 1))
   }
 
   private animate = () => {
@@ -1089,7 +1075,7 @@ export class Atlas3DEngine {
       }
     }
 
-    this.composer.render()
+    this.renderer.render(this.scene, this.camera)
     this.onProjectLabels(labels)
   }
 
@@ -1126,7 +1112,6 @@ export class Atlas3DEngine {
     this.haloTex.dispose()
     this.cloudTex.dispose()
     this.beaconTex.dispose()
-    this.composer.dispose()
     this.renderer.dispose()
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement)

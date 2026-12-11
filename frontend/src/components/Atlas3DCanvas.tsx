@@ -80,8 +80,11 @@ export const Atlas3DCanvas = forwardRef<Atlas3DCanvasHandle, Atlas3DCanvasProps>
           el.style.pointerEvents = 'none'
           continue
         }
-        el.style.transform = `translate3d(${item.x.toFixed(1)}px, ${item.y.toFixed(1)}px, 0) translate(-50%, -22%) scale(${item.scale.toFixed(3)})`
-        el.style.opacity = item.spotlight === 'dimmed' ? '0.38' : '1'
+        // Integer pixel positioning with scale(1) guarantees razor-sharp text on Windows HiDPI
+        const px = Math.round(item.x)
+        const py = Math.round(item.y)
+        el.style.transform = `translate3d(${px}px, ${py}px, 0) translate(-50%, -18%)`
+        el.style.opacity = item.spotlight === 'dimmed' ? '0.42' : '1'
         el.dataset.spotlight = item.spotlight ?? ''
       }
     }
@@ -176,19 +179,22 @@ export const Atlas3DCanvas = forwardRef<Atlas3DCanvasHandle, Atlas3DCanvasProps>
                     onOpenRef.current(site.id)
                   }
                 }}
-                className="terra-3d-plate pointer-events-auto flex cursor-pointer flex-col items-center gap-1 rounded-xl border border-sky-200/18 bg-slate-950/72 px-2.5 py-1.5 text-center shadow-lg backdrop-blur-md transition-colors hover:border-sky-300/65"
+                className="terra-3d-plate pointer-events-auto flex cursor-pointer flex-col items-center gap-1 rounded-xl border border-sky-200/30 bg-slate-950/88 px-3.5 py-2 text-center shadow-xl backdrop-blur-md transition-colors hover:border-sky-300/80"
+                style={{ borderTopWidth: '2px', borderTopColor: isComplete ? '#34d399' : b.coast }}
               >
                 {site.terrain && (
-                  <span className="flex items-center gap-1 text-[10px] font-semibold tracking-wide" style={{ color: b.coast }}>
-                    <Icon className="size-3" aria-hidden="true" />
+                  <span className="flex items-center gap-1 text-[11px] font-semibold tracking-wide" style={{ color: b.coast }}>
+                    <Icon className="size-3.5" aria-hidden="true" />
                     {b.title}
                   </span>
                 )}
-                <span className="max-w-[10.5rem] text-[12.5px] leading-tight font-semibold text-slate-50 drop-shadow-sm">
+                <span className={site.terrain
+                  ? 'max-w-[12.5rem] text-[15px] leading-snug font-bold tracking-wide text-white'
+                  : 'max-w-[12rem] text-[14px] leading-snug font-semibold text-white'}>
                   {site.title}
                 </span>
                 {site.terrain && (
-                  <div className="h-1 w-20 overflow-hidden rounded-full bg-slate-800/90">
+                  <div className="h-1.5 w-24 overflow-hidden rounded-full bg-slate-800">
                     <div
                       className="h-full rounded-full transition-all duration-300"
                       style={{
@@ -198,21 +204,21 @@ export const Atlas3DCanvas = forwardRef<Atlas3DCanvasHandle, Atlas3DCanvasProps>
                     />
                   </div>
                 )}
-                <span className="text-[10px] leading-tight text-slate-300/90">{site.countText}</span>
+                <span className="text-[11.5px] leading-tight text-slate-200/90">{site.countText}</span>
                 {(site.next || site.weakCount > 0 || site.guide) && (
-                  <div className="mt-0.5 flex flex-wrap justify-center gap-1">
+                  <div className="mt-0.5 flex flex-wrap justify-center gap-1.5">
                     {site.next && (
-                      <span className="rounded-full border border-sky-300/40 bg-sky-500/20 px-1.5 py-0.5 text-[9.5px] font-medium text-sky-100">
+                      <span className="rounded-full border border-sky-300/50 bg-sky-500/25 px-2 py-0.5 text-[10.5px] font-medium text-sky-100">
                         推荐下一站
                       </span>
                     )}
                     {site.guide && (
-                      <span className="rounded-full border border-indigo-300/35 bg-indigo-500/20 px-1.5 py-0.5 text-[9.5px] text-indigo-100">
+                      <span className="rounded-full border border-indigo-300/45 bg-indigo-500/25 px-2 py-0.5 text-[10.5px] text-indigo-100">
                         {site.guide}
                       </span>
                     )}
                     {site.weakCount > 0 && (
-                      <span className="rounded-full border border-amber-400/45 bg-amber-500/20 px-1.5 py-0.5 text-[9.5px] font-medium text-amber-100">
+                      <span className="rounded-full border border-amber-400/55 bg-amber-500/25 px-2 py-0.5 text-[10.5px] font-medium text-amber-100">
                         待巩固 · {site.weakCount}
                       </span>
                     )}
