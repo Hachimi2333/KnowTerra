@@ -538,8 +538,13 @@
 }
 
 .terra-sanctum-backdrop {
-  background: rgba(6, 11, 22, .68);
-  backdrop-filter: blur(6px);
+  background: radial-gradient(circle at 50% 45%, rgba(14, 24, 48, .34), rgba(5, 10, 22, .62));
+  backdrop-filter: blur(11px) saturate(125%);
+  animation: terra-backdrop-fade 280ms ease-out both;
+}
+@keyframes terra-backdrop-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 .terra-sanctum {
   --background: #faf8f4;
@@ -563,9 +568,14 @@
   color-scheme: light;
   color: var(--foreground);
   background: var(--background);
-  border: 1px solid rgba(255, 255, 255, .65);
-  box-shadow: 0 24px 60px -12px rgba(3, 8, 20, .72), 0 0 0 1px rgba(148, 189, 255, .18);
-  animation: terra-sanctum-enter .37s cubic-bezier(.18, .85, .28, 1.1) both;
+  border: 1px solid rgba(255, 255, 255, .72);
+  border-top: 3px solid #3b82f6;
+  box-shadow: 0 28px 72px -14px rgba(3, 8, 22, .72), 0 0 36px rgba(96, 165, 250, .24);
+  animation: terra-sanctum-unfold 360ms cubic-bezier(.16, 1, .3, 1) both;
+}
+@keyframes terra-sanctum-unfold {
+  from { opacity: 0; transform: translateY(18px) scale(.93); }
+  to { opacity: 1; transform: none; }
 }
 .terra-utility-panel.dark {
   --card: #192336;

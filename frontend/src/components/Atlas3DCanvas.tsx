@@ -1,5 +1,5 @@
 import { LocateFixed, Minus, Plus } from 'lucide-react'
-import { useEffect, useRef } from 'react'
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { atlasBiomes, type AtlasBiome } from '@/lib/atlas-biomes'
 import {
@@ -9,24 +9,50 @@ import {
   type ProjectedLabel,
 } from '@/lib/atlas-3d-scene'
 
+export interface Atlas3DCanvasHandle {
+  ascend: (onDone: () => void) => void
+}
+
 interface Atlas3DCanvasProps {
   mapId: string
+  depth: number
   biome: AtlasBiome
   sites: Atlas3DSiteInput[]
   edges: Atlas3DEdgeInput[]
   onOpenSite: (id: string) => void
 }
 
-export function Atlas3DCanvas({ mapId, biome, sites, edges, onOpenSite }: Atlas3DCanvasProps) {
+export const Atlas3DCanvas = forwardRef<Atlas3DCanvasHandle, Atlas3DCanvasProps>(function Atlas3DCanvas(
+  { mapId, depth, biome, sites, edges, onOpenSite },
+  ref,
+) {
   const hostRef = useRef<HTMLDivElement>(null)
   const engineRef = useRef<Atlas3DEngine | null>(null)
   const labelEls = useRef(new Map<string, HTMLDivElement>())
   const onOpenRef = useRef(onOpenSite)
   const sitesRef = useRef(sites)
-  const lastMapIdRef = useRef<string | null>(null)
+  const lastMapRef = useRef<{ id: string; depth: number } | null>(null)
+  const [veil, setVeil] = useState(false)
+  const [webglError, setWebglError] = useState(false)
 
   onOpenRef.current = onOpenSite
   sitesRef.current = sites
+
+  function triggerVeil() {
+    setVeil(true)
+    window.setTimeout(() => setVeil(false), 380)
+  }
+
+  useImperativeHandle(ref, () => ({
+    ascend(onDone: () => void) {
+      triggerVeil()
+      if (engineRef.current) {
+        engineRef.current.ascendTransition(onDone)
+      } else {
+        onDone()
+      }
+    },
+  }))
 
   useEffect(() => {
     const host = hostRef.current
@@ -36,7 +62,10 @@ export function Atlas3DCanvas({ mapId, biome, sites, edges, onOpenSite }: Atlas3
       const site = sitesRef.current.find(s => s.id === id)
       if (!site) return
       if (site.terrain && engineRef.current) {
+        triggerVeil()
         engineRef.current.diveToSite(id, () => onOpenRef.current(id))
+      } else if (engineRef.current) {
+        engineRef.current.focusSite(id, () => onOpenRef.current(id))
       } else {
         onOpenRef.current(id)
       }
@@ -48,29 +77,50 @@ export function Atlas3DCanvas({ mapId, biome, sites, edges, onOpenSite }: Atlas3
         if (!el) continue
         if (!item.visible) {
           el.style.opacity = '0'
+          el.style.pointerEvents = 'none'
           continue
         }
-        el.style.transform = `translate3d(${item.x.toFixed(1)}px, ${item.y.toFixed(1)}px, 0) translate(-50%, -25%)`
-        el.style.opacity = item.spotlight === 'dimmed' ? '0.42' : '1'
+        el.style.transform = `translate3d(${item.x.toFixed(1)}px, ${item.y.toFixed(1)}px, 0) translate(-50%, -22%) scale(${item.scale.toFixed(3)})`
+        el.style.opacity = item.spotlight === 'dimmed' ? '0.38' : '1'
         el.dataset.spotlight = item.spotlight ?? ''
       }
     }
 
-    const engine = new Atlas3DEngine(host, handleSelect, handleProject)
-    engineRef.current = engine
-    return () => {
-      engine.dispose()
-      engineRef.current = null
+    try {
+      const engine = new Atlas3DEngine(host, handleSelect, handleProject)
+      engineRef.current = engine
+      return () => {
+        engine.dispose()
+        engineRef.current = null
+      }
+    } catch {
+      setWebglError(true)
+      return undefined
     }
   }, [])
 
   useEffect(() => {
     const engine = engineRef.current
     if (!engine) return
-    const resetCamera = lastMapIdRef.current !== mapId
-    lastMapIdRef.current = mapId
-    engine.setWorld(biome, sites, edges, resetCamera)
-  }, [mapId, biome, sites, edges])
+    const prev = lastMapRef.current
+    const transition: 'none' | 'dive' | 'ascend' = !prev
+      ? 'dive'
+      : prev.id === mapId
+        ? 'none'
+        : depth > prev.depth
+          ? 'dive'
+          : 'ascend'
+    lastMapRef.current = { id: mapId, depth }
+    engine.setWorld(biome, sites, edges, transition)
+  }, [mapId, depth, biome, sites, edges])
+
+  if (webglError) {
+    return (
+      <div className="flex flex-1 items-center justify-center p-6 text-sm text-slate-300">
+        当前浏览器未启用 WebGL 硬件加速，请开启后体验知洲 3D 探索大世界。
+      </div>
+    )
+  }
 
   return (
     <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden select-none">
@@ -81,7 +131,18 @@ export function Atlas3DCanvas({ mapId, biome, sites, edges, onOpenSite }: Atlas3
         aria-label="知洲 3D 探索大世界"
       />
 
-      {/* Projected 2D crisp nameplates over 3D continents & waypoint crystals */}
+      {/* Soft luminous cloud-veil transition when diving/ascending between layers */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 z-10 transition-opacity duration-350 ease-out"
+        style={{
+          opacity: veil ? 0.55 : 0,
+          background: `radial-gradient(circle at 50% 48%, ${atlasBiomes[biome].coast}55 0%, ${atlasBiomes[biome].fog}cc 55%, rgba(4,9,18,0.85) 100%)`,
+          backdropFilter: veil ? 'blur(6px)' : 'none',
+        }}
+      />
+
+      {/* Projected 2D crisp nameplates with bidirectional 3D hover spotlight */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden">
         {sites.map(site => {
           const b = atlasBiomes[site.biome]
@@ -101,14 +162,21 @@ export function Atlas3DCanvas({ mapId, biome, sites, edges, onOpenSite }: Atlas3
             >
               <button
                 type="button"
+                onMouseEnter={() => engineRef.current?.setExternalHover(site.id)}
+                onMouseLeave={() => engineRef.current?.setExternalHover(null)}
+                onFocus={() => engineRef.current?.setExternalHover(site.id)}
+                onBlur={() => engineRef.current?.setExternalHover(null)}
                 onClick={() => {
                   if (site.terrain && engineRef.current) {
+                    triggerVeil()
                     engineRef.current.diveToSite(site.id, () => onOpenRef.current(site.id))
+                  } else if (engineRef.current) {
+                    engineRef.current.focusSite(site.id, () => onOpenRef.current(site.id))
                   } else {
                     onOpenRef.current(site.id)
                   }
                 }}
-                className="terra-3d-plate pointer-events-auto flex cursor-pointer flex-col items-center gap-1 rounded-xl border border-sky-200/18 bg-slate-950/76 px-3 py-1.5 text-center shadow-lg backdrop-blur-md transition-colors hover:border-sky-300/60"
+                className="terra-3d-plate pointer-events-auto flex cursor-pointer flex-col items-center gap-1 rounded-xl border border-sky-200/18 bg-slate-950/72 px-2.5 py-1.5 text-center shadow-lg backdrop-blur-md transition-colors hover:border-sky-300/65"
               >
                 {site.terrain && (
                   <span className="flex items-center gap-1 text-[10px] font-semibold tracking-wide" style={{ color: b.coast }}>
@@ -116,7 +184,7 @@ export function Atlas3DCanvas({ mapId, biome, sites, edges, onOpenSite }: Atlas3
                     {b.title}
                   </span>
                 )}
-                <span className="max-w-[11rem] text-[13px] leading-tight font-semibold text-slate-50 drop-shadow-sm">
+                <span className="max-w-[10.5rem] text-[12.5px] leading-tight font-semibold text-slate-50 drop-shadow-sm">
                   {site.title}
                 </span>
                 {site.terrain && (
@@ -130,7 +198,7 @@ export function Atlas3DCanvas({ mapId, biome, sites, edges, onOpenSite }: Atlas3
                     />
                   </div>
                 )}
-                <span className="text-[10.5px] leading-tight text-slate-300/90">{site.countText}</span>
+                <span className="text-[10px] leading-tight text-slate-300/90">{site.countText}</span>
                 {(site.next || site.weakCount > 0 || site.guide) && (
                   <div className="mt-0.5 flex flex-wrap justify-center gap-1">
                     {site.next && (
@@ -199,4 +267,4 @@ export function Atlas3DCanvas({ mapId, biome, sites, edges, onOpenSite }: Atlas3
       </div>
     </div>
   )
-}
+})

@@ -10,7 +10,7 @@ import { api, errorText, type ChapterOrchestrateStatus, type ExplorationMap, typ
   type Project, type Region } from '@/lib/api'
 import { assignAtlasBiomes, atlasBiomeVariables } from '@/lib/atlas-biomes'
 import type { Atlas3DEdgeInput, Atlas3DSiteInput, Atlas3DStatus } from '@/lib/atlas-3d-scene'
-import { Atlas3DCanvas } from './Atlas3DCanvas'
+import { Atlas3DCanvas, type Atlas3DCanvasHandle } from './Atlas3DCanvas'
 
 interface ProgressGain {
   explored: boolean
@@ -189,6 +189,17 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
     [project.id, root.children])
   const biome = continentBiomes.get(path[1]?.id ?? '') ?? 'astral'
 
+  const atlasRef = useRef<Atlas3DCanvasHandle>(null)
+  const [hudExpanded, setHudExpanded] = useState(false)
+
+  const navigateToPath = useCallback((nextPath: ExplorationMap[]) => {
+    if (nextPath.length < path.length && atlasRef.current) {
+      atlasRef.current.ascend(() => setPath(nextPath))
+    } else {
+      setPath(nextPath)
+    }
+  }, [path.length])
+
   const enterMaps = useCallback((...maps: ExplorationMap[]) => {
     setPath(previous => {
       if (maps.some(map => previous.some(ancestor => ancestor.id === map.id))) return previous
@@ -332,7 +343,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
         return lesson && lesson.status !== 'partial' && lesson.status !== 'failed'
       }).length
       const childBiome = current.id === root.id ? continentBiomes.get(map.id) ?? biome : biome
-      const [x, z] = layoutArchipelago(childCount, index, 8.6, 6.8)
+      const [x, z] = layoutArchipelago(childCount, index, 10.6, 8.6)
 
       nextSites.push({
         id,
@@ -405,95 +416,121 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
       data-celebrating={activeFeedback ? true : undefined}
     >
       <Atlas3DCanvas
+        ref={atlasRef}
         mapId={current.id}
+        depth={path.length}
         biome={biome}
         sites={sites3D}
         edges={edges3D}
         onOpenSite={handleOpenSite}
       />
 
-      <div className="terra-hud pointer-events-none relative z-10 order-first min-w-0 shrink-0 p-2 pb-0 sm:absolute sm:inset-x-0 sm:top-0 sm:p-5">
-        <Card className="terra-glass pointer-events-auto dark max-h-[30dvh] w-full min-w-0 gap-2 overflow-x-hidden overflow-y-auto overscroll-contain rounded-xl p-2.5 text-slate-100 sm:max-h-[48dvh] sm:max-w-lg sm:p-4">
-          <nav className="flex min-w-0 items-center gap-1" aria-label="地图层级">
-            {path.length > 1 && <Button size="icon-sm" variant="ghost" className="shrink-0" aria-label="返回上层地图"
-              onClick={() => setPath(path.slice(0, -1))}><ArrowLeft className="size-4" /></Button>}
-            <div ref={breadcrumb} className="terra-breadcrumb flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-0.5">
-              {path.map((map, index) => (
-                <Button key={map.id} variant="ghost" size="sm" className="h-7 max-w-full shrink-0 justify-start px-2"
-                  title={map.title} aria-current={map.id === current.id ? 'page' : undefined}
-                  onClick={() => setPath(path.slice(0, index + 1))}><span className="truncate">{map.title}</span></Button>
-              ))}
-            </div>
-          </nav>
-          <div className="grid grid-cols-2 gap-x-3 gap-y-1" aria-label="地图探索进度">
-            <ExplorationProgress key={current.id} explored={metrics.explored} total={metrics.total} percent={metrics.percent}
-              startPercent={startPercent} feedbackId={activeFeedback?.id} />
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-baseline justify-between gap-x-1 text-xs text-emerald-100">
-                <span>已掌握</span><span className="font-medium tabular-nums">{metrics.mastered}/{metrics.total} · {metrics.masteredPercent}%</span>
+      <div className="terra-hud pointer-events-none relative z-10 order-first min-w-0 shrink-0 p-2 pb-0 sm:absolute sm:inset-x-0 sm:top-0 sm:p-4">
+        <Card className="terra-glass pointer-events-auto dark max-h-[32dvh] w-full min-w-0 gap-2 overflow-x-hidden overflow-y-auto overscroll-contain rounded-xl p-2 text-slate-100 sm:max-h-[46dvh] sm:w-fit sm:max-w-lg sm:px-3 sm:py-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <nav className="flex min-w-0 flex-1 items-center gap-0.5" aria-label="地图层级">
+              {path.length > 1 && <Button size="icon-sm" variant="ghost" className="size-7 shrink-0" aria-label="返回上层地图"
+                onClick={() => navigateToPath(path.slice(0, -1))}><ArrowLeft className="size-3.5" /></Button>}
+              <div ref={breadcrumb} className="terra-breadcrumb flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
+                {path.map((map, index) => (
+                  <Button key={map.id} variant="ghost" size="sm" className="h-7 max-w-[10rem] shrink-0 justify-start px-2 text-xs"
+                    title={map.title} aria-current={map.id === current.id ? 'page' : undefined}
+                    onClick={() => navigateToPath(path.slice(0, index + 1))}><span className="truncate">{map.title}</span></Button>
+                ))}
               </div>
-              <Progress value={metrics.masteredPercent} aria-label="已掌握"
-                className="h-1 bg-emerald-950 [&_[data-slot=progress-indicator]]:bg-emerald-400" />
+            </nav>
+
+            <div className="flex shrink-0 items-center gap-2 border-l border-sky-200/15 pl-2 text-[11px] tabular-nums">
+              <span className="text-sky-200" title="已探索进度">探索 {metrics.percent}%</span>
+              <span className="text-emerald-300" title="已掌握进度">掌握 {metrics.masteredPercent}%</span>
+              {metrics.weakCount > 0 && <span className="rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-200">薄弱 {metrics.weakCount}</span>}
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-6 gap-1 px-1.5 text-[11px] text-slate-300 hover:text-white"
+                aria-expanded={hudExpanded}
+                onClick={() => setHudExpanded(open => !open)}
+              >
+                <span>{hudExpanded ? '收起' : '导览'}</span>
+                <ChevronDown className={`size-3 transition-transform ${hudExpanded ? 'rotate-180' : ''}`} aria-hidden="true" />
+              </Button>
             </div>
           </div>
-          {metrics.weakCount > 0 && <WeakBadge count={metrics.weakCount} />}
-          {current.route && <p className="flex items-start gap-2 text-xs leading-relaxed text-slate-300">
-            <Compass className="mt-0.5 size-3.5 shrink-0 text-sky-300" aria-hidden="true" />
-            <span className="line-clamp-1 wrap-anywhere sm:line-clamp-2" title={current.route}>{current.route}</span>
-          </p>}
-          {current.children.length > 0 && scope.overviewIds.length > 0 && (
-            <div className="flex flex-wrap gap-2" aria-label="本层导览">
-              {scope.overviewIds.map(id => {
-                const { node, region } = entries.get(id)!
-                return <Button key={id} size="sm" variant="outline" className="h-auto max-w-full flex-wrap py-1"
-                  title={node.title} onClick={() => onOpenNode(node, region)}>
-                  {guideLabel(node)}
-                  <span className="text-xs text-slate-300">{studyLabel(project.progress[id])}</span>
-                  <WeakBadge count={weakCounts.get(id) ?? 0} />
-                </Button>
-              })}
-            </div>
-          )}
-          {chapter && <ChapterPreparation key={`${current.id}:${chapter.id}`} projectId={project.id}
-            chapterId={chapter.id} needsLessons={chapter.nodes.some(node => !node.lesson
-              || node.lesson.status === 'partial' || node.lesson.status === 'failed')} />}
-          {relatedLinks.length > 0 && (
-            <Collapsible key={current.id} className="terra-routes rounded-lg border">
-              <CollapsibleTrigger asChild>
-                <Button variant="ghost" size="sm" className="h-7 w-full justify-start gap-1.5 text-xs">
-                  <Route aria-hidden="true" />星际航线
-                  <span className="text-slate-300 tabular-nums">{relatedLinks.length}</span>
-                  <ChevronDown className="terra-route-chevron ml-auto" aria-hidden="true" />
-                </Button>
-              </CollapsibleTrigger>
-              <CollapsibleContent className="max-h-36 space-y-1 overflow-y-auto overscroll-contain p-1">
-                {relatedLinks.map(link => (
-                  <div key={`${link.source}->${link.target}`} className="terra-route-row space-y-1 rounded-md border px-2 py-1.5 text-xs">
-                    <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1.5 sm:gap-2">
-                      {([link.source, link.target] as const).map((id, index) => {
-                        const entry = entries.get(id)
-                        const title = index === 0 ? link.source_title : link.target_title
-                        const scopeTitle = index === 0 ? link.source_scope : link.target_scope
-                        return <Fragment key={id}>
-                          {index === 1 && <ArrowRight className="size-3 shrink-0 text-sky-300" aria-label="指向" />}
-                          <div className="min-w-0">
-                            <p className="truncate text-slate-400" title={scopeTitle}>{scopeTitle}</p>
-                            {entry ? <Button variant="link" size="sm" className="h-auto max-w-full p-0 text-start text-xs text-sky-200 whitespace-normal wrap-anywhere"
-                              onClick={() => onOpenNode(entry.node, entry.region)}>{title}</Button> : <span>{title}</span>}
-                          </div>
-                        </Fragment>
-                      })}
-                    </div>
-                    <p className="flex flex-wrap items-baseline gap-1 text-slate-300 wrap-anywhere">
-                      <Badge variant="outline" className="border-sky-300/25 text-[10px] text-sky-100">
-                        {/延伸|拓展|扩展/.test(link.label) ? '延伸' : '先修'}
-                      </Badge>
-                      {link.label}
-                    </p>
+
+          {hudExpanded && (
+            <div className="space-y-2 border-t border-sky-200/12 pt-2">
+              <div className="grid grid-cols-2 gap-x-3 gap-y-1" aria-label="地图探索进度">
+                <ExplorationProgress key={current.id} explored={metrics.explored} total={metrics.total} percent={metrics.percent}
+                  startPercent={startPercent} feedbackId={activeFeedback?.id} />
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-1 text-xs text-emerald-100">
+                    <span>已掌握</span><span className="font-medium tabular-nums">{metrics.mastered}/{metrics.total} · {metrics.masteredPercent}%</span>
                   </div>
-                ))}
-              </CollapsibleContent>
-            </Collapsible>
+                  <Progress value={metrics.masteredPercent} aria-label="已掌握"
+                    className="h-1 bg-emerald-950 [&_[data-slot=progress-indicator]]:bg-emerald-400" />
+                </div>
+              </div>
+              {metrics.weakCount > 0 && <WeakBadge count={metrics.weakCount} />}
+              {current.route && <p className="flex items-start gap-2 text-xs leading-relaxed text-slate-300">
+                <Compass className="mt-0.5 size-3.5 shrink-0 text-sky-300" aria-hidden="true" />
+                <span className="line-clamp-2 wrap-anywhere" title={current.route}>{current.route}</span>
+              </p>}
+              {current.children.length > 0 && scope.overviewIds.length > 0 && (
+                <div className="flex flex-wrap gap-2" aria-label="本层导览">
+                  {scope.overviewIds.map(id => {
+                    const { node, region } = entries.get(id)!
+                    return <Button key={id} size="sm" variant="outline" className="h-auto max-w-full flex-wrap py-1"
+                      title={node.title} onClick={() => onOpenNode(node, region)}>
+                      {guideLabel(node)}
+                      <span className="text-xs text-slate-300">{studyLabel(project.progress[id])}</span>
+                      <WeakBadge count={weakCounts.get(id) ?? 0} />
+                    </Button>
+                  })}
+                </div>
+              )}
+              {chapter && <ChapterPreparation key={`${current.id}:${chapter.id}`} projectId={project.id}
+                chapterId={chapter.id} needsLessons={chapter.nodes.some(node => !node.lesson
+                  || node.lesson.status === 'partial' || node.lesson.status === 'failed')} />}
+              {relatedLinks.length > 0 && (
+                <Collapsible key={current.id} className="terra-routes rounded-lg border">
+                  <CollapsibleTrigger asChild>
+                    <Button variant="ghost" size="sm" className="h-7 w-full justify-start gap-1.5 text-xs">
+                      <Route aria-hidden="true" />星际航线
+                      <span className="text-slate-300 tabular-nums">{relatedLinks.length}</span>
+                      <ChevronDown className="terra-route-chevron ml-auto" aria-hidden="true" />
+                    </Button>
+                  </CollapsibleTrigger>
+                  <CollapsibleContent className="max-h-36 space-y-1 overflow-y-auto overscroll-contain p-1">
+                    {relatedLinks.map(link => (
+                      <div key={`${link.source}->${link.target}`} className="terra-route-row space-y-1 rounded-md border px-2 py-1.5 text-xs">
+                        <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1.5 sm:gap-2">
+                          {([link.source, link.target] as const).map((id, index) => {
+                            const entry = entries.get(id)
+                            const title = index === 0 ? link.source_title : link.target_title
+                            const scopeTitle = index === 0 ? link.source_scope : link.target_scope
+                            return <Fragment key={id}>
+                              {index === 1 && <ArrowRight className="size-3 shrink-0 text-sky-300" aria-label="指向" />}
+                              <div className="min-w-0">
+                                <p className="truncate text-slate-400" title={scopeTitle}>{scopeTitle}</p>
+                                {entry ? <Button variant="link" size="sm" className="h-auto max-w-full p-0 text-start text-xs text-sky-200 whitespace-normal wrap-anywhere"
+                                  onClick={() => onOpenNode(entry.node, entry.region)}>{title}</Button> : <span>{title}</span>}
+                              </div>
+                            </Fragment>
+                          })}
+                        </div>
+                        <p className="flex flex-wrap items-baseline gap-1 text-slate-300 wrap-anywhere">
+                          <Badge variant="outline" className="border-sky-300/25 text-[10px] text-sky-100">
+                            {/延伸|拓展|扩展/.test(link.label) ? '延伸' : '先修'}
+                          </Badge>
+                          {link.label}
+                        </p>
+                      </div>
+                    ))}
+                  </CollapsibleContent>
+                </Collapsible>
+              )}
+            </div>
           )}
           <div role="status" aria-atomic="true" className={completed.length ? 'text-sm font-medium text-emerald-200' : 'sr-only'}>
             {completed.map(item => `${item.title}${item.verb}`).join('、')}
