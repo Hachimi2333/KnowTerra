@@ -1,10 +1,10 @@
 import { LoaderCircle, Maximize2, MessageSquare, Minimize2, X } from 'lucide-react'
-import { useEffect, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
-import { api, ApiError, errorText, type KnowledgeNode, type LessonJob, type NodeProgress, type Project, type Region } from '@/lib/api'
+import { api, ApiError, errorText, type KnowledgeNode, type LessonJob, type NodeProgress, type Project, type ReadingPageContext, type Region } from '@/lib/api'
 import { LessonReader } from './LessonReader'
 import { DocumentCard } from './DocumentCard'
 
@@ -24,7 +24,9 @@ interface DocumentFloatingViewerProps {
   fallbackFocus?: RefObject<HTMLButtonElement | null>
   tutorVisible?: boolean
   onClose: () => void
-  onAskNode: (node: KnowledgeNode, draft?: string) => void
+  onAskNode: (node: KnowledgeNode, draft?: string, page?: ReadingPageContext | null) => void
+  initialPageId?: string | null
+  onReadingPageChange?: (page: ReadingPageContext | null) => void
   modelConfigured: boolean
   onLessonCreated: (next: Project, nodeId: string) => void
   onRelated: (nodeId: string) => void
@@ -46,12 +48,15 @@ function NodeDocumentViewer({
   tutorVisible,
   onClose,
   onAskNode,
+  initialPageId,
+  onReadingPageChange,
   modelConfigured,
   onLessonCreated,
   onRelated,
   onSource,
   onProgress,
 }: DocumentFloatingViewerProps) {
+  const currentPage = useRef<ReadingPageContext | null>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
   const [fullscreen, setFullscreen] = useState(false)
   const [retry, setRetry] = useState(0)
@@ -67,6 +72,10 @@ function NodeDocumentViewer({
   const preview = previewPages.length > 0
   const lesson = preview ? { pages: previewPages, practice_count: 0 } : node.lesson
   const hasContent = Boolean(lesson)
+  const handleReadingPage = useCallback((page: ReadingPageContext | null) => {
+    currentPage.current = page
+    onReadingPageChange?.(page)
+  }, [onReadingPageChange])
   const readyPages = job.ready_pages ?? previewPages.length
   const totalPages = job.total_pages ?? 0
 
@@ -209,7 +218,7 @@ function NodeDocumentViewer({
               size="sm"
               className="h-7 gap-1.5 text-xs"
               aria-label="关联到问答"
-              onClick={() => onAskNode(node)}
+              onClick={() => onAskNode(node, undefined, currentPage.current)}
             >
               <MessageSquare className="size-3.5" />
               <span className="hidden sm:inline">关联到问答</span>
@@ -259,11 +268,11 @@ function NodeDocumentViewer({
               </div>
             ))}
             {lesson ? (
-              <LessonReader project={project} node={node} lesson={lesson} preview={preview}
+              <LessonReader key={initialPageId ?? undefined} initialPageId={initialPageId} onReadingPageChange={handleReadingPage} project={project} node={node} lesson={lesson} preview={preview}
                 onProgress={onProgress} onSource={onSource} onRelated={onRelated} onClose={onClose}
                 onExperimentReady={onLessonCreated} onRetry={modelConfigured ? retryLesson : undefined}
                 retryDisabled={preparing || job.state === 'failed'}
-                onAsk={modelConfigured ? question => onAskNode(node, question) : undefined} />
+                onAsk={modelConfigured ? (question, page) => onAskNode(node, question, page) : undefined} />
             ) : node.blocks.length === 0 || shouldPrepare ? (
               <section className="min-w-0 space-y-4 wrap-anywhere" aria-label="微课准备状态">
                 <h2 className="text-2xl font-bold">{node.title}</h2>

@@ -145,8 +145,8 @@ export interface KnowledgeNode {
     practice_count: number
     practice_pending?: boolean
     goal?: string | null
-    status?: 'ready' | 'partial' | 'failed'
-    source?: 'scripted' | 'legacy' | 'builtin'
+    status?: LessonStatus
+    source?: LessonSource
     review_flags?: string[]
     reviewed_by_teacher?: boolean
     published_at?: string | null
@@ -167,6 +167,72 @@ export interface ExplorationMap {
   route: string
   children: ExplorationMap[]
   node_ids: string[]
+}
+
+export type LessonStatus = 'ready' | 'partial' | 'failed'
+export type LessonSource = 'scripted' | 'legacy' | 'builtin'
+export type QualityDimension = 'restate' | 'exemplify' | 'distinguish' | 'predict' | 'transfer'
+export type ReadingPageContext = Pick<LessonPage, 'id' | 'claim'>
+
+export interface NodeHeatmapItem {
+  node_id: string
+  title: string
+  level: NodeLevel
+  explored_count: number
+  mastered_count: number
+  explored_rate: number
+  mastered_rate: number
+  avg_attempts: number
+  wrong_count: number
+  reviewed_by_teacher: boolean
+  published_at: string | null
+  quality_total: number | null
+}
+
+export interface LowQualityPage {
+  node_id: string
+  node_title: string
+  page_id: string
+  quality_total: number | null
+  reason: string
+}
+
+export interface TopMisconception {
+  node_id: string
+  node_title: string
+  review_page: string | null
+  hint: string
+  count: number
+}
+
+export interface ProjectAnalytics {
+  project_id: string
+  learner_count: number
+  node_heatmap: NodeHeatmapItem[]
+  low_quality_pages: LowQualityPage[]
+  top_misconceptions: TopMisconception[]
+}
+
+export type LessonQuality = Record<QualityDimension, number | null> & {
+  source: LessonSource
+  total: number | null
+  evidence: Partial<Record<QualityDimension, Array<{ page_id: string; quote: string }>>>
+  weak_pages: string[]
+  reason: string
+}
+
+export interface LessonQualityResponse {
+  status: LessonStatus
+  source: LessonSource
+  quality: LessonQuality | null
+  review_flags: string[]
+}
+
+export interface PublishLessonResponse {
+  node_id: string
+  reviewed_by_teacher: boolean
+  published_at: string
+  status: LessonStatus
 }
 
 export interface ExplorationMetrics {
@@ -375,6 +441,14 @@ function jobFromApi(job: ApiLessonJob): LessonJob {
 }
 
 export const api = {
+  projectAnalytics: (projectId: string, signal?: AbortSignal) =>
+    request<ProjectAnalytics>(`/projects/${projectId}/analytics`, { signal }),
+  lessonQuality: (projectId: string, nodeId: string, signal?: AbortSignal) =>
+    request<LessonQualityResponse>(`/projects/${projectId}/nodes/${nodeId}/lesson-quality`, { signal }),
+  regenerateLessonPage: (projectId: string, nodeId: string, pageId: string) =>
+    post<ApiProject>(`/projects/${projectId}/nodes/${nodeId}/lesson/pages/${pageId}/regenerate`).then(projectFromApi),
+  publishLesson: (projectId: string, nodeId: string) =>
+    post<PublishLessonResponse>(`/projects/${projectId}/nodes/${nodeId}/lesson/publish`),
   orchestrateChapter: (projectId: string, chapterId: string, signal?: AbortSignal) =>
     post<ChapterOrchestration>(`/projects/${projectId}/chapters/${chapterId}/orchestrate`, undefined, signal),
   chapterOrchestrateStatus: (projectId: string, chapterId: string, signal?: AbortSignal) =>
@@ -487,10 +561,11 @@ export const api = {
   deleteSession: (projectId: string, sessionId: string) => (
     request<{ deleted: boolean }>(`/projects/${projectId}/sessions/${sessionId}`, { method: 'DELETE' })
   ),
-  sendMessage: (projectId: string, sessionId: string, question: string, nodeId: string | null) => (
+  sendMessage: (projectId: string, sessionId: string, question: string, nodeId: string | null, pageId?: string | null) => (
     post<SendMessageResult>(`/projects/${projectId}/sessions/${sessionId}/messages`, {
       question,
       node_id: nodeId,
+      ...(pageId ? { page_id: pageId } : {}),
     })
   ),
 }

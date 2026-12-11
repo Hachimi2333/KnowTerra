@@ -1,5 +1,5 @@
 import {
-  AlertCircle, Backpack, LoaderCircle, MessageSquare, Moon, Settings2, Sun,
+  AlertCircle, Backpack, ClipboardList, LoaderCircle, MessageSquare, Moon, Settings2, Sun,
 } from 'lucide-react'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -19,6 +19,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import {
   api, errorText, type Citation, type KnowledgeNode, type MaterialDetail,
   type MaterialSummary, type NodeProgress, type Project, type ProjectSummary,
+  type PublishLessonResponse, type ReadingPageContext,
   type Region, type ServiceStatus,
 } from '@/lib/api'
 import { AppSidebar } from './components/AppSidebar'
@@ -29,6 +30,7 @@ import {
 import { ExplorationAtlas } from './components/ExplorationAtlas'
 import { OverviewAtlas } from './components/OverviewAtlas'
 import { ThemeProvider, useTheme } from './components/ThemeProvider'
+import { TeacherWorkbench } from './components/TeacherWorkbench'
 import { Tutor } from './components/Tutor'
 
 type Overlay = 'create' | 'settings' | 'source' | 'material' | null
@@ -72,7 +74,11 @@ function KnowTerraShell() {
   const [project, setProject] = useState<Project | null>(null)
   const [service, setService] = useState<ServiceStatus | null>(null)
   const [openNodeId, setOpenNodeId] = useState<string | null>(null)
+  const [initialPageId, setInitialPageId] = useState<string | null>(null)
+  const [readingPage, setReadingPage] = useState<ReadingPageContext | null>(null)
+  const [teacherOpen, setTeacherOpen] = useState(false)
   const [tutorDraft, setTutorDraft] = useState<{ text: string } | null>(null)
+  const [tutorPage, setTutorPage] = useState<{ page: ReadingPageContext | null; followReading: boolean } | null>(null)
   const [tutorNodeId, setTutorNodeId] = useState<string | null>(null)
   const [tutorOpen, setTutorOpen] = useState(false)
   const [tutorMounted, setTutorMounted] = useState(false)
@@ -101,6 +107,9 @@ function KnowTerraShell() {
   function showProject(next: Project) {
     setProject(next)
     setOpenNodeId(null)
+    setInitialPageId(null)
+    setTeacherOpen(false)
+    setTutorPage(null)
     setTutorNodeId(null)
     setTutorDraft(null)
     localStorage.setItem('knowterra-project', next.id)
@@ -175,7 +184,8 @@ function KnowTerraShell() {
     })
   }, [])
 
-  const openNodeCard = useCallback((next: KnowledgeNode, _area: Region) => {
+  const openNodeCard = useCallback((next: KnowledgeNode, _area: Region, pageId: string | null = null) => {
+    setInitialPageId(pageId)
     setOpenNodeId(next.id)
     if (project && !project.progress[next.id]) {
       const id = project.id
@@ -230,8 +240,9 @@ function KnowTerraShell() {
     }
   }, [])
 
-  const handleAskNode = useCallback((target: KnowledgeNode, draft?: string) => {
+  const handleAskNode = useCallback((target: KnowledgeNode, draft?: string, page?: ReadingPageContext | null) => {
     setTutorNodeId(target.id)
+    setTutorPage({ page: page ?? null, followReading: !draft })
     if (draft) setTutorDraft({ text: draft })
     changeTutorOpen(true)
     requestAnimationFrame(() => tutorPanel.current?.focus({ preventScroll: true }))
@@ -239,7 +250,7 @@ function KnowTerraShell() {
 
   useEffect(() => {
     function handleShortcut(event: KeyboardEvent) {
-      if (event.defaultPrevented || overlay) return
+      if (event.defaultPrevented || overlay || teacherOpen) return
       if (event.key === 'Escape' && tutorOpen && !bagOpen) {
         event.preventDefault()
         changeTutorOpen(false)
@@ -252,7 +263,7 @@ function KnowTerraShell() {
     }
     window.addEventListener('keydown', handleShortcut)
     return () => window.removeEventListener('keydown', handleShortcut)
-  }, [bagOpen, changeTutorOpen, overlay, tutorOpen])
+  }, [bagOpen, changeTutorOpen, overlay, teacherOpen, tutorOpen])
 
   useEffect(() => {
     if (tutorOpen) tutorPanel.current?.focus({ preventScroll: true })
@@ -296,6 +307,19 @@ function KnowTerraShell() {
       ...current,
       regions: current.regions.map(region => ({
         ...region, nodes: region.nodes.map(node => node.id === nodeId ? generated : node),
+      })),
+    } : current)
+  }, [])
+
+  const mergePublication = useCallback((projectId: string, published: PublishLessonResponse) => {
+    setProject(current => current?.id === projectId ? {
+      ...current,
+      regions: current.regions.map(region => ({
+        ...region, nodes: region.nodes.map(node => node.id === published.node_id && node.lesson
+          ? { ...node, lesson: { ...node.lesson,
+              reviewed_by_teacher: published.reviewed_by_teacher, published_at: published.published_at,
+              status: published.status,
+            } } : node),
       })),
     } : current)
   }, [])
@@ -344,7 +368,7 @@ function KnowTerraShell() {
         <ExplorationAtlas
           key={project.id}
           root={project.exploration_map}
-          feedbackPaused={Boolean(openEntry || overlay || bagOpen || tutorOpen)}
+          feedbackPaused={Boolean(openEntry || overlay || bagOpen || tutorOpen || teacherOpen)}
           project={project}
           onOpenNode={openNodeCard}
         />
@@ -358,11 +382,13 @@ function KnowTerraShell() {
           region={openEntry.region}
           regionIndex={openEntry.regionIndex}
           node={openEntry.node}
-          canCloseOnEscape={overlay === null && !bagOpen && !tutorOpen}
+          canCloseOnEscape={overlay === null && !bagOpen && !tutorOpen && !teacherOpen}
           fallbackFocus={bagTrigger}
           tutorVisible={tutorOpen}
           onClose={() => setOpenNodeId(null)}
           onAskNode={handleAskNode}
+          initialPageId={initialPageId}
+          onReadingPageChange={setReadingPage}
           modelConfigured={Boolean(service?.model_configured)}
           onLessonCreated={mergeLesson}
           onRelated={id => {
@@ -452,7 +478,7 @@ function KnowTerraShell() {
               <TooltipTrigger asChild>
                 <div className="flex items-center gap-2 rounded-md border bg-muted/30 px-2.5 py-1.5">
                   <span className="hidden text-xs text-muted-foreground sm:inline">进度</span>
-                  <Progress value={progressPercent} aria-label="学习进度" className="h-1.5 w-16 sm:w-24" />
+                  <Progress value={progressPercent} aria-label="学习进度" className="h-1.5 w-10 sm:w-24" />
                   <span className="text-xs font-medium tabular-nums">
                     {exploredCount}/{allNodes.length}
                   </span>
@@ -495,6 +521,12 @@ function KnowTerraShell() {
                 </TooltipTrigger>
                 <TooltipContent>模型配置</TooltipContent>
               </Tooltip>
+
+              <Button variant="outline" size="sm" aria-label="教师工作台" title="教师工作台"
+                className="px-2 sm:px-3" onClick={() => setTeacherOpen(true)}>
+                <ClipboardList aria-hidden="true" />
+                <span className="hidden sm:inline">教师工作台</span>
+              </Button>
 
               <ThemeToggleButton />
 
@@ -540,7 +572,12 @@ function KnowTerraShell() {
                   project={project}
                   selectedNodeId={tutorNodeId}
                   draftRequest={tutorDraft}
-                  onSelectNodeId={setTutorNodeId}
+                  selectedPage={tutorPage?.followReading && openNodeId === tutorNodeId && openEntry
+                    ? readingPage : tutorPage?.page}
+                  onSelectNodeId={nodeId => {
+                    setTutorNodeId(nodeId)
+                    setTutorPage(null)
+                  }}
                   canChat={Boolean(service?.model_configured)}
                   onConfig={() => setOverlay('settings')}
                   onSource={(materialId, number) => void openSource(materialId, number)}
@@ -551,6 +588,16 @@ function KnowTerraShell() {
           </Collapsible>
         </div>
       </main>
+
+      <TeacherWorkbench key={project.id} project={project} open={teacherOpen} onOpenChange={setTeacherOpen}
+        modelConfigured={Boolean(service?.model_configured)} onLessonUpdated={mergeLesson} onPublished={mergePublication}
+        onOpenLesson={(nodeId, pageId) => {
+          const region = project.regions.find(item => item.nodes.some(node => node.id === nodeId))
+          const node = region?.nodes.find(item => item.id === nodeId)
+          if (!region || !node?.lesson) return
+          setTeacherOpen(false)
+          openNodeCard(node, region, pageId)
+        }} />
 
       <Dialog open={overlay !== null} onOpenChange={open => { if (!open) setOverlay(null) }}>
         {overlay === 'create' && (

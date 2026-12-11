@@ -21,13 +21,14 @@ import { Separator } from '@/components/ui/separator'
 import { Textarea } from '@/components/ui/textarea'
 import {
   api, errorText, sourceLabel,
-  type ChatMessage, type ChatSessionSummary, type Project,
+  type ChatMessage, type ChatSessionSummary, type Project, type ReadingPageContext,
 } from '@/lib/api'
 import { cn } from '@/lib/utils'
 
 interface TutorProps {
   project: Project
   selectedNodeId: string | null
+  selectedPage?: ReadingPageContext | null
   draftRequest?: { text: string } | null
   onSelectNodeId: (nodeId: string | null) => void
   canChat: boolean
@@ -68,6 +69,7 @@ const NO_CARD_VALUE = '__none__'
 export function Tutor({
   project,
   selectedNodeId,
+  selectedPage,
   draftRequest,
   onSelectNodeId,
   canChat,
@@ -265,7 +267,7 @@ export function Tutor({
         setActiveSessionId(sessionId)
         setSessions(current => [created, ...current])
       }
-      const result = await api.sendMessage(project.id, sessionId, question, selectedNodeId)
+      const result = await api.sendMessage(project.id, sessionId, question, selectedNodeId, selectedPage?.id)
       setAnimatedReplyId(result.assistant_message.id)
       setMessages([...previousMessages, result.user_message, result.assistant_message])
       if (soundEnabled) playReplySound()
@@ -475,6 +477,9 @@ export function Tutor({
           </Select>
         </div>
 
+        {selectedPage?.claim && <p className="line-clamp-2 text-xs text-muted-foreground wrap-anywhere" title={selectedPage.claim}>
+          当前关联页 · {selectedPage.claim}
+        </p>}
         <div className="flex items-end gap-2">
           <Label className="sr-only" htmlFor="tutor-question">输入问题</Label>
           <Textarea

@@ -1,6 +1,6 @@
 import { ArrowRightLeft, BookOpen, CircleCheck, CircleHelp, Lightbulb, ListOrdered, TriangleAlert } from 'lucide-react'
 import { LessonText } from './LessonText'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -8,7 +8,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
-import { api, errorText, type KnowledgeNode, type LessonJob, type LessonPage, type LessonPageKind, type NodeProgress, type Project } from '@/lib/api'
+import { api, errorText, type KnowledgeNode, type LessonJob, type LessonPage, type LessonPageKind, type NodeProgress, type Project, type ReadingPageContext } from '@/lib/api'
 import { DocumentSection } from './DocumentCard'
 import { AnnotatedCode, AnnotatedSlide, SearchTrace } from './LessonMedia'
 
@@ -216,7 +216,7 @@ function PracticeGeneration({ projectId, nodeId, onReady }: {
 function PracticeReader({ projectId, nodeId, count, onReview, onProgress, onAsk, onResult }: {
   projectId: string; nodeId: string; count: number
   onReview: (id: string, hint: string) => void; onProgress: UpdateProgress
-  onAsk?: (question: string) => void
+  onAsk?: (question: string, reviewPage: string) => void
   onResult: (result: NonNullable<Awaited<ReturnType<typeof api.practice>>["result"]>) => void
 }) {
   const [set, setSet] = useState(0)
@@ -289,7 +289,7 @@ function PracticeReader({ projectId, nodeId, count, onReview, onProgress, onAsk,
                     <div className="flex flex-wrap gap-2">
                       <Button variant="outline" size="sm" onClick={() => onReview(result.review_page, result.hint || result.explanation)}>回到对应讲解</Button>
                       {onAsk && <Button variant="outline" size="sm" onClick={() => onAsk(
-                        `这道题是：${item.question} 我选了「${item.options[result.selected_option]}」。请结合课件，从我混淆的那一步讲起。`
+                        `这道题是：${item.question} 我选了「${item.options[result.selected_option]}」。请结合课件，从我混淆的那一步讲起。`, result.review_page
                       )}>请助教讲这道错题</Button>}
                     </div>
                   </>}
@@ -313,17 +313,20 @@ function PracticeReader({ projectId, nodeId, count, onReview, onProgress, onAsk,
   )
 }
 
-export function LessonReader({ project, node, lesson, onProgress, onSource, onRelated, onAsk, onExperimentReady, onClose, onRetry, retryDisabled, preview = false }: {
+export function LessonReader({ project, node, lesson, onProgress, onSource, onRelated, onAsk, onExperimentReady, onClose, onRetry, retryDisabled, preview = false, initialPageId, onReadingPageChange }: {
   project: Project; node: KnowledgeNode; lesson: NonNullable<KnowledgeNode['lesson']>; onProgress: UpdateProgress
   onSource: (materialId: string, page: number) => void; onRelated: (id: string) => void
-  onAsk?: (question: string) => void
+  onAsk?: (question: string, page: ReadingPageContext | null) => void
   onExperimentReady: (project: Project, nodeId: string) => void
   onClose: () => void
   onRetry?: () => void
   retryDisabled?: boolean
   preview?: boolean
+  initialPageId?: string | null
+  onReadingPageChange?: (page: ReadingPageContext | null) => void
 }) {
-  const [index, setIndex] = useState(0)
+  const [index, setIndex] = useState(() =>
+    initialPageId ? reviewIndex(lesson.pages, initialPageId) : 0)
   const [tab, setTab] = useState<LessonTab>('reading')
   const [labId, setLabId] = useState<string>()
   const [openedLabs, setOpenedLabs] = useState<string[]>([])
@@ -340,10 +343,16 @@ export function LessonReader({ project, node, lesson, onProgress, onSource, onRe
   const safeIndex = Math.min(index, Math.max(0, lesson.pages.length - 1))
   const page = lesson.pages[safeIndex]
   const heading = useRef<HTMLHeadingElement>(null)
-  const interacted = useRef(false)
+  const interacted = useRef(Boolean(initialPageId))
   const [marking, setMarking] = useState(false)
   const [markError, setMarkError] = useState('')
   const [review, setReview] = useState<Awaited<ReturnType<typeof api.lessonReview>> | null>(null)
+
+  const activePage = activeTab === 'lab' ? lesson.pages.find(item => item.id === activeLab) : page
+  useLayoutEffect(() => {
+    onReadingPageChange?.(activePage && !preview ? { id: activePage.id, claim: activePage.claim } : null)
+    return () => onReadingPageChange?.(null)
+  }, [activePage, preview, onReadingPageChange])
 
   const showExperiment = useCallback((next: Project, nodeId: string) => {
     const updated = next.regions.flatMap(region => region.nodes).find(item => item.id === nodeId)
@@ -519,7 +528,10 @@ export function LessonReader({ project, node, lesson, onProgress, onSource, onRe
           {practiceOpened && practiceCount === 0 && <PracticeGeneration projectId={project.id} nodeId={node.id}
             onReady={setGeneratedPracticeCount} />}
           {practiceOpened && practiceCount > 0 && <PracticeReader projectId={project.id} nodeId={node.id} count={practiceCount} onProgress={onProgress}
-            onAsk={onAsk} onResult={results => {
+            onAsk={onAsk && ((question, reviewPage) => {
+              const target = lesson.pages[reviewIndex(lesson.pages, reviewPage)]
+              onAsk(question, target ? { id: target.id, claim: target.claim } : null)
+            })} onResult={results => {
               const wrong = results.find(result => !result.correct)
               setReview(wrong ? { state: 'review', page: wrong.review_page, hint: wrong.hint || wrong.explanation } :
                 { state: 'passed', page: null, hint: null })
