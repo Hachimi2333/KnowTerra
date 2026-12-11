@@ -411,10 +411,35 @@
 }
 
 .terra-sanctum-backdrop {
-  background: rgba(5, 9, 17, .68);
-  backdrop-filter: blur(3px);
+  background: rgba(6, 11, 22, .68);
+  backdrop-filter: blur(6px);
 }
-.terra-sanctum.dark,
+.terra-sanctum {
+  --background: #faf8f4;
+  --card: #fff;
+  --popover: #fff;
+  --foreground: #182235;
+  --card-foreground: #182235;
+  --popover-foreground: #182235;
+  --muted: #f2eee6;
+  --muted-foreground: #526075;
+  --accent: #eae4d8;
+  --accent-foreground: #182235;
+  --primary: #1e40af;
+  --primary-foreground: #fff;
+  --secondary: #efece4;
+  --secondary-foreground: #1e293b;
+  --border: rgba(24, 34, 53, .12);
+  --input: rgba(24, 34, 53, .16);
+  --ring: #2563eb;
+  --destructive: #b91c1c;
+  color-scheme: light;
+  color: var(--foreground);
+  background: var(--background);
+  border: 1px solid rgba(255, 255, 255, .65);
+  box-shadow: 0 24px 60px -12px rgba(3, 8, 20, .72), 0 0 0 1px rgba(148, 189, 255, .18);
+  animation: terra-sanctum-enter .37s cubic-bezier(.18, .85, .28, 1.1) both;
+}
 .terra-utility-panel.dark {
   --card: #192336;
   --foreground: #e8effb;
@@ -436,17 +461,46 @@
   backdrop-filter: blur(24px) saturate(150%);
   box-shadow: 0 20px 40px -10px rgba(0, 0, 0, .8), 0 0 32px #5488c130;
 }
-.terra-sanctum.dark { animation: terra-sanctum-enter .37s cubic-bezier(.18, .85, .28, 1.1) both; }
-.terra-sanctum-header { background: rgba(24, 39, 57, .78); }
+.terra-sanctum-header {
+  background: rgba(255, 255, 255, .88);
+  backdrop-filter: blur(12px);
+}
 .terra-sanctum [data-slot=tabs-content][hidden] { display: none; }
-.terra-lesson-tabs { background: #0f1828; border: 1px solid #50668463; }
-.terra-lesson-tabs [data-state=active] { color: #ddedff; background: #263f5b; }
+.terra-sanctum .terra-lesson-tabs { background: var(--secondary); border: 1px solid var(--border); }
+.terra-sanctum .terra-lesson-tabs [data-state=active] {
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: 0 1px 3px rgba(24, 34, 53, .11);
+}
+
+.terra-beat { --beat-ink: var(--primary); --beat-paper: var(--muted); --beat-rule: var(--border); }
+.terra-beat[data-kind=hook] {
+  --beat-ink: var(--color-amber-700); --beat-paper: var(--color-amber-50); --beat-rule: var(--color-amber-300);
+}
+.terra-beat[data-kind=intuition] {
+  --beat-ink: var(--color-sky-700); --beat-paper: var(--color-sky-50); --beat-rule: var(--color-sky-300);
+}
+.terra-beat[data-kind=formal] {
+  --beat-ink: var(--color-indigo-700); --beat-paper: var(--color-indigo-50); --beat-rule: var(--color-indigo-400);
+}
+.terra-beat[data-kind=demo] {
+  --beat-ink: var(--color-blue-700); --beat-paper: var(--color-blue-50); --beat-rule: var(--color-blue-300);
+}
+.terra-beat[data-kind=counter] {
+  --beat-ink: var(--color-rose-700); --beat-paper: var(--color-rose-50); --beat-rule: var(--color-rose-300);
+}
+.terra-beat[data-kind=transfer] {
+  --beat-ink: var(--color-violet-700); --beat-paper: var(--color-violet-50); --beat-rule: var(--color-violet-300);
+}
+.terra-beat[data-kind=close] {
+  --beat-ink: var(--color-emerald-700); --beat-paper: var(--color-emerald-50); --beat-rule: var(--color-emerald-300);
+}
 @keyframes terra-sanctum-enter {
   from { opacity: 0; transform: translateY(20px) scale(.975); }
   to { opacity: 1; transform: none; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .terra-sanctum.dark { animation: none; }
+  .terra-sanctum { animation: none; }
 }
 
 
@@ -524,7 +578,7 @@
 
 @media (min-width: 72rem) {
   .terra-sanctum-backdrop[data-fullscreen]:not([data-tutor-open]) .terra-binary-workspace {
-    grid-template-columns: minmax(15rem, 1fr) minmax(0, 2.8fr);
+    grid-template-columns: minmax(13rem, 1fr) minmax(0, 2fr);
     align-items: start;
   }
 }

@@ -199,7 +199,7 @@ function NodeDocumentViewer({
       }}
     >
       <Card
-        className={`terra-sanctum dark flex max-h-full w-full flex-col gap-0 overflow-hidden py-0 ${hasContent ? 'h-full max-h-[52rem]' : ''}`}
+        className={`terra-sanctum flex max-h-full w-full flex-col gap-0 overflow-hidden py-0 ${hasContent ? 'h-full max-h-[52rem]' : ''}`}
         style={{ maxWidth: fullscreen ? undefined : hasContent ? '76rem' : '48rem' }}
       >
         <div className="terra-sanctum-header flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2.5 sm:px-4">
@@ -243,7 +243,7 @@ function NodeDocumentViewer({
         </div>
 
         <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-y-contain" role="region" aria-label="课程阅读区" data-lesson-scroll tabIndex={0}>
-          <div className="min-w-0 space-y-4 p-4 sm:p-5">
+          <div className="mx-auto w-full min-w-0 max-w-3xl space-y-4 px-4 py-5 sm:px-6 sm:py-8">
             {shouldPrepare && (job.state === 'failed' ? (
               <Alert variant="destructive">
                 <AlertDescription className="flex flex-wrap items-center gap-2 wrap-anywhere">
