@@ -113,11 +113,11 @@ const NEBULA_FRAG = /* glsl */ `
 
   float fbm(vec3 p) {
     float v = 0.0;
-    float a = 0.52;
-    for (int i = 0; i < 4; i++) {
+    float a = 0.56;
+    for (int i = 0; i < 2; i++) {
       v += a * noise(p);
-      p = p * 2.04 + vec3(0.13, -0.09, 0.17);
-      a *= 0.5;
+      p = p * 2.1 + vec3(0.13, -0.09, 0.17);
+      a *= 0.46;
     }
     return v;
   }
@@ -125,13 +125,12 @@ const NEBULA_FRAG = /* glsl */ `
   void main() {
     vec3 d = normalize(vDir);
     float band = exp(-abs(d.y * 2.2 + sin(d.x * 2.4 + d.z * 1.8) * 0.35) * 2.1);
-    float n1 = fbm(d * 3.2 + vec3(uTime * 0.012, 0.0, -uTime * 0.008));
-    float n2 = fbm(d * 6.5 - vec3(0.0, uTime * 0.01, uTime * 0.015));
-    float nebula = smoothstep(0.32, 0.82, n1 * 0.68 + n2 * 0.32) * (0.35 + band * 0.95);
-    float core = smoothstep(0.58, 0.92, n1 * n2 * 1.7) * band;
+    float n1 = fbm(d * 3.1 + vec3(uTime * 0.012, 0.0, -uTime * 0.008));
+    float nebula = smoothstep(0.28, 0.82, n1) * (0.38 + band * 0.95);
+    float core = smoothstep(0.54, 0.88, n1) * band;
 
     vec3 col = mix(uColorA, uColorB, nebula * 0.85);
-    col += uAccent * core * 0.55;
+    col += uAccent * core * 0.52;
     col += uColorB * smoothstep(-0.35, 0.25, -d.y) * 0.25;
     gl_FragColor = vec4(col, 1.0);
   }
@@ -172,11 +171,11 @@ const CLOUD_SEA_FRAG = /* glsl */ `
 
   float fbm2(vec2 p) {
     float v = 0.0;
-    float a = 0.5;
-    for (int i = 0; i < 4; i++) {
+    float a = 0.56;
+    for (int i = 0; i < 2; i++) {
       v += a * noise2(p);
-      p = p * 2.03 + vec2(1.7, 9.2);
-      a *= 0.5;
+      p = p * 2.08 + vec2(1.7, 9.2);
+      a *= 0.45;
     }
     return v;
   }
@@ -187,16 +186,14 @@ const CLOUD_SEA_FRAG = /* glsl */ `
     float radialFade = 1.0 - smoothstep(26.0, 82.0, dist);
     if (radialFade <= 0.001) discard;
 
-    vec2 flow = pos * 0.055 + vec2(uTime * 0.018, -uTime * 0.011);
+    vec2 flow = pos * 0.058 + vec2(uTime * 0.018, -uTime * 0.011);
     float c1 = fbm2(flow);
-    float c2 = fbm2(pos * 0.11 - vec2(uTime * 0.012, uTime * 0.016) + c1 * 1.4);
-    float clouds = smoothstep(0.28, 0.84, c1 * 0.55 + c2 * 0.45);
+    float clouds = smoothstep(0.24, 0.84, c1);
 
-    // Subtle luminous cartography wave rings embedded in the cloud sea
     float ringWave = smoothstep(0.96, 1.0, cos(dist * 0.72 - uTime * 0.35)) * 0.18 * (1.0 - smoothstep(8.0, 48.0, dist));
 
     vec3 col = mix(uCloudA, uCloudB, clouds * 0.65 + ringWave);
-    float alpha = (clouds * 0.48 + ringWave * 0.45) * radialFade;
+    float alpha = (clouds * 0.46 + ringWave * 0.42) * radialFade;
     gl_FragColor = vec4(col, alpha);
   }
 `
@@ -455,15 +452,14 @@ function buildBiomeDetailsAndLandmarks(
   const orbiters: { mesh: THREE.Object3D; angle: number; radius: number; y: number; speed: number }[] = []
 
   const glowIntensity = status === 'unseen' ? 0.55 : status === 'complete' ? 1.85 : 1.25
-  const crystalMat = new THREE.MeshPhysicalMaterial({
+  const crystalMat = new THREE.MeshStandardMaterial({
     color: palette.peak,
     emissive: palette.emissive,
     emissiveIntensity: glowIntensity,
-    roughness: 0.12,
-    metalness: 0.25,
-    transmission: 0.35,
+    roughness: 0.14,
+    metalness: 0.38,
     transparent: true,
-    opacity: 0.95,
+    opacity: 0.92,
     flatShading: true,
   })
   const metalMat = new THREE.MeshStandardMaterial({
@@ -743,8 +739,8 @@ export class Atlas3DEngine {
     const height = Math.max(1, container.clientHeight)
     this.camera = new THREE.PerspectiveCamera(42, width / height, 0.2, 320)
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' })
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+    this.renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false, powerPreference: 'high-performance' })
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25))
     this.renderer.setSize(width, height)
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
     this.renderer.toneMappingExposure = 1.12
@@ -753,10 +749,10 @@ export class Atlas3DEngine {
     this.renderer.domElement.style.height = '100%'
     container.appendChild(this.renderer.domElement)
 
-    // Cinematic Post-Processing (UnrealBloomPass)
+    // Cinematic Post-Processing (half-res UnrealBloomPass for locked 60fps)
     this.composer = new EffectComposer(this.renderer)
     this.composer.addPass(new RenderPass(this.scene, this.camera))
-    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.58, 0.55, 0.46)
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(Math.max(1, width >> 1), Math.max(1, height >> 1)), 0.54, 0.5, 0.48)
     this.composer.addPass(this.bloomPass)
     this.composer.addPass(new OutputPass())
 
@@ -1068,15 +1064,14 @@ export class Atlas3DEngine {
 
     const outerCrystal = new THREE.Mesh(
       new THREE.OctahedronGeometry(0.86, 0),
-      new THREE.MeshPhysicalMaterial({
+      new THREE.MeshStandardMaterial({
         color: colorHex,
         emissive: emissiveHex,
         emissiveIntensity: site.status === 'unseen' ? 0.45 : site.status === 'complete' ? 1.65 : 1.15,
-        roughness: 0.08,
-        metalness: 0.15,
-        transmission: 0.45,
+        roughness: 0.12,
+        metalness: 0.35,
         transparent: true,
-        opacity: 0.9,
+        opacity: 0.88,
         flatShading: true,
       }),
     )
@@ -1394,7 +1389,7 @@ export class Atlas3DEngine {
     this.camera.updateProjectionMatrix()
     this.renderer.setSize(w, h)
     this.composer.setSize(w, h)
-    this.bloomPass.setSize(w, h)
+    this.bloomPass.setSize(Math.max(1, w >> 1), Math.max(1, h >> 1))
   }
 
   private animate = () => {
