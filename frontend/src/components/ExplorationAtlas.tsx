@@ -3,7 +3,7 @@ import {
   type Edge, type EdgeProps, type Node, type NodeProps, type ReactFlowInstance, type Viewport,
 } from '@xyflow/react'
 import { ArrowLeft, ArrowRight, ChevronDown, Compass, Route } from 'lucide-react'
-import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { createContext, Fragment, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -16,6 +16,13 @@ import { api, errorText, type ChapterOrchestrateStatus, type ExplorationMap, typ
 import { assignAtlasBiomes, atlasBiomes, atlasBiomeVariables, type AtlasBiome } from '@/lib/atlas-biomes'
 
 type SiteSpotlight = 'focus' | 'neighbor' | 'dimmed'
+interface SpotlightState {
+  focusId: string | null
+  connectedIds: Set<string>
+  connectedEdgeIds: Set<string>
+}
+const emptySpotlight: SpotlightState = { focusId: null, connectedIds: new Set(), connectedEdgeIds: new Set() }
+const SpotlightContext = createContext<SpotlightState>(emptySpotlight)
 type Status = 'unseen' | 'active' | 'explored' | 'complete'
 interface ProgressGain {
   explored: boolean
@@ -104,13 +111,16 @@ const Observatory = memo(function Observatory() {
 })
 
 const SiteNode = memo(function SiteNode({ id, data }: NodeProps<Site>) {
+  const spotlight = useContext(SpotlightContext)
+  const spotState: SiteSpotlight | undefined = !spotlight.focusId ? undefined
+    : id === spotlight.focusId ? 'focus' : spotlight.connectedIds.has(id) ? 'neighbor' : 'dimmed'
   const label = `${data.terrain ? '进入子地图' : '学习'}：${data.title}`
   const gradient = useId()
   const path = terrainPaths[data.biome]
   const biome = atlasBiomes[data.biome]
   return (
     <div className={data.terrain ? 'terra-site-wrapper terra-terrain-node' : 'terra-site-wrapper'}
-      data-spotlight={data.spotlight}
+      data-spotlight={spotState}
       data-biome={data.terrain ? data.biome : undefined}
       style={data.terrain ? atlasBiomeVariables(data.biome) as CSSProperties : undefined}
       onFocus={event => { if (event.target.matches(':focus-visible')) data.onKeyboardFocus(id) }}
@@ -189,8 +199,10 @@ const SiteNode = memo(function SiteNode({ id, data }: NodeProps<Site>) {
 type LeyLineEdge = Edge<{ pulse?: number; spotlight?: 'active' | 'dimmed'; recommended?: boolean }>
 
 const LeyLine = memo(function LeyLine({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data }: EdgeProps<LeyLineEdge>) {
+  const spotlight = useContext(SpotlightContext)
+  const spotState = !spotlight.focusId ? undefined : spotlight.connectedEdgeIds.has(id) ? 'active' : 'dimmed'
   const [path] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition })
-  return <g className="terra-leyline-route" data-spotlight={data?.spotlight} data-recommended={data?.recommended || undefined}>
+  return <g className="terra-leyline-route" data-spotlight={spotState} data-recommended={data?.recommended || undefined}>
     <BaseEdge id={id} path={path} className="terra-leyline" />
     <path d={path} className="terra-leyline-signal" aria-hidden="true" />
     {data?.pulse !== undefined && (
@@ -511,107 +523,113 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
         verb: gain.mastered ? '已掌握' : '已探索',
       })).filter(item => item.title)
     : []
-  const owners = new Map<string, string>()
-  const sites: Site[] = []
+  const { sites, edgeList } = useMemo(() => {
+    const owners = new Map<string, string>()
+    const nextSites: Site[] = []
 
-  current.children.forEach((map, index) => {
-    const id = `map:${map.id}`
-    const childScope = scopes.get(map.id)!
-    const leaves = childScope.ids
-    for (const leaf of leaves) owners.set(leaf, id)
-    const childMetrics = mapMetrics(map)
-    const ready = leaves.filter(id => {
-      const lesson = entries.get(id)?.node.lesson
-      return lesson && lesson.status !== 'partial' && lesson.status !== 'failed'
-    }).length
-    const childBiome = current.id === root.id ? continentBiomes.get(map.id) ?? biome : biome
-    const preview: PreviewStop[] = []
-    for (const leaf of childScope.visibleIds) {
-      const entry = entries.get(leaf)
-      if (entry) preview.push({
-        id: leaf, title: entry.node.title, status: leafStatus(leaf), terrain: false, pulse: pulseFor([leaf]),
-        open: () => onOpenNode(entry.node, entry.region),
+    current.children.forEach((map, index) => {
+      const id = `map:${map.id}`
+      const childScope = scopes.get(map.id)!
+      const leaves = childScope.ids
+      for (const leaf of leaves) owners.set(leaf, id)
+      const childMetrics = mapMetrics(map)
+      const ready = leaves.filter(leafId => {
+        const lesson = entries.get(leafId)?.node.lesson
+        return lesson && lesson.status !== 'partial' && lesson.status !== 'failed'
+      }).length
+      const childBiome = current.id === root.id ? continentBiomes.get(map.id) ?? biome : biome
+      const preview: PreviewStop[] = []
+      for (const leaf of childScope.visibleIds) {
+        const entry = entries.get(leaf)
+        if (entry) preview.push({
+          id: leaf, title: entry.node.title, status: leafStatus(leaf), terrain: false, pulse: pulseFor([leaf]),
+          open: () => onOpenNode(entry.node, entry.region),
+        })
+      }
+      for (const child of map.children) {
+        preview.push({
+          id: `map:${child.id}`, title: child.title, status: mapMetrics(child).status, terrain: true,
+          pulse: pulseFor(scopes.get(child.id)!.ids),
+          open: () => enterMaps(map, child),
+        })
+      }
+      const columns = current.id === root.id && current.children.length >= 5 ? 3 : 2
+      nextSites.push({
+        id, type: 'site', position: { x: (index % columns) * 324, y: Math.floor(index / columns) * 204 + (index % columns) * 18 },
+        data: {
+          title: map.title, detail: map.route, terrain: true, biome: childBiome,
+          count: ready ? '已就绪 ' + ready + '/' + leaves.length + ' 节 · ' + childMetrics.percent + '% 探索'
+            : '共 ' + leaves.length + ' 节 · 待开荒', weakCount: childMetrics.weakCount,
+          status: childMetrics.status, pulse: pulseFor(leaves), preview: preview.slice(0, preview.length > 6 ? 5 : 6), previewTotal: preview.length,
+          next: Boolean(nextId && leaves.includes(nextId)),
+          onHover: setHoveredSiteId, onKeyboardFocus: setKeyboardSiteId,
+          open: () => enterMaps(map),
+        },
+      })
+    })
+
+    const leafY = current.children.length ? Math.ceil(current.children.length / 2) * 218 + 42 : 18
+    scope.visibleIds.forEach((id, index) => {
+      const entry = entries.get(id)
+      if (!entry) return
+      const progress = project.progress[id]
+      owners.set(id, id)
+      nextSites.push({
+        id, type: 'site', position: { x: (index % 3) * 208, y: leafY + Math.floor(index / 3) * 155 + (index % 3) * 20 },
+        data: {
+          title: entry.node.title, detail: entry.node.summary, terrain: false, biome,
+          status: leafStatus(id), pulse: pulseFor([id]),
+          count: studyLabel(progress), weakCount: weakCounts.get(id) ?? 0,
+          guide: scope.overviewIds.includes(id) ? guideLabel(entry.node) : undefined,
+          next: id === nextId,
+          onHover: setHoveredSiteId, onKeyboardFocus: setKeyboardSiteId,
+          open: () => onOpenNode(entry.node, entry.region),
+        },
+      })
+    })
+
+    const recommendedSite = nextId ? owners.get(nextId) : undefined
+    const siteById = new Map(nextSites.map(site => [site.id, site]))
+    const links = new Map<string, LeyLineEdge>()
+    for (const edge of project.edges) {
+      if (crossEdges.has(`${edge.source}->${edge.target}`)) continue
+      const source = owners.get(edge.source)
+      const target = owners.get(edge.target)
+      if (!source || !target || source === target) continue
+      const id = `${source}->${target}`
+      const pulse = activeFeedback?.gains.has(edge.source) ? activeFeedback.id : links.get(id)?.data?.pulse
+      const start = siteById.get(source)!.position
+      const end = siteById.get(target)!.position
+      const across = Math.abs(end.x - start.x) > Math.abs(end.y - start.y)
+      const rightward = end.x > start.x
+      links.set(id, {
+        id, type: 'leyline', source, target,
+        sourceHandle: across ? (rightward ? 'right-out' : 'left-out') : 'bottom-out',
+        targetHandle: across ? (rightward ? 'left-in' : 'right-in') : 'top-in',
+        data: { pulse, recommended: target === recommendedSite },
       })
     }
-    for (const child of map.children) {
-      preview.push({
-        id: `map:${child.id}`, title: child.title, status: mapMetrics(child).status, terrain: true,
-        pulse: pulseFor(scopes.get(child.id)!.ids),
-        open: () => enterMaps(map, child),
-      })
-    }
-    const columns = current.id === root.id && current.children.length >= 5 ? 3 : 2
-    sites.push({
-      id, type: 'site', position: { x: (index % columns) * 324, y: Math.floor(index / columns) * 204 + (index % columns) * 18 },
-      data: {
-        title: map.title, detail: map.route, terrain: true, biome: childBiome,
-        count: ready ? '已就绪 ' + ready + '/' + leaves.length + ' 节 · ' + childMetrics.percent + '% 探索'
-          : '共 ' + leaves.length + ' 节 · 待开荒', weakCount: childMetrics.weakCount,
-        status: childMetrics.status, pulse: pulseFor(leaves), preview: preview.slice(0, preview.length > 6 ? 5 : 6), previewTotal: preview.length,
-        next: Boolean(nextId && leaves.includes(nextId)),
-        onHover: setHoveredSiteId, onKeyboardFocus: setKeyboardSiteId,
-        open: () => enterMaps(map),
-      },
-    })
-  })
-
-  const leafY = current.children.length ? Math.ceil(current.children.length / 2) * 218 + 42 : 18
-  scope.visibleIds.forEach((id, index) => {
-    const entry = entries.get(id)
-    if (!entry) return
-    const progress = project.progress[id]
-    owners.set(id, id)
-    sites.push({
-      id, type: 'site', position: { x: (index % 3) * 208, y: leafY + Math.floor(index / 3) * 155 + (index % 3) * 20 },
-      data: {
-        title: entry.node.title, detail: entry.node.summary, terrain: false, biome,
-        status: leafStatus(id), pulse: pulseFor([id]),
-        count: studyLabel(progress), weakCount: weakCounts.get(id) ?? 0,
-        guide: scope.overviewIds.includes(id) ? guideLabel(entry.node) : undefined,
-        next: id === nextId,
-        onHover: setHoveredSiteId, onKeyboardFocus: setKeyboardSiteId,
-        open: () => onOpenNode(entry.node, entry.region),
-      },
-    })
-  })
+    return { sites: nextSites, edgeList: [...links.values()] }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current, root.id, biome, continentBiomes, entries, scopes, scope, project.progress, project.edges, project.cross_links, weakCounts, report, activeFeedback, nextId, onOpenNode])
 
   const spotlightId = feedbackPaused ? null : hoveredSiteId ?? keyboardSiteId
-  const recommendedSite = nextId ? owners.get(nextId) : undefined
-  const connectedIds = new Set<string>()
-  const connectedEdgeIds = new Set<string>()
-  const siteById = new Map(sites.map(site => [site.id, site]))
-  const links = new Map<string, LeyLineEdge>()
-  for (const edge of project.edges) {
-    if (crossEdges.has(`${edge.source}->${edge.target}`)) continue
-    const source = owners.get(edge.source)
-    const target = owners.get(edge.target)
-    if (!source || !target || source === target) continue
-    const id = `${source}->${target}`
-    const pulse = activeFeedback?.gains.has(edge.source) ? activeFeedback.id : links.get(id)?.data?.pulse
-    if (spotlightId === source || spotlightId === target) {
-      connectedIds.add(source)
-      connectedIds.add(target)
-      connectedEdgeIds.add(id)
+  const spotlightValue = useMemo<SpotlightState>(() => {
+    if (!spotlightId) return emptySpotlight
+    const connectedIds = new Set<string>()
+    const connectedEdgeIds = new Set<string>()
+    for (const link of edgeList) {
+      if (link.source === spotlightId || link.target === spotlightId) {
+        connectedIds.add(link.source)
+        connectedIds.add(link.target)
+        connectedEdgeIds.add(link.id)
+      }
     }
-    const start = siteById.get(source)!.position
-    const end = siteById.get(target)!.position
-    const across = Math.abs(end.x - start.x) > Math.abs(end.y - start.y)
-    const rightward = end.x > start.x
-    links.set(id, {
-      id, type: 'leyline', source, target,
-      sourceHandle: across ? (rightward ? 'right-out' : 'left-out') : 'bottom-out',
-      targetHandle: across ? (rightward ? 'left-in' : 'right-in') : 'top-in',
-      data: { pulse, recommended: target === recommendedSite },
-    })
-  }
-  if (spotlightId) {
-    for (const site of sites) {
-      site.data.spotlight = site.id === spotlightId ? 'focus' : connectedIds.has(site.id) ? 'neighbor' : 'dimmed'
-    }
-    for (const link of links.values()) {
-      link.data = { ...link.data, spotlight: connectedEdgeIds.has(link.id) ? 'active' : 'dimmed' }
-    }
-  }
+    return { focusId: spotlightId, connectedIds, connectedEdgeIds }
+  }, [spotlightId, edgeList])
+
+  const handleNodeMouseEnter = useCallback((_: unknown, node: Site) => setHoveredSiteId(node.id), [])
+  const handleNodeMouseLeave = useCallback(() => setHoveredSiteId(null), [])
   const savedCamera = cameraByMap.current.get(current.id)
 
   return (
@@ -624,15 +642,16 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
       }}>
       <Observatory />
       <div ref={canvas} className="terra-canvas relative min-h-0 min-w-0 flex-1" onPointerLeave={() => setHoveredSiteId(null)}>
+        <SpotlightContext.Provider value={spotlightValue}>
         <ReactFlow
           key={current.id}
           className="dark"
           nodes={sites}
-          edges={[...links.values()]}
+          edges={edgeList}
           nodeTypes={nodeTypes}
           edgeTypes={edgeTypes}
-          onNodeMouseEnter={(_, node) => setHoveredSiteId(node.id)}
-          onNodeMouseLeave={() => setHoveredSiteId(null)}
+          onNodeMouseEnter={handleNodeMouseEnter}
+          onNodeMouseLeave={handleNodeMouseLeave}
           fitView={!savedCamera}
           defaultViewport={savedCamera}
           fitViewOptions={atlasFit}
@@ -664,6 +683,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
             style={{ width: 112, height: 72 }}
           />
         </ReactFlow>
+        </SpotlightContext.Provider>
       </div>
 
       <div className="terra-hud pointer-events-none relative z-10 order-first min-w-0 shrink-0 p-2 pb-0 sm:absolute sm:inset-x-0 sm:top-0 sm:p-5">
