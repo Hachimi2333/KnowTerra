@@ -685,11 +685,12 @@ export class Atlas3DEngine {
       }
       const cx = (minX + maxX) / 2
       const cz = (minZ + maxZ) / 2
-      const spanX = Math.max(8, maxX - minX)
-      const spanZ = Math.max(7, maxZ - minZ)
-      const span = Math.max(spanX * 0.72, spanZ * 0.95)
-      this.defaultPan.set(cx, 0, cz)
-      this.defaultDistance = THREE.MathUtils.clamp(span * 1.45, 13, 34)
+      const spanX = Math.max(9, maxX - minX)
+      const spanZ = Math.max(8, maxZ - minZ)
+      const span = Math.max(spanX * 0.78, spanZ * 1.05)
+      const isDesktop = this.container.clientWidth >= 768
+      this.defaultPan.set(cx - (isDesktop ? 1.5 : 0), 0, cz - (isDesktop ? 0.6 : 0))
+      this.defaultDistance = THREE.MathUtils.clamp(span * 1.55, 14.5, 36)
 
       if (resetCamera) {
         this.panTarget.copy(this.defaultPan)

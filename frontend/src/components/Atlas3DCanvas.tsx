@@ -99,7 +99,17 @@ export function Atlas3DCanvas({ mapId, biome, sites, edges, onOpenSite }: Atlas3
               data-status={site.status}
               style={{ opacity: 0 }}
             >
-              <div className="terra-3d-plate flex flex-col items-center gap-1 rounded-xl border border-sky-200/18 bg-slate-950/76 px-3 py-1.5 text-center shadow-lg backdrop-blur-md">
+              <button
+                type="button"
+                onClick={() => {
+                  if (site.terrain && engineRef.current) {
+                    engineRef.current.diveToSite(site.id, () => onOpenRef.current(site.id))
+                  } else {
+                    onOpenRef.current(site.id)
+                  }
+                }}
+                className="terra-3d-plate pointer-events-auto flex cursor-pointer flex-col items-center gap-1 rounded-xl border border-sky-200/18 bg-slate-950/76 px-3 py-1.5 text-center shadow-lg backdrop-blur-md transition-colors hover:border-sky-300/60"
+              >
                 {site.terrain && (
                   <span className="flex items-center gap-1 text-[10px] font-semibold tracking-wide" style={{ color: b.coast }}>
                     <Icon className="size-3" aria-hidden="true" />
@@ -140,7 +150,7 @@ export function Atlas3DCanvas({ mapId, biome, sites, edges, onOpenSite }: Atlas3
                     )}
                   </div>
                 )}
-              </div>
+              </button>
             </div>
           )
         })}
