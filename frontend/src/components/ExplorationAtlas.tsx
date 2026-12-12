@@ -12,7 +12,11 @@ import { assignAtlasBiomes, atlasBiomeVariables } from '@/lib/atlas-biomes'
 import type { Atlas3DEdgeInput, Atlas3DSiteInput, Atlas3DStatus } from '@/lib/atlas-3d-scene'
 import type { Atlas3DCanvasHandle } from './Atlas3DCanvas'
 
-const Atlas3DCanvas = lazy(() => import('./Atlas3DCanvas'))
+import type { Site } from '@/lib/world-view'
+import { crystalKind } from '@/asset-lab/gems'
+
+const WorldCanvas = lazy(() => import('./WorldCanvas'))
+const ClassicCanvas = lazy(() => import('./Atlas3DCanvas'))
 
 interface ProgressGain {
   explored: boolean
@@ -185,8 +189,12 @@ function layoutArchipelago(count: number, index: number, spacingX: number, spaci
 }
 
 export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: ExplorationAtlasProps) {
+  const atlas = project.atlas_world?.version === 'atlas-1' ? project.atlas_world : undefined
+  const world = atlas && !new URLSearchParams(window.location.search).has('classic')
+  const Atlas3DCanvas = world ? WorldCanvas : ClassicCanvas
   const [path, setPath] = useState([root])
   const current = path[path.length - 1]
+  const currentKit = atlas?.islands[atlas.by_map[current.id]]?.choices
   const continentBiomes = useMemo(() => assignAtlasBiomes(project.id, root.children.map(map => map.id)),
     [project.id, root.children])
   const biome = continentBiomes.get(path[1]?.id ?? '') ?? 'astral'
@@ -330,7 +338,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
 
   const { sites3D, edges3D, actions } = useMemo(() => {
     const owners = new Map<string, string>()
-    const nextSites: Atlas3DSiteInput[] = []
+    const nextSites: Site[] = []
     const nextActions = new Map<string, () => void>()
 
     const childCount = current.children.length
@@ -345,11 +353,15 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
         return lesson && lesson.status !== 'partial' && lesson.status !== 'failed'
       }).length
       const childBiome = current.id === root.id ? continentBiomes.get(map.id) ?? biome : biome
-      const [x, z] = layoutArchipelago(childCount, index, 10.6, 8.6)
+      const saved = world ? atlas?.islands[atlas.by_map[map.id]] : undefined
+      const [x, z] = saved
+        ? [saved.position[0], saved.position[1] * 1.84]
+        : layoutArchipelago(childCount, index, 10.6, world ? 17.6 : 8.6)
 
       nextSites.push({
         id,
         title: map.title,
+        kit: saved?.choices,
         terrain: true,
         biome: childBiome,
         status: childMetrics.status,
@@ -366,17 +378,19 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
     })
 
     const leafCount = scope.visibleIds.length
-    const leafBaseZ = childCount > 0 ? Math.ceil(childCount / (childCount >= 5 ? 3 : 2)) * 3.8 + 3.2 : 0
+    const leafBaseZ = world && childCount ? Math.max(...nextSites.map(site=>site.z)) + 11 + Math.ceil(leafCount/(leafCount>=5?3:2))*4.8 : childCount > 0 ? Math.ceil(childCount / (childCount >= 5 ? 3 : 2)) * 3.8 + 3.2 : 0
     scope.visibleIds.forEach((id, index) => {
       const entry = entries.get(id)
       if (!entry) return
       const progress = project.progress[id]
       owners.set(id, id)
-      const [lx, lz] = layoutArchipelago(leafCount, index, 5.6, 4.6)
+      const [lx, lz] = layoutArchipelago(leafCount, index, 5.6, world ? 9.6 : 4.6)
       nextSites.push({
         id,
         title: entry.node.title,
         terrain: false,
+        family: crystalKind([...(entry.node.blocks ?? []), ...(entry.node.lesson?.pages.flatMap(p => p.blocks) ?? [])],
+          /应用|迁移|综合/.test(entry.node.title)),
         biome,
         status: leafStatus(id),
         next: id === nextId,
@@ -404,7 +418,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
     }
 
     return { sites3D: nextSites, edges3D: [...edgeMap.values()], actions: nextActions }
-  }, [current, root.id, biome, continentBiomes, scopes, scope, entries, project.progress, project.edges, crossEdges, weakCounts, nextId, mapMetrics, leafStatus, enterMaps, onOpenNode])
+  }, [world, atlas, current, root.id, biome, continentBiomes, scopes, scope, entries, project.progress, project.edges, crossEdges, weakCounts, nextId, mapMetrics, leafStatus, enterMaps, onOpenNode])
 
   const handleOpenSite = useCallback((id: string) => {
     actions.get(id)?.()
@@ -426,6 +440,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
       >
         <Atlas3DCanvas
           ref={atlasRef}
+          {...(atlas ? { ground: currentKit?.ground } : {})}
           mapId={current.id}
           depth={path.length}
           biome={biome}

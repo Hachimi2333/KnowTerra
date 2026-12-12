@@ -1,0 +1,597 @@
+import * as T from 'three'
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
+import { catalogue, freeInstance } from '../asset-lab/studio'
+import { animateScenery } from '../asset-lab/scenery'
+import type { Crystal } from '../asset-lab/gems'
+import { initial, type Recipe } from '../asset-lab/recipe'
+import type { Atlas3DSiteInput, Atlas3DEdgeInput } from './atlas-3d-scene'
+import { Parts, seeded, tau, type Point } from '../asset-lab/parts'
+
+export type Site = Atlas3DSiteInput & { kit?: Recipe; family?: Crystal['id'] }
+type CameraPose = { target: T.Vector3; eye: T.Vector3; zoom: number }
+type Item = { site: Site; root: T.Group; quality?: boolean; busy?: boolean; failed?: boolean }
+type Line = T.Line<T.BufferGeometry, T.LineDashedMaterial>
+
+const ease = (n: number) => n * n * (3 - 2 * n)
+
+// Subtle stepped shelves under the crystals. Only real dependency edges form trails.
+function shelf(site: Site, color: string) {
+  const p = new Parts()
+  const rand = seeded(Array.from(site.id).reduce((n, c) => Math.imul(n, 31) + c.charCodeAt(0), 7))
+  p.column([0, -0.16, 0], 1.52, 1.71, 0.32, color, 12)
+  p.column([0, -0.44, 0], 0.91, 1.53, 0.32, '#444966', 12)
+  for (let i = 0; i < 19; i++) {
+    const a = (i * tau) / 19
+    p.rock(
+      [1.42 * Math.sin(a), -0.32, 1.42 * Math.cos(a)],
+      [0.35, 0.24 + rand() * 0.39, 0.34],
+      i % 3 ? '#555472' : '#706489',
+      a,
+    )
+    if (i % 3 === 0) p.rock([1.34 * Math.sin(a), 0.024, 1.34 * Math.cos(a)], [0.17, 0.13, 0.16], color)
+  }
+  const mesh = p.finish()
+  mesh.userData.unique = true
+  return mesh
+}
+
+export function createWorld(
+  host: HTMLElement,
+  labels: Map<string, HTMLButtonElement>,
+  activate: (id: string) => void,
+  fail: () => void,
+) {
+  const renderer = new T.WebGLRenderer({ alpha: true, antialias: true })
+  const canvas = renderer.domElement
+  host.appendChild(canvas)
+  canvas.style.cssText = 'display:block;width:100%;height:100%;touch-action:none'
+  renderer.setPixelRatio(Math.min(1.55, window.devicePixelRatio))
+  renderer.toneMapping = T.AgXToneMapping
+  renderer.toneMappingExposure = 1.31
+  const camera = new T.OrthographicCamera(-10, 10, 10, -10, 0.1, 600)
+  const scene = new T.Scene()
+  const controls = new OrbitControls(camera, canvas)
+  controls.mouseButtons = { LEFT: T.MOUSE.PAN, MIDDLE: T.MOUSE.DOLLY, RIGHT: T.MOUSE.ROTATE }
+  controls.touches = { ONE: T.TOUCH.PAN, TWO: T.TOUCH.DOLLY_ROTATE }
+  controls.minPolarAngle = 0.53
+  controls.maxPolarAngle = 1.15
+  controls.minZoom = 0.25
+  controls.maxZoom = 7
+  controls.zoomToCursor = true
+  for (const [color, intensity, x, y, z] of [
+    [0xffebcc, 3, -5, 10, 7],
+    [0xffdb9e, 2.75, -2, 6, -5],
+    [0x87cfff, 1.62, -3, -6, 4],
+    [0xc8e8ff, 1.35, 7, 5, 4],
+  ]) {
+    const light = new T.DirectionalLight(color, intensity)
+    light.position.set(x, y, z)
+    scene.add(light)
+  }
+  scene.add(new T.HemisphereLight(0xe1edff, 0xb3cef4, 1.16))
+  const lib = catalogue()
+  const poses = new Map<string, CameraPose>()
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)')
+  let width = 1,
+    height = 1,
+    scale = 1,
+    epoch = 0,
+    map = '',
+    disposed = false,
+    dirty = true
+  let selected: string | null = null
+  let items: Item[] = [],
+    roads: { edge: Atlas3DEdgeInput; line: Line; lit: boolean }[] = []
+  let raf = 0,
+    last = 0,
+    locked = false,
+    viewChanged = false
+  let flight: { start: number; duration: number; from: CameraPose; to: CameraPose; end: () => void } | null =
+    null
+  let previousPoint: PointerEvent | null = null
+  const point = new T.Vector3()
+  const ray = new T.Raycaster()
+  const pose = (): CameraPose => ({
+    target: controls.target.clone(),
+    eye: camera.position.clone(),
+    zoom: camera.zoom,
+  })
+  function apply(p: CameraPose) {
+    controls.target.copy(p.target)
+    camera.position.copy(p.eye)
+    camera.zoom = p.zoom
+    camera.updateProjectionMatrix()
+    controls.update()
+    dirty = true
+  }
+  function request() {
+    if (!raf && !disposed) raf = requestAnimationFrame(tick)
+  }
+  function changed() {
+    dirty = true
+    request()
+  }
+  function moved() {
+    if (!flight) viewChanged = true
+    changed()
+  }
+  function tween(to: CameraPose, duration: number, end = () => {}) {
+    if (disposed) return
+    if (reduce.matches) {
+      apply(to)
+      end()
+      changed()
+      return
+    }
+    flight = { start: performance.now(), duration, from: pose(), to, end }
+    controls.enabled = false
+    request()
+  }
+  function advance(now: number) {
+    if (!flight) return
+    const { from, to, duration, start, end } = flight
+    const fraction = reduce.matches ? 1 : T.MathUtils.clamp((now - start) / duration, 0, 1)
+    const v = ease(fraction)
+    apply({
+      target: from.target.clone().lerp(to.target, v),
+      eye: from.eye.clone().lerp(to.eye, v),
+      zoom: T.MathUtils.lerp(from.zoom, to.zoom, v),
+    })
+    if (fraction >= 1) {
+      flight = null
+      controls.enabled = true
+      end()
+    }
+  }
+  function tick(now: number) {
+    raf = 0
+    if (disposed) return
+    advance(now)
+    const motion = !reduce.matches && !document.hidden && items.length <= 12
+    if (dirty || (motion && now - last > 80)) {
+      if (motion) {
+        for (const item of items)
+          if (item.root.visible && item.quality === false) animateScenery(item.root, now / 1000)
+        for (const road of roads)
+          if (road.edge.recommended) road.line.material.dashSize = 0.39 + 0.13 * Math.sin(now / 630)
+      }
+      render()
+      last = now
+      dirty = false
+    }
+    if (flight || motion) request()
+  }
+  function home(): CameraPose {
+    const bounds = new T.Box3()
+    for (const { root, site } of items) {
+      const dx = site.terrain ? 5.15 : 2.4,
+        dz = site.terrain ? 6.9 : 4.25
+      const { x, z } = root.position
+      bounds.expandByPoint(new T.Vector3(x - dx, 0, z - dz))
+      bounds.expandByPoint(new T.Vector3(x + dx, 0, z + dz))
+    }
+    const mid = bounds.getCenter(new T.Vector3())
+    const size = bounds.getSize(new T.Vector3())
+    const top = width >= 640 ? Math.min(height * 0.25, 95) : 12
+    const fit = Math.min(
+      (width - 32) / Math.max(7, size.x),
+      (height - top - (width < 640 ? 135 : 67)) / Math.max(6, size.z * 0.64 + 3),
+    )
+    const zoom = Math.max(1, fit) / scale
+    mid.z -= (top - (width < 640 ? 121 : 45)) / (2 * 0.64 * zoom * scale)
+    return { target: mid, eye: mid.clone().add(new T.Vector3(0, 72, 86)), zoom }
+  }
+  // Narrow screens use a two-column reading order without changing the saved world.
+  function arrange() {
+    let row = 0,
+      offset = 0
+    for (const terrain of [true, false]) {
+      const batch = items.filter((i) => i.site.terrain === terrain)
+      if (!batch.length) continue
+      const step = terrain ? 10.8 : 6
+      const depth = terrain ? 19 : 10.8
+      batch.forEach(({ site, root }, i) => {
+        const col = i % 2
+        if (width < 640)
+          root.position.set(
+            (col - (i === batch.length - 1 && !col ? 0 : 0.5)) * step,
+            0,
+            offset + Math.floor(i / 2) * depth + col * 0.6,
+          )
+        else root.position.set(site.x, 0, site.z)
+      })
+      row = Math.ceil(batch.length / 2)
+      offset += depth * row
+    }
+  }
+  function adjust() {
+    const mobile = width < 640
+
+    width = host.clientWidth
+    height = host.clientHeight
+    if (!width || !height) return
+    scale = Math.min(width, height) / 18
+    Object.assign(camera, {
+      left: -width / 2 / scale,
+      right: width / 2 / scale,
+      top: height / 2 / scale,
+      bottom: -height / 2 / scale,
+    })
+    camera.updateProjectionMatrix()
+    renderer.setSize(width, height, false)
+    if (items.length && mobile !== width < 640) {
+      poses.clear()
+      arrange()
+      trails()
+      viewChanged = false
+    }
+    if (items.length && !viewChanged && !flight) apply(home())
+    changed()
+  }
+  const bridges = new T.Group()
+  scene.add(bridges)
+  function clean() {
+    freeInstance(bridges)
+    bridges.clear()
+    for (const { root } of items) {
+      scene.remove(root)
+      freeInstance(root)
+    }
+    for (const { line } of roads) {
+      scene.remove(line)
+      line.geometry.dispose()
+      line.material.dispose()
+    }
+    items = []
+    roads = []
+  }
+  async function populate(item: Item, far: boolean) {
+    const token = epoch
+    item.busy = true
+    const { site, root } = item
+    try {
+      const obj = await lib.compose(site.kit ?? initial, site.terrain ? 'world' : 'crystal', far, {
+        status: site.status,
+        id: site.family ?? 'K02',
+      })
+      if (disposed || token !== epoch) {
+        freeInstance(obj)
+        return
+      }
+      const old = root.getObjectByName('specimen')
+      if (old instanceof T.Group) {
+        root.remove(old)
+        freeInstance(old)
+      }
+      obj.name = 'specimen'
+      if (!site.terrain) obj.scale.setScalar(0.76)
+      else obj.rotation.y = -0.21
+      root.add(obj)
+      item.quality = far
+    } catch {
+      if (token === epoch && !disposed) {
+        item.failed = true
+        host.dataset.assetError = site.id
+        fail()
+      }
+    } finally {
+      item.busy = false
+      changed()
+    }
+  }
+  function render() {
+    camera.updateMatrixWorld()
+    const shown = new Set<HTMLButtonElement>()
+    const drawn: { x: number; y: number; w: number; h: number }[] = []
+    const hud = host.parentElement?.parentElement
+      ?.querySelector('.terra-hud .terra-glass')
+      ?.getBoundingClientRect()
+    const rect = host.getBoundingClientRect()
+    const related = new Set([selected])
+    for (const { edge, line, lit } of roads) {
+      const focus = edge.source === selected || edge.target === selected
+      if (focus) {
+        related.add(edge.source)
+        related.add(edge.target)
+      }
+      line.material.color.set(focus ? '#a0deff' : lit ? '#6eebbd' : edge.recommended ? '#ffda87' : '#8ebbd4')
+      line.material.opacity = focus ? 0.99 : selected ? 0.1 : lit || edge.recommended ? 0.86 : 0.36
+    }
+    const active = items
+      .slice()
+      .sort(
+        (a, b) =>
+          Number(b.site.id === selected) - Number(a.site.id === selected) ||
+          Number(b.site.next) - Number(a.site.next),
+      )
+    let pending = 0
+    for (const item of active) {
+      const { site, root } = item
+      const label = labels.get(site.id)
+      const focus = selected === site.id
+      const extent = scale * camera.zoom * (site.terrain ? 8.7 : 3.6)
+      point.copy(root.position).project(camera)
+      const x = ((1 + point.x) * width) / 2
+      const center = ((1 - point.y) * height) / 2
+      const visible = x > -extent && x < width + extent && center > -extent && center < height + extent
+      root.visible = visible
+
+      if (!visible) continue
+      const far = extent < (item.quality ? 416 : 385)
+      if (!item.failed && item.quality !== far) {
+        pending++
+        if (!item.busy && items.filter((it) => it.busy).length < 4) void populate(item, far)
+      }
+      root.scale.setScalar(focus ? 1.044 : 1)
+      if (!label) continue
+      const w = Math.min(width - 12, site.terrain ? 175 : 145, Math.max(84, extent * 1.08))
+      const h = focus ? 50 : 34
+      const left = Math.max(6, Math.min(width - w - 6, x - w / 2))
+      const y = center + extent * (site.terrain ? 0.399 : 0.322)
+      const top = Math.max(4, Math.min(height - h - 6, y))
+      if (
+        !focus &&
+        (x < 0 ||
+          x > width ||
+          center < 0 ||
+          center > height ||
+          top < y - 12 ||
+          (hud && top < hud.bottom - rect.top + 5 && left < hud.right - rect.left + 6) ||
+          drawn.some(
+            (r) => left < r.x + r.w + 4 && left + w + 4 > r.x && top < r.y + r.h + 4 && top + h + 4 > r.y,
+          ))
+      )
+        continue
+      drawn.push({ x: left, y: top, w, h })
+      label.style.width = w + 'px'
+      label.style.transform = 'translate3d(' + Math.round(left) + 'px,' + Math.round(top) + 'px,0)'
+      label.style.opacity = selected && !related.has(site.id) ? '.49' : '1'
+      label.style.zIndex = focus ? '4' : '1'
+      label.hidden = false
+      shown.add(label)
+    }
+    for (const button of labels.values()) if (!shown.has(button)) button.hidden = true
+    renderer.render(scene, camera)
+    host.dataset.phase = pending ? 'loading' : 'ready'
+    host.dataset.pose = [controls.target.x, controls.target.z, camera.zoom].map((v) => v.toFixed(3)).join('/')
+    host.dataset.resources = [
+      renderer.info.memory.geometries,
+      renderer.info.memory.textures,
+      renderer.info.render.triangles,
+    ].join('/')
+  }
+  function zoomed(id: string, amount: number) {
+    const target = items.find((i) => i.site.id === id)?.root.position.clone() ?? controls.target.clone()
+    const eye = camera.position.clone().sub(controls.target).add(target)
+    return { target, eye, zoom: Math.min(controls.maxZoom, camera.zoom * amount) }
+  }
+  function travel(id: string) {
+    if (locked || !items.some((i) => i.site.id === id)) return
+    locked = true
+    const original = pose()
+    poses.set(map, original)
+    tween(zoomed(id, 1.76), 360, () => {
+      if (!items.find((i) => i.site.id === id)?.site.terrain) {
+        apply(original)
+        locked = false
+      }
+      activate(id)
+    })
+  }
+  function ascend(done: () => void) {
+    if (locked) return
+    locked = true
+    poses.set(map, pose())
+    tween({ ...pose(), zoom: camera.zoom * 0.57 }, 300, done)
+  }
+  let paths: Atlas3DEdgeInput[] = []
+  // One batch for the rock spines and plank trails. Never imply a prerequisite
+  // across a gap without a corresponding edge, or run a bridge through a third site.
+  let ground = ''
+  function trails() {
+    freeInstance(bridges)
+    bridges.clear()
+    const deck = new Parts()
+    let spans = 0
+    for (const { line } of roads) {
+      scene.remove(line)
+      line.geometry.dispose()
+      line.material.dispose()
+    }
+    roads = []
+    const byId = new Map(items.map((item) => [item.site.id, item]))
+    for (const edge of paths) {
+      const start = byId.get(edge.source),
+        end = byId.get(edge.target)
+      if (!start || !end) continue
+      const a = start.root.position.clone(),
+        b = end.root.position.clone()
+      const mid = a.clone().lerp(b, 0.5)
+      mid.x += 0.71
+      mid.y = -0.52
+      const curve = new T.QuadraticBezierCurve3(a, mid, b)
+      const length = a.distanceTo(b)
+      if (
+        !start.site.terrain &&
+        !end.site.terrain &&
+        length > 3 &&
+        length < 12 &&
+        spans < 32 &&
+        !items.some(
+          (other) =>
+            other !== start &&
+            other !== end &&
+            new T.Line3(a, b)
+              .closestPointToPoint(other.root.position, true, point)
+              .distanceTo(other.root.position) < 2.2,
+        )
+      ) {
+        spans++
+        const steps = Math.ceil(length / 0.28)
+        for (let k = 0; k < steps; k++) {
+          const t = (k + 0.5) / steps
+          const v = curve.getPoint(t),
+            d = curve.getTangent(t)
+          if (v.distanceTo(a) < 1.45 || v.distanceTo(b) < 1.45) continue
+          const yaw = Math.atan2(d.x, d.z)
+          deck.box([v.x, v.y - 0.085, v.z], [0.68, 0.1, 0.255], k % 2 ? '#c48c58' : '#dfb178', yaw)
+          if (k % 2 === 0) {
+            const radius = 0.7 + 0.15 * Math.cos(t * 12)
+            deck.column([v.x, v.y - 0.26, v.z], radius * 0.85, radius, 0.25, ground, 8)
+            deck.rock(
+              [v.x, v.y - 0.62, v.z],
+              [radius * 0.8, 0.62 + 0.23 * Math.sin(k * 8), radius * 0.78],
+              k % 4 ? '#625d78' : '#474e68',
+              yaw,
+            )
+          }
+        }
+      }
+      const geometry = new T.BufferGeometry().setFromPoints(curve.getPoints(40))
+      const line = new T.Line(
+        geometry,
+        new T.LineDashedMaterial({ transparent: true, dashSize: 0.36, gapSize: 0.21 }),
+      )
+      line.computeLineDistances()
+      scene.add(line)
+      roads.push({ edge, line, lit: start.site.status === 'complete' || start.site.status === 'explored' })
+    }
+    if (spans) {
+      const mesh = deck.finish()
+      mesh.userData.unique = true
+      bridges.add(mesh)
+    }
+  }
+  let signature = ''
+  function setWorld(id: string, sites: Site[], edges: Atlas3DEdgeInput[], tone: string) {
+    const next = JSON.stringify([id, sites, edges, tone])
+    if (signature === next) {
+      changed()
+      return
+    }
+    signature = next
+    const same = map === id
+    const restore = same ? pose() : poses.get(id)
+    if (!same) {
+      flight = null
+      controls.enabled = true
+      locked = false
+    }
+    map = id
+    epoch++
+    selected = null
+    clean()
+    ground = tone
+    paths = edges
+    for (const site of sites) {
+      const root = new T.Group()
+      root.position.set(site.x, 0, site.z)
+      if (!site.terrain) root.add(shelf(site, tone))
+      scene.add(root)
+      const item = { site, root }
+      items.push(item)
+    }
+    arrange()
+    trails()
+    const target = restore ?? home()
+    controls.minZoom = Math.min(0.25, home().zoom * 0.6)
+    controls.maxZoom = Math.max(7, target.zoom * 1.5)
+    if (!same) {
+      apply({ ...target, zoom: target.zoom * 0.81 })
+      tween(target, 400)
+    } else if (!flight) apply(target)
+    viewChanged = !!restore
+    changed()
+  }
+  function at(e: PointerEvent) {
+    const rect = canvas.getBoundingClientRect()
+    ray.setFromCamera(
+      new T.Vector2(((e.clientX - rect.left) / width) * 2 - 1, 1 - ((e.clientY - rect.top) / height) * 2),
+      camera,
+    )
+    const hit = ray
+      .intersectObjects(items.filter((i) => i.root.visible).map((i) => i.root))
+      .find((v) => v.object.visible && !v.object.userData.action)
+    if (!hit) return null
+    let o = hit.object
+    while (o.parent && o.parent !== scene) o = o.parent
+    return items.find((i) => i.root === o)?.site.id ?? null
+  }
+  function hover(id: string | null) {
+    if (id !== selected) {
+      selected = id
+      changed()
+    }
+  }
+  function down(e: PointerEvent) {
+    previousPoint = e.isPrimary && e.button === 0 ? e : null
+  }
+  function move(e: PointerEvent) {
+    if (e.buttons || e.pointerType === 'touch') return
+    const id = at(e)
+    canvas.style.cursor = id ? 'pointer' : 'grab'
+    hover(id)
+  }
+  function leave() {
+    hover(null)
+  }
+  function click(e: PointerEvent) {
+    const p = previousPoint
+    previousPoint = null
+    if (!p || p.pointerId !== e.pointerId || Math.hypot(e.clientX - p.clientX, e.clientY - p.clientY) > 5)
+      return
+    const id = at(e)
+    if (id) travel(id)
+  }
+  const observer = new ResizeObserver(adjust)
+  observer.observe(host)
+  controls.addEventListener('change', changed)
+  controls.addEventListener('start', moved)
+  canvas.addEventListener('pointerdown', down)
+  canvas.addEventListener('pointerup', click)
+  canvas.addEventListener('pointermove', move)
+  canvas.addEventListener('pointerleave', leave)
+  canvas.addEventListener('webglcontextlost', fail)
+  document.addEventListener('visibilitychange', changed)
+  reduce.addEventListener('change', changed)
+  adjust()
+  return {
+    setWorld,
+    hover,
+    travel,
+    ascend,
+    zoom(factor: number) {
+      if (!locked) {
+        viewChanged = true
+        tween(
+          { ...pose(), zoom: T.MathUtils.clamp(camera.zoom * factor, controls.minZoom, controls.maxZoom) },
+          210,
+        )
+      }
+    },
+    reset() {
+      if (!locked) {
+        viewChanged = false
+        tween(home(), 380)
+      }
+    },
+    dispose() {
+      disposed = true
+      epoch++
+      cancelAnimationFrame(raf)
+      observer.disconnect()
+      controls.dispose()
+      canvas.removeEventListener('pointerdown', down)
+      canvas.removeEventListener('pointerup', click)
+      canvas.removeEventListener('pointermove', move)
+      canvas.removeEventListener('pointerleave', leave)
+      canvas.removeEventListener('webglcontextlost', fail)
+      document.removeEventListener('visibilitychange', changed)
+      reduce.removeEventListener('change', changed)
+      clean()
+      lib.dispose()
+      renderer.dispose()
+      canvas.remove()
+    },
+  }
+}
