@@ -19,12 +19,42 @@ export const walls = {
   B08: '冰川',
 }
 export const landmarks = { D01: '晨风磨坊', D02: '星象观测台' } as const
-export const slots = { shape: shapes, wall: walls, landmark: landmarks }
+export const grounds = {
+  C01: '晨风原野',
+  C02: '极光雪境',
+  C03: '樱霞山谷',
+  C04: '琉金沙海',
+  C05: '赤焰熔原',
+  C06: '幻梦森林',
+  C07: '碧海群屿',
+  C08: '星辉遗境',
+}
+export const plants = {
+  E01: '枫松林',
+  E02: '雪松',
+  E03: '垂樱',
+  E04: '仙人掌',
+  E05: '焰珊瑚',
+  E06: '月光菇',
+  E07: '椰林',
+  E08: '星晶花',
+}
+export const climates: Record<keyof typeof grounds, [keyof typeof walls, keyof typeof plants]> = {
+  C01: ['B01', 'E01'],
+  C02: ['B08', 'E02'],
+  C03: ['B05', 'E03'],
+  C04: ['B04', 'E04'],
+  C05: ['B02', 'E05'],
+  C06: ['B03', 'E06'],
+  C07: ['B07', 'E07'],
+  C08: ['B06', 'E08'],
+}
+export const slots = { ground: grounds, flora: plants, shape: shapes, wall: walls, landmark: landmarks }
 export type Recipe = { [K in keyof typeof slots]: keyof (typeof slots)[K] }
 export type ShapeId = Recipe['shape']
 export type LandmarkId = Recipe['landmark']
-export type Mode = 'group' | 'world' | 'shape' | 'landmark' | 'crystal'
-export const initial: Recipe = { shape: 'A01', wall: 'B01', landmark: 'D01' }
+export type Mode = 'climates' | 'group' | 'world' | 'shape' | 'landmark' | 'crystal'
+export const initial: Recipe = { shape: 'A01', ground: 'C01', flora: 'E01', wall: 'B01', landmark: 'D01' }
 export const storageKey = 'knowterra:asset-lab:v1'
 export const keys = Object.keys(slots) as (keyof Recipe)[]
 export const unlocked = Object.fromEntries(keys.map((k) => [k, false])) as Record<keyof Recipe, boolean>

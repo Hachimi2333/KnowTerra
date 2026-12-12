@@ -29,6 +29,8 @@ import {
   initial,
   landmarks,
   slots,
+  climates,
+  grounds,
   unlocked,
   loadRecipe,
   shapes,
@@ -44,6 +46,7 @@ import '../styles.css'
 
 const modes: Record<Mode, string> = {
   group: '群岛',
+  climates: '生态',
   world: '组合',
   shape: '地形',
   landmark: '地标',
@@ -114,7 +117,7 @@ function Lab() {
   const studio = useRef<ReturnType<typeof startStudio> | null>(null)
   const [saved, setSaved] = useState(loadRecipe)
   const [recipe, setRecipe] = useState(saved ?? initial)
-  const [mode, setMode] = useState<Mode>('group')
+  const [mode, setMode] = useState<Mode>('climates')
   const [locked, lock] = useState(unlocked)
   const [spinning, spin] = useState(false)
   const [notice, notify] = useState('')
@@ -211,18 +214,32 @@ function Lab() {
               disabled={fixed && recipe[key] !== id}
               onClick={() =>
                 change(
-                  { ...recipe, [key]: id },
-                  mode === 'group' || mode === key || (key === 'wall' && mode === 'shape') ? mode : 'world',
+                  {
+                    ...recipe,
+                    ...(key === 'ground'
+                      ? {
+                          ...(locked.wall ? {} : { wall: climates[id as Recipe['ground']][0] }),
+                          ...(locked.flora ? {} : { flora: climates[id as Recipe['ground']][1] }),
+                        }
+                      : {}),
+                    [key]: id,
+                  },
+                  (mode === 'climates' && key !== 'landmark') ||
+                    mode === 'group' ||
+                    mode === key ||
+                    (key !== 'shape' && key !== 'landmark' && mode === 'shape')
+                    ? mode
+                    : 'world',
                 )
               }
               className={
-                (key === 'wall' ? 'h-9 ' : 'h-[68px] ') +
+                (key !== 'shape' && key !== 'landmark' ? 'h-9 ' : 'h-[68px] ') +
                 'relative flex-col gap-1 rounded-lg border border-white/10 bg-white/[.025] px-1 text-xs font-normal text-[#b1c6cd] hover:bg-white/5 hover:text-white aria-pressed:border-[#83d5bd] aria-pressed:bg-[#244841] aria-pressed:text-[#b4f3db]'
               }
             >
               {key === 'shape' ? (
                 <Outline id={id as ShapeId} />
-              ) : key === 'wall' ? null : id === 'D01' ? (
+              ) : key !== 'landmark' ? null : id === 'D01' ? (
                 <Wind className={iconClass} />
               ) : (
                 <Telescope className={iconClass} />
@@ -236,21 +253,25 @@ function Lab() {
     )
   }
   const title =
-    mode === 'crystal'
-      ? '知识枝晶'
-      : mode === 'shape'
-        ? shapes[recipe.shape]
-        : mode === 'landmark'
-          ? landmarks[recipe.landmark]
-          : shapes[recipe.shape] + ' · ' + landmarks[recipe.landmark]
+    mode === 'climates'
+      ? shapes[recipe.shape] + ' · ' + grounds[recipe.ground]
+      : mode === 'crystal'
+        ? '知识枝晶'
+        : mode === 'shape'
+          ? shapes[recipe.shape]
+          : mode === 'landmark'
+            ? landmarks[recipe.landmark]
+            : shapes[recipe.shape] + ' · ' + landmarks[recipe.landmark]
   const code =
-    mode === 'crystal'
-      ? 'K01'
-      : mode === 'shape'
-        ? recipe.shape
-        : mode === 'landmark'
-          ? recipe.landmark
-          : recipe.shape + ' / ' + recipe.landmark
+    mode === 'climates'
+      ? '四境对照　/　左上主洲'
+      : mode === 'crystal'
+        ? 'K01'
+        : mode === 'shape'
+          ? recipe.shape
+          : mode === 'landmark'
+            ? recipe.landmark
+            : recipe.shape + ' / ' + recipe.landmark
   return (
     <main className="dark min-h-dvh bg-[#0c1922] font-sans text-[#ecf3f2]">
       <header className="flex h-16 items-center justify-between border-b border-white/10 px-4 sm:px-7">
@@ -261,7 +282,7 @@ function Lab() {
           <h1 className="text-sm tracking-wider text-[#c6d8dd]">三维资产预览台</h1>
         </div>
         <span className="font-mono text-[11px] tracking-[.18em] text-[#95b5bb]">
-          <span className="hidden sm:inline">ASSET LAB　 /　 </span>UI-4.1
+          <span className="hidden sm:inline">ASSET LAB　 /　 </span>UI-4.2
         </span>
       </header>
       <div className="grid min-h-[calc(100dvh-4rem)] lg:grid-cols-[minmax(0,1fr)_346px]">
@@ -285,6 +306,7 @@ function Lab() {
                 size="xs"
                 variant="ghost"
                 className="text-[#b2cdd1] hover:bg-white/10 aria-pressed:bg-[#305153] aria-pressed:text-[#bbf4dc]"
+                disabled={i === 0 && mode === 'climates'}
                 onClick={() => setSculpted(i === 1)}
                 aria-pressed={sculpted === (i === 1)}
               >
@@ -355,21 +377,26 @@ function Lab() {
             <Aperture className="size-5 text-[#eac78c]" />
             <h2 className="font-medium tracking-wide">资产组合</h2>
           </div>
-          <div className="grid grid-cols-5 rounded-lg bg-[#091720] p-1" role="group" aria-label="查看模式">
+          <div className="grid grid-cols-6 rounded-lg bg-[#091720] p-1" role="group" aria-label="查看模式">
             {(Object.keys(modes) as Mode[]).map((k) => (
               <Button
                 key={k}
                 size="sm"
                 variant="ghost"
                 aria-pressed={mode === k}
-                className="text-xs text-[#99b2bc] hover:bg-white/5 aria-pressed:bg-[#294454] aria-pressed:text-white"
-                onClick={() => setMode(k)}
+                className="px-1 text-xs text-[#99b2bc] hover:bg-white/5 aria-pressed:bg-[#294454] aria-pressed:text-white"
+                onClick={() => {
+                  if (k === 'climates') setSculpted(true)
+                  setMode(k)
+                }}
               >
                 {modes[k]}
               </Button>
             ))}
           </div>
           {slot('shape', '大陆轮廓')}
+          {slot('ground', '地表 · 联动未锁定的岩壁与植被')}
+          {slot('flora', '植被')}
           {slot('wall', '下层岩壁')}
           {slot('landmark', '核心建筑')}
           <Button
@@ -386,7 +413,9 @@ function Lab() {
             <Button
               disabled={Object.values(locked).every(Boolean)}
               className="h-10 bg-[#a4e2cb] text-[#102d2d] hover:bg-[#bfefd9]"
-              onClick={() => change(shuffle(recipe, locked), mode === 'group' ? 'group' : 'world')}
+              onClick={() =>
+                change(shuffle(recipe, locked), mode === 'group' || mode === 'climates' ? mode : 'world')
+              }
             >
               <Shuffle />
               随机组合
@@ -401,7 +430,7 @@ function Lab() {
                 disabled={!saved}
                 onClick={() => {
                   if (saved) {
-                    change(saved, mode === 'group' ? 'group' : 'world')
+                    change(saved, mode === 'group' || mode === 'climates' ? mode : 'world')
                     lock(unlocked)
                     notify('已恢复组合并解除锁定')
                   }
