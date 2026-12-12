@@ -1,0 +1,49 @@
+import type { Climate } from './atmosphere'
+import type { Study } from './landmarks'
+import type { ExplorationMap } from './api'
+export type Island = { id: string; climate: Climate; landmark?: Study; slots: number[] }
+export type District = { island: Island; region?: number; index: number }
+const presets: Pick<Island, 'climate' | 'landmark'>[] = [
+  { climate: 'grove', landmark: 'L01' },
+  { climate: 'fjord' },
+  { climate: 'mesa' },
+  { climate: 'grove', landmark: 'L02' },
+  { climate: 'fjord' },
+  { climate: 'grove' },
+  { climate: 'mesa' },
+  { climate: 'grove', landmark: 'L01' },
+]
+// One assignment for the whole branch. No per-level reseeding or migration.
+export function planIslands(
+  root: ExplorationMap,
+  scopes: Map<string, { visibleIds: string[] }>,
+  query: URLSearchParams,
+  savedSlot: (map: ExplorationMap) => number | undefined,
+) {
+  const result = new Map<string, Island>()
+  const size = (m: ExplorationMap) => m.children.length + (scopes.get(m.id)?.visibleIds.length ?? 0)
+  if (root.children.length > 8 || scopes.get(root.id)?.visibleIds.length) return result
+  const used = new Set<number>()
+  root.children.forEach((m, i) => {
+    const saved = savedSlot(m)
+    let key = saved !== undefined && Number.isInteger(saved) && saved >= 0 ? saved % presets.length : i
+    while (used.has(key)) key = (key + 1) % presets.length
+    used.add(key)
+    if (!size(m) || size(m) > 4 || m.children.some((c) => c.children.length || !size(c) || size(c) > 4))
+      return
+    const forced = query.get('map') === m.id ? query.get('terrain') : null
+    const selected = query.get('landmark')
+    const recipe =
+      forced === 'grove' || forced === 'mesa' || forced === 'fjord'
+        ? {
+            climate: forced as Climate,
+            landmark:
+              forced === 'grove' && (selected === 'L01' || selected === 'L02')
+                ? (selected as Study)
+                : undefined,
+          }
+        : presets[key]
+    result.set(m.id, { id: m.id, ...recipe, slots: [[], [3], [2, 0], [0, 2, 3], [0, 1, 2, 3]][size(m)] })
+  })
+  return result
+}

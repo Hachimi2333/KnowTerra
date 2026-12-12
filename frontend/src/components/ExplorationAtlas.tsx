@@ -12,6 +12,7 @@ import { assignAtlasBiomes, atlasBiomeVariables } from '@/lib/atlas-biomes'
 import type { Atlas3DEdgeInput, Atlas3DSiteInput, Atlas3DStatus } from '@/lib/atlas-3d-scene'
 import type { Atlas3DCanvasHandle } from './Atlas3DCanvas'
 
+import { planIslands } from '@/lib/island-plan'
 import type { Site } from '@/lib/world-view'
 import { keys, slots } from '@/asset-lab/recipe'
 import { crystalKind, trace } from '@/lib/crystal-kind'
@@ -219,7 +220,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
   })
   const current = path[path.length - 1]
   const preview = new URLSearchParams(window.location.search)
-  const climate = world && project.id === 'binary-tree-traversal' && preview.get('map') === current.id
+  const forcedClimate = world && project.id === 'binary-tree-traversal' && preview.get('map') === current.id
     ? preview.get('terrain') : null
   const currentKit = atlas?.islands[atlas.by_map[current.id]]?.choices
   const continentBiomes = useMemo(() => assignAtlasBiomes(project.id, root.children.map(map => map.id)),
@@ -288,6 +289,16 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
   )), [project.regions])
   const scopes = useMemo(() => mapScopes(root, entries), [root, entries])
   const scope = scopes.get(current.id)!
+  const islands = useMemo(() => {
+    const params = new URLSearchParams(window.location.search)
+    const enabled = params.get('archipelago') ?? (project.format === 'example' ? '1' : '0')
+    if (!world || enabled !== '1' || ['clay', 'meadow'].includes(params.get('terrain') ?? '')) return undefined
+    return planIslands(root, scopes, params, map => atlas?.islands[atlas.by_map[map.id]]?.slot)
+  }, [world, project.format, atlas, root, scopes])
+  const island = islands?.get(path[1]?.id ?? '')
+  const region = island && path.length > 2
+    ? island.slots[path[1].children.findIndex(child => child.id === current.id)] : undefined
+  const climate = island?.climate ?? forcedClimate
   const ids = scope.ids
   const chapter = useMemo(() => chapterScope(current, scope, project, entries, current.id === root.id),
     [current, scope, project, entries, root.id])
@@ -389,6 +400,8 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
         id,
         title: map.title,
         kit: saved?.choices,
+        island: current === root ? islands?.get(map.id) : undefined,
+        district: island ? { island, region, index } : undefined,
         terrain: true,
         biome: childBiome,
         status: childMetrics.status,
@@ -417,6 +430,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
       nextSites.push({
         id,
         title: entry.node.title,
+        district: island ? { island, region, index: childCount + index } : undefined,
         terrain: false,
         family: crystalKind(blocks, /应用|迁移|综合/.test(entry.node.title)),
         output: traversal ? trace(traversal).at(-1)?.output : undefined,
@@ -447,7 +461,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
     }
 
     return { sites3D: nextSites, edges3D: [...edgeMap.values()], actions: nextActions }
-  }, [world, atlas, current, root.id, biome, continentBiomes, scopes, scope, entries, project.progress, project.edges, crossEdges, weakCounts, nextId, mapMetrics, leafStatus, enterMaps, onOpenNode])
+  }, [islands, island, region, world, atlas, current, root, biome, continentBiomes, scopes, scope, entries, project.progress, project.edges, crossEdges, weakCounts, nextId, mapMetrics, leafStatus, enterMaps, onOpenNode])
 
   const handleOpenSite = useCallback((id: string) => {
     actions.get(id)?.()

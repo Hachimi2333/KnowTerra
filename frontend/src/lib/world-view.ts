@@ -1,3 +1,5 @@
+import type { Island, District } from './island-plan'
+import { overviewIsland, overviewScale, islandPosition, landing, anchorsOf } from './archipelago'
 import * as T from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { animateMeadow } from './meadow'
@@ -19,7 +21,13 @@ import { initial, type Recipe } from '../asset-lab/recipe'
 import type { Atlas3DSiteInput, Atlas3DEdgeInput } from './atlas-3d-scene'
 import { Parts, seeded, tau } from '../asset-lab/parts'
 
-export type Site = Atlas3DSiteInput & { kit?: Recipe; family?: Crystal['id']; output?: string[] }
+export type Site = Atlas3DSiteInput & {
+  island?: Island
+  district?: District
+  kit?: Recipe
+  family?: Crystal['id']
+  output?: string[]
+}
 type CameraPose = { target: T.Vector3; eye: T.Vector3; zoom: number }
 type Item = { site: Site; root: T.Group; quality?: boolean; busy?: boolean; failed?: boolean }
 type Line = T.Line<T.BufferGeometry, T.LineDashedMaterial>
@@ -89,13 +97,13 @@ export function createWorld(
   // UI-5.1 opt-in greybox. The regular atlas and its saved coordinates remain intact.
   const query = new URLSearchParams(window.location.search)
   const terrain = query.get('terrain')
-  const variant = terrain === 'fjord' || terrain === 'mesa' ? terrain : null
-  const anchors = variant ? climates[variant] : valley.anchors
-  const grove = !!variant || terrain === 'grove'
-  const bare = grove && query.get('bare') === '1'
-  const meadow = grove || query.get('terrain') === 'meadow'
+  const previewVariant = terrain === 'fjord' || terrain === 'mesa' ? terrain : null
+  const anchors = previewVariant ? climates[previewVariant] : valley.anchors
+  const previewGrove = !!previewVariant || terrain === 'grove'
+  const bare = previewGrove && query.get('bare') === '1'
+  const previewMeadow = previewGrove || query.get('terrain') === 'meadow'
   let clock: { value: number } | undefined
-  const clayMode = meadow || query.get('terrain') === 'clay'
+  const clayMode = previewMeadow || query.get('terrain') === 'clay'
   // Artist-authored clearings for this review only; a reordered lesson list
   // must not swap the entrance clearing with the upper terrace.
   const clearings = new Map(
@@ -103,11 +111,23 @@ export function createWorld(
       (id, index) => [id, anchors[index]] as const,
     ),
   )
-  const study = terrain === 'grove' && !bare ? query.get('landmark') : null
+  const previewStudy = terrain === 'grove' && !bare ? query.get('landmark') : null
   let showcase: ReturnType<typeof stageLandmark> | undefined
   let gained = false
-  const marked = bare ? false : grove ? query.get('markers') !== '0' : query.get('markers') === '1'
+  const previewMarked = bare
+    ? false
+    : previewGrove
+      ? query.get('markers') !== '0'
+      : query.get('markers') === '1'
   const view = query.get('view')
+  let variant = previewVariant as 'fjord' | 'mesa' | null,
+    grove = false,
+    meadow = false,
+    marked = true,
+    study: string | null = null
+  let district: District | undefined,
+    outer = false
+  const overviewClock = { value: 0 }
   const landscape = new T.Group()
   scene.add(landscape)
   let clay = false
@@ -241,11 +261,13 @@ export function createWorld(
       !document.hidden &&
       items.length <= 12 &&
       (clock ||
+        (outer && query.get('weather') !== 'off') ||
         items.some((i) => i.site.terrain && i.root.visible && i.quality === false) ||
         roads.some((r) => r.edge.recommended))
     const delay = clock ? (width < 640 ? 76 : 48) : 86
-    const obscured = clock && !!document.querySelector('[role=dialog]')
+    const obscured = (clock || outer) && !!document.querySelector('[role=dialog]')
     if (dirty || (motion && !obscured && now - last >= delay - 6)) {
+      if (outer) overviewClock.value = motion ? now / 1000 : 0
       if (clock) clock.value = motion ? now / 1000 : 0
       if (motion) {
         for (const item of items)
@@ -269,6 +291,14 @@ export function createWorld(
   }
   function home(): CameraPose {
     if (clay) {
+      if (district?.region !== undefined) {
+        const target = new T.Vector3(...anchorsOf(district.island)[district.region])
+        return {
+          target,
+          eye: target.clone().add(new T.Vector3(15, 77, 85)),
+          zoom: Math.min(width / 7.1, height / 9.8) / scale,
+        }
+      }
       const overhead = view === 'top'
       const reverse = view === 'back'
       const fit = Math.max(
@@ -306,7 +336,9 @@ export function createWorld(
     for (const { root, site } of items) {
       const dx = site.terrain ? 5.15 : 2.4,
         dz = site.terrain ? 6.9 : 4.25
-      const { x, z } = root.position
+      const { x, z } = outer
+        ? root.position.clone().applyAxisAngle(new T.Vector3(0, 1, 0), -Math.atan2(15, 85))
+        : root.position
       bounds.expandByPoint(new T.Vector3(x - dx, 0, z - dz))
       bounds.expandByPoint(new T.Vector3(x + dx, 0, z + dz))
     }
@@ -318,13 +350,25 @@ export function createWorld(
       (height - top - (width < 640 ? 154 : 67)) / Math.max(6, size.z * 0.64 + 3),
     )
     const zoom = Math.max(1, fit) / scale
+    if (outer) mid.applyAxisAngle(new T.Vector3(0, 1, 0), Math.atan2(15, 85))
     mid.z -= (top - (width < 640 ? 145 : 45)) / (2 * 0.64 * zoom * scale)
-    return { target: mid, eye: mid.clone().add(new T.Vector3(0, 72, 86)), zoom }
+    return {
+      target: mid,
+      eye: mid.clone().add(outer ? new T.Vector3(15, 77, 85) : new T.Vector3(0, 72, 86)),
+      zoom,
+    }
   }
   // Narrow screens use a two-column reading order without changing the saved world.
   function arrange() {
     if (clay) {
-      items.forEach(({ root, site }) => root.position.fromArray(clearings.get(site.id)!))
+      items.forEach(({ root, site }) => {
+        if (site.district) root.position.copy(landing(site.district, items.length).p)
+        else root.position.fromArray(clearings.get(site.id)!)
+      })
+      return
+    }
+    if (outer) {
+      items.forEach(({ root }, i) => root.position.copy(islandPosition(i, items.length, width < 640)))
       return
     }
     let row = 0,
@@ -401,10 +445,12 @@ export function createWorld(
     item.busy = true
     const { site, root } = item
     try {
-      const obj = await lib.compose(site.kit ?? initial, site.terrain ? 'world' : 'crystal', far, {
-        status: site.status,
-        id: site.family ?? 'K02',
-      })
+      const obj = site.island
+        ? await overviewIsland(site.island, overviewClock, query.get('weather') !== 'off')
+        : await lib.compose(site.kit ?? initial, site.terrain ? 'world' : 'crystal', far, {
+            status: site.status,
+            id: site.family ?? 'K02',
+          })
       if (disposed || token !== epoch) {
         freeInstance(obj)
         return
@@ -416,7 +462,7 @@ export function createWorld(
       }
       obj.name = 'specimen'
       if (!site.terrain) obj.scale.setScalar(0.76)
-      else obj.rotation.y = -0.21
+      else if (!site.island) obj.rotation.y = -0.21
       root.add(obj)
       item.quality = far
     } catch {
@@ -465,20 +511,21 @@ export function createWorld(
       const { site, root } = item
       const label = labels.get(site.id)
       const focus = selected === site.id
-      const extent = scale * camera.zoom * (site.terrain ? 8.7 : 3.6)
+      const extent =
+        scale * camera.zoom * (site.terrain && !clay ? 8.7 : district?.region !== undefined ? 1.62 : 3.6)
       point.copy(root.position).project(camera)
       const x = ((1 + point.x) * width) / 2
       const center = ((1 - point.y) * height) / 2
       const visible = x > -extent && x < width + extent && center > -extent && center < height + extent
       root.visible = visible
 
-      if (!visible) continue
-      const far = (width < 640 && items.length > 2) || extent < (item.quality ? 416 : 385)
+      if (!visible && !site.island) continue
+      const far = !!site.island || (width < 640 && items.length > 2) || extent < (item.quality ? 416 : 385)
       if (!clay && !item.failed && item.quality !== far) {
         pending++
         if (!item.busy && items.filter((it) => it.busy).length < 4) void populate(item, far)
       }
-      root.scale.setScalar(focus ? 1.044 : 1)
+      root.scale.setScalar((district?.region !== undefined ? 0.45 : 1) * (focus && !site.island ? 1.044 : 1))
       if (clay && grove) {
         const core = root.children[0]?.children[1]
         if (core instanceof T.Mesh) {
@@ -487,36 +534,75 @@ export function createWorld(
           m.emissiveIntensity = m.userData.base + (focus ? 0.52 : related.has(site.id) ? 0.29 : 0)
         }
       }
-      if (!label || (clay && !marked)) continue
+      if (!visible || !label || (clay && !marked)) continue
       const w = clay
         ? Math.min(
             width - 12,
-            Math.max(80, site.title.length * 12 + 28 + (site.next ? 22 : 0) + (site.weakCount ? 32 : 0)),
+            Math.max(
+              80,
+              site.title.length * 12 +
+                (site.terrain ? 62 : 28) +
+                (site.status === 'complete' ? 18 : 0) +
+                (site.next ? 22 : 0) +
+                (site.weakCount ? 32 : 0),
+            ),
           )
-        : Math.min(width - 12, site.terrain ? 175 : 145, Math.max(84, extent * 1.08))
+        : Math.min(
+            width - 12,
+            site.terrain ? 214 : 145,
+            Math.max(84, site.island ? site.title.length * 12 + (site.next ? 72 : 55) : extent * 1.08),
+          )
       const h = focus ? 50 : 34
-      const anchorX = clay && width < 640 && site.title.length > 7 ? x - w * 0.33 : x
+      const anchorX =
+        district?.region !== undefined && items.length > 2 && width < 640
+          ? x < width / 2
+            ? width * 0.25
+            : width * 0.75
+          : site.island && width < 640 && items.length > 2
+            ? x < width / 2
+              ? width * 0.25
+              : width * 0.75
+            : clay && width < 640 && site.title.length > 7 && (site.district?.index === 3 || !site.district)
+              ? x - w * 0.33
+              : x
       const left = Math.max(6, Math.min(width - w - 6, anchorX - w / 2))
       const y =
-        clay && grove
-          ? width < 640 && site.id === 'traversal-pre'
-            ? center - extent * 0.72 - h - 8
-            : center + Math.min(34, extent * 0.18)
-          : clay
-            ? center - h / 2
-            : center + extent * (site.terrain ? 0.399 : 0.322)
-      const top = Math.max(4, Math.min(height - h - 6, y))
+        district?.region !== undefined
+          ? (items.length > 2 ? site.district!.index >= 2 : site.district!.index % 2 === 1)
+            ? center - extent * 0.76 - h
+            : center + extent * 0.32
+          : clay && grove
+            ? width < 640 &&
+              (site.district
+                ? site.district.island.slots[site.district.index] === 0
+                : site.id === 'traversal-pre')
+              ? center - extent * 0.72 - h - 8
+              : center + Math.min(34, extent * 0.18)
+            : clay
+              ? center - h / 2
+              : center + extent * (site.terrain ? 0.399 : 0.322)
+      let top = Math.max(4, Math.min(height - h - 6, y))
+      const overlaps = (t: number) =>
+        drawn.some((r) => left < r.x + r.w + 4 && left + w + 4 > r.x && t < r.y + r.h + 4 && t + h + 4 > r.y)
+      if ((site.island || site.district) && overlaps(top)) {
+        const other = [center - extent * (clay ? 0.73 : 0.4) - h, top + 39, top - 39].find(
+          (t) =>
+            t >= 4 &&
+            t + h < height - 6 &&
+            !overlaps(t) &&
+            !(hud && t < hud.bottom - rect.top + 5 && left < hud.right - rect.left + 6),
+        )
+        if (other !== undefined) top = other
+      }
       if (
         !focus &&
         (x < 0 ||
           x > width ||
           center < 0 ||
           center > height ||
-          top < y - 12 ||
+          (!site.island && !site.district && top < y - 12) ||
           (hud && top < hud.bottom - rect.top + 5 && left < hud.right - rect.left + 6) ||
-          drawn.some(
-            (r) => left < r.x + r.w + 4 && left + w + 4 > r.x && top < r.y + r.h + 4 && top + h + 4 > r.y,
-          ))
+          overlaps(top))
       )
         continue
       drawn.push({ x: left, y: top, w, h })
@@ -537,7 +623,9 @@ export function createWorld(
       host.dataset.landmark = level
       if (level === 'loading') pending++
     }
-    renderer.render(scene, camera)
+    // Keep the previous complete frame while the next ground is in transit.
+    if (!waitingForGround && !(outer && pending)) renderer.render(scene, camera)
+    host.dataset.landscape = district?.island.climate ?? (outer ? 'archipelago' : 'legacy')
     host.dataset.phase = pending || flight || waitingForGround ? 'loading' : 'ready'
     host.dataset.pose = [controls.target.x, controls.target.z, camera.zoom].map((v) => v.toFixed(3)).join('/')
     host.dataset.frames = String(renderer.info.render.frame)
@@ -558,7 +646,7 @@ export function createWorld(
     locked = true
     const original = pose()
     poses.set(map, original)
-    tween(zoomed(id, 1.76), 360, () => {
+    tween(zoomed(id, outer ? Math.min(2.3, 1.18 / home().zoom) : 1.76), 360, () => {
       if (!items.find((i) => i.site.id === id)?.site.terrain) {
         apply(original)
         locked = false
@@ -660,6 +748,12 @@ export function createWorld(
     }
     signature = next
     const same = map === id
+    const former = map,
+      from = pose(),
+      fromDistrict = district
+    const entering = outer
+      ? items.find((i) => i.site.id === 'map:' + id && i.site.island)?.root.position.clone()
+      : undefined
     host.dataset.phase = 'loading'
     const restore = same ? pose() : poses.get(id)
     if (!same) {
@@ -678,13 +772,22 @@ export function createWorld(
     if (!same) selected = null
     clean()
     ground = tone
+    district = sites[0]?.district
+    outer = sites.some((s) => s.island) && sites.every((s) => s.terrain)
+    const profile = district?.island
+    variant = profile ? (profile.climate === 'grove' ? null : profile.climate) : previewVariant
+    study = profile ? (profile.landmark ?? null) : previewStudy
+    grove = !!profile || previewGrove
+    meadow = !!profile || previewMeadow
+    marked = profile ? !bare && query.get('markers') !== '0' : previewMarked
     clay =
-      clayMode &&
-      id === query.get('map') &&
-      sites.length === valley.anchors.length &&
-      sites.every((site) => !site.terrain && clearings.has(site.id))
-    renderer.toneMapping = meadow && clay ? T.NeutralToneMapping : T.AgXToneMapping
-    renderer.toneMappingExposure = meadow && clay ? 0.87 : 1.31
+      !!profile ||
+      (clayMode &&
+        id === query.get('map') &&
+        sites.length === valley.anchors.length &&
+        sites.every((site) => !site.terrain && clearings.has(site.id)))
+    renderer.toneMapping = (meadow && clay) || outer ? T.NeutralToneMapping : T.AgXToneMapping
+    renderer.toneMappingExposure = (meadow && clay) || outer ? 0.87 : 1.31
     controls.minPolarAngle = clay ? 0.001 : 0.53
     if (clay) void loadGround(epoch)
     paths = clay && !grove ? [] : edges
@@ -692,7 +795,17 @@ export function createWorld(
       const root = new T.Group()
       root.position.set(site.x, 0, site.z)
       if (clay && grove && !bare)
-        root.add(riverCrystal(site, [...clearings.keys()].indexOf(site.id), variant ?? 'grove'))
+        root.add(
+          riverCrystal(
+            site,
+            site.district
+              ? site.district.region !== undefined
+                ? site.district.index
+                : site.district.island.slots[site.district.index]
+              : [...clearings.keys()].indexOf(site.id),
+            variant ?? 'grove',
+          ),
+        )
       if (!clay && !site.terrain) root.add(shelf(site, tone))
       scene.add(root)
       const item = { site, root }
@@ -701,11 +814,35 @@ export function createWorld(
     arrange()
     trails()
     const target = restore ?? home()
+    if (!restore && (entering || fromDistrict) && district) {
+      target.eye.copy(from.eye).sub(from.target).add(target.target)
+    }
     controls.minZoom = Math.min(0.25, home().zoom * 0.6)
     controls.maxZoom = Math.max(7, target.zoom * 1.5)
     if (!same) {
-      apply({ ...target, zoom: target.zoom * 0.81 })
-      tween(target, 400)
+      // Keep the same point under the lens when switching coordinate systems.
+      const leaving =
+        outer && fromDistrict
+          ? items.find((i) => i.site.id === 'map:' + fromDistrict.island.id)?.root.position
+          : undefined
+      let initialPose = { ...target, zoom: target.zoom * 0.81 }
+      if (entering && district) {
+        const local = from.target.clone().sub(entering).divideScalar(overviewScale)
+        initialPose = {
+          target: local,
+          eye: from.eye.clone().sub(from.target).add(local),
+          zoom: from.zoom * overviewScale,
+        }
+      } else if (leaving) {
+        const global = from.target.clone().multiplyScalar(overviewScale).add(leaving)
+        initialPose = {
+          target: global,
+          eye: from.eye.clone().sub(from.target).add(global),
+          zoom: from.zoom / overviewScale,
+        }
+      } else if (former && fromDistrict && district) initialPose = from
+      apply(initialPose)
+      tween(target, entering || leaving ? 540 : 400)
     } else if (!flight) apply(target)
     viewChanged = !!restore
     changed()

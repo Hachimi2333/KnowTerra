@@ -4,7 +4,7 @@ import { seeded, tau } from '../asset-lab/parts'
 export type Climate = 'fjord' | 'mesa' | 'grove'
 // Transparent ribbons sit outside the playable area. World-space depth testing
 // hides the far halves behind the cliffs. No screen filter or animation loop.
-export function atmosphere(kind: Climate, clock: { value: number }) {
+export function atmosphere(kind: Climate, clock: { value: number }, distant = false) {
   const ice = kind === 'fjord',
     hot = kind === 'mesa'
   const group = new T.Group()
@@ -16,7 +16,7 @@ export function atmosphere(kind: Climate, clock: { value: number }) {
     speed: { value: ice ? 0.144 : hot ? 0.284 : 0.173 },
     density: { value: ice ? 0.8 : hot ? 0.75 : 0.55 },
   }
-  const geometry = new T.PlaneGeometry(1, 1, 192, 10)
+  const geometry = new T.PlaneGeometry(1, 1, distant ? 84 : 192, distant ? 4 : 10)
   const weather = ice
     ? `
       float folds=.5+.5*sin(64.*x+sin(23.*x+time)*2.4+4.*d);
@@ -76,7 +76,7 @@ export function atmosphere(kind: Climate, clock: { value: number }) {
   const particles = new T.BufferGeometry()
   const positions: number[] = [],
     uv: number[] = []
-  for (let i = 0; i < 64; i++) {
+  for (let i = 0; i < (distant ? 8 : 64); i++) {
     const a = rng() * tau,
       b = rng(),
       c = rng()
@@ -128,6 +128,7 @@ export function atmosphere(kind: Climate, clock: { value: number }) {
   )
   for (const mesh of [ribbon, sparks]) {
     mesh.userData.unique = true
+    mesh.raycast = () => {}
     mesh.frustumCulled = false
     group.add(mesh)
   }
