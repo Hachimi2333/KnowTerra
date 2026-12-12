@@ -772,6 +772,197 @@ def crystal():
         rod(p,p-Z*.31,.009,gold)
         jewel(p-Z*.266,-Z*.255,.068)
 
+def finial(p,h=.58):
+    rod(p,p+Z*h,.033,gold,.01)
+    for t,r in [(0,.116),(.18,.081),(.35,.061),(.54,.038)]:
+        puff(p+Z*h*t,(r,r,r),gold,2)
+    star(p+Z*h,.136,gold,Y)
+
+def books():
+    foundation()
+    layer('Archive • walnut shelves')
+    drum(.69,.8,1,wood)
+    for j in range(8):
+        arch(j*pi/4,.793,.207 if not j else .49,.227 if not j else .125,.498 if not j else .326,j==0)
+    layer('Archive • walnut shelves')
+    for i,(z,r) in enumerate([(1.14,.926),(1.74,.85),(2.34,.793)]):
+        drum(z,r,.124,beam)
+        loop(Z*z,r,.017,gold)
+        drum(z+.32,r-.198,.56,'3b2434')
+        for j in range(10):
+            a=j*tau/10
+            rod(pol(a,r-.099,z+.024),pol(a,r-.093,z+.616),.034,wood)
+            for k in range(4):
+                b=a+.118+k*.126
+                h=U(.297,.459)
+                col=pick(['b34845','22837b','3a6487','dfa648','996077'])
+                arcstone(r-.158,b,z+.06+h*.5,.083,h,.171,col)
+                for y in [.12,h-.011]:arcstone(r-.068,b,z+y,.075,.016,.018,gold)
+    layer('Archive • twisted copper cap')
+    for i in range(6):
+        z=2.92+i*.157
+        r=.987-i*.144
+        lathe(Z*z,[(0,r),(.055,r),(.217,r-.229)],['412644','994656','c55952'],20,phase=0)
+        loop(Z*z,r,.017,honey,20)
+    finial(Z*3.921,.43)
+    # A little open folio above the door.
+    for sign in [-1,1]:
+        u=V((sign,0,.27)).normalized()
+        for i,c in enumerate([jade,cream]):
+            box(Y*(1.009+i*.044)+Z*1.265+u*.216,(.43,.066,.344-i*.041),c,bevel=.021,axes=(u,Y,u.cross(Y)))
+        for k in range(3):
+            rod(Y*1.09+u*.069+Z*(1.208+k*.057),Y*1.09+u*.34+Z*(1.208+k*.057),.009,honey)
+
+def pagoda():
+    foundation()
+    for j in range(3):
+        h=.21+j*1.032
+        r=.74-j*.121
+        layer('Pavilion • vermilion lattice')
+        lathe(Z*h,[(0,r),(.76,r)],'832e34',8)
+        for i in range(8):
+            a=i*pi/4
+            d=pol(a)
+            u=pol(a+pi/2)
+            p=d*(r+.037)+Z*h
+            rod(p,p+Z*.795,.048,'bc422b')
+            for dz in [.057,.626,.678]:drum(h+dz,.066,.046,gold,p=d*(r+.037),n=10)
+            box(pol(a+pi/8,r*.94,h+.35),(r*.59,.028,.484),'ffd28b',a+pi/8)
+            for k in range(-2,3):
+                box(pol(a+pi/8,r*.97,h+.35)+pol(a+pi/8+pi/2,k*r*.103),(.016,.035,.503),beam,a+pi/8)
+            for dz in [.209,.505]:
+                box(pol(a+pi/8,r*.984,h+dz),(r*.64,.026,.025),beam,a+pi/8)
+            box(p+Z*.706,(.172,.35,.086),honey,a,.02)
+        if j==0:arch(0,r+.05,.213,.17,.471,True)
+        layer('Pavilion • swept eaves')
+        R=r+.49
+        rows=[]
+        for f,dz,bend in [(1,.692,.173),(1,.756,.183),(.75,.794,.072),(.47,.969,.017),(.045,1.197 if j<2 else 1.46,0)]:
+            rows.append([pol(a,R*f,h+dz+bend*(.5+.5*cos(8*a))**4) for a in (k*tau/64 for k in range(64))])
+        surface(rows,[c for c in ['553835','dd9b47','168481','22536b','1a334e'] for _ in range(64)])
+        for k in range(0,64,2):
+            path([row[k] for row in rows[1:]],.021 if k%8 else .031,'379c92' if k%8 else gold)
+            if k%8==0:
+                q=rows[0][k]
+                puff(q+Z*.069,(.057,)*3,gold)
+                rod(q,q-Z*.258,.009,gold)
+                puff(q-Z*.156,(.062,.062,.087),'ff6340',2)
+                puff(q-Z*.266,(.024,)*3,gold)
+    finial(Z*3.717,.61)
+
+def beacon():
+    foundation()
+    layer('Light • coral and limewash')
+    for j in range(6):
+        r=.702-j*.053
+        lathe(Z*(.2+j*.392),[(0,r),(.398,r-.051)],'f1e3c8' if j%2 else 'c8443e',32)
+        loop(Z*(.212+j*.392),r,.013,honey)
+    arch(0,.655,.207,.196,.482,True)
+    for i in range(6):arch(i*tau/6,.48,1.625,.087,.175)
+    balcony(2.565,.817)
+    layer('Light • lantern room')
+    drum(2.76,.519,.256,blue)
+    for i in range(10):
+        p=pol(i*tau/10,.473,2.831)
+        rod(p,p+Z*.664,.032,blue)
+        puff(p+Z*.063,(.04,)*3,gold)
+    lathe(Z*3.466,[(0,.68),(.071,.72),(.331,.314),(.379,.154)],['4e2b3e','aa3943','e76d4c','ffa86a'],20)
+    for i in range(10):rod(pol(i*tau/10,.72,3.536),pol(i*tau/10,.28,3.816),.014,gold)
+    finial(Z*3.829,.431)
+    layer('Light • Fresnel lens','Glass')
+    for i in range(7):drum(2.931+i*.073,.365-.013*abs(i-3),.068,'ffda6c',20)
+
+def wisdom():
+    foundation()
+    layer('Heartwood • spiral trunk')
+    for i in range(7):
+        a=i*tau/7
+        rows=[[pol(a+z*.64,r,z)+pol(tau*j/8,r2) for j in range(8)] for z,r,r2 in [(.19,.76,.202),(.37,.41,.204),(.81,.22,.198),(1.45,.1,.19),(2,.299,.135),(2.67,.757,.043)]]
+        surface(rows,[c for c in ['613434','82442b','aa6940','815036','653543','c47c36'] for _ in range(8)])
+        q=pol(a+1.05,.28,1.43)
+        b=pol(a+1.47,1.015,2.26+.16*sin(a*3))
+        bez(q,q+pol(a+1.47,.78),b-Z*.53,b,.123,wood,8,.047)
+        for k in range(3):
+            t=b+pol(a+k*2.094,.224,.213+.12*sin(a+k))
+            rod(b,t,.051,beam,.021)
+            puff(t,(.431,.401,.348),pick(['189b72','389e58','a5c839','68bc56']),2,.13)
+            puff(t+Z*.18,(.28,.29,.261),'b9d93c',1,.14)
+        rod(b,b-Z*.49,.009,gold)
+        jewel(b-Z*.447,-Z*.231,.069)
+        layer('Heartwood • upper canopy')
+        s=pol(a,.63,3.16+.12*cos(a*4))
+        rod(Z*1.91,s,.154,wood,.042)
+        puff(s,(.69,.654,.532),pick(['468844','42a357','92c930']),2,.12)
+        puff(s+Z*.304,(.442,.498,.353),'c6df41',2,.09)
+        layer('Heartwood • spiral trunk')
+    puff(Z*3.643,(.746,.76,.576),'9cce30',2,.13)
+    puff(Z*3.978,(.453,.491,.322),'e8dd52',2,.132)
+    for i in range(3):loop(Z*(.684+i*.08),.46,.017,gold)
+    loop(Y*.451+Z*1.176,.262,.04,gold,32,Y)
+    layer('Heartwood • seed','Jewel')
+    jewel(Y*.48+Z*.931,Z*.498,.147)
+
+def portal():
+    foundation()
+    layer('Threshold • runes')
+    q=Z*1.708
+    for r,t,c in [(1.198,.161,blue),(1.332,.034,honey),(1.072,.035,gold),(.967,.014,ice)]:
+        loop(q,r,t,c,64,Y)
+    for i in range(24):
+        a=i*tau/24
+        n=V((sin(a),0,cos(a)))
+        b=q+n*1.19
+        for sign in [-1,1]:
+            p=b+Y*sign*.169
+            star(p,.123 if i%3==0 else .054,gold,Y)
+            if i%3==0:
+                puff(p+Y*sign*.023,(.059,.032,.059),ice,2)
+                rod(p+n*.155,p+n*.296,.015,honey)
+                puff(p+n*.302,(.048,)*3,gold)
+    for s in [-1,1]:
+        p=X*.829*s
+        lathe(p,[(.195,.246),(.337,.24),(.409,.197),(1.209,.147),(1.37,.202),(1.51,.044)],['665d76',gold,'d1a278',cream,honey,blue],8)
+        loop(p+Z*1.245,.177,.025,gold,16)
+        jewel(p+Z*1.405,Z*.446,.137)
+    for j in range(3):box((0,.24-j*.132,.249+j*.097),(1.25-j*.11,.636,.112),cream,bevel=.031)
+    layer('Threshold • star pool','Glass')
+    lathe(q,[(-.061,.061),(-.02,1.047),(.021,1.047),(.064,.061)],['e7fbff','554ead','196dad','84faff'],48,Y)
+    star(q+Y*.088,.443,ice,Y)
+    jewel(q+Z*1.286,Z*.738,.189,1)
+
+def clockwork():
+    foundation()
+    layer('Citadel • keep')
+    box((0,0,1.227),(1.266,1.134,2.08),'785566',bevel=.081)
+    for i in range(4):
+        p=pol(i*pi/2+pi/4,.817)
+        h=1.805 if p.y>0 else 2.633
+        lathe(p,[(.173,.277),(.364,.303),(.482,.23),(h,.221),(h+.094,.317),(h+.312,.316)],
+              [beam,honey,blue,'4c5463',gold,wood],12)
+        for j in range(8):
+            box(p+pol(j*pi/4,.254,h+.348),(.125,.106,.112),gold,j*pi/4,.01)
+            box(p+pol(j*pi/4,.223,h-.294),(.055,.032,.236),'ffb341',j*pi/4)
+        if p.y<0:
+            lathe(p,[(h+.312,.32),(h+.865,.021)],blue,8)
+            puff(p+Z*(h+.861),(.053,)*3,gold)
+    arch(0,.58,.218,.161,.474,True)
+    layer('Citadel • escapement')
+    for z in [.869,1.161,2.14,2.253]:box((0,0,z),(1.368,1.255,.074),honey,bevel=.026)
+    for i in range(4):
+        a=i*pi/2
+        n=pol(a)
+        p=n*(.631 if i%2==0 else .687)+Z*1.658
+        lathe(p,[(-.123,.398),(.05,.404),(.084,.331)],[wood,gold,cream],24,n)
+        for k in range(12):
+            d=Z*cos(k*pi/6)+pol(a+pi/2,sin(k*pi/6))
+            rod(p+n*.089+d*.246,p+n*.089+d*.305,.017,beam)
+            puff(p+d*.428,(.071,)*3,honey)
+        rod(p+n*.096,p+n*.096+Z*.251,.018,beam)
+        rod(p+n*.1,p+n*.1+pol(a+pi/2,.2,.054),.022,blue)
+    lathe(O,[(2.259,.651),(2.439,.679),(2.682,.497),(3.038,.361),(3.39,.072)],['6a3541','be533d','d87837','914244',gold],8)
+    for i in range(8):rod(pol(i*pi/4,.68,2.438),pol(i*pi/4,.076,3.39),.018,gold)
+    finial(Z*3.406,.536)
+
 def specimen(code):
     # Unit-height plants rooted at ground level, one shared mesh per family.
     layer('Grove '+code)
@@ -906,7 +1097,7 @@ def bake(objects):
             col=layer_data[v.index]
             col.color=(*[c*a for c in col.color[:3]],1)
 
-for idx,code in enumerate(args[1:] or [f'A{i:02}' for i in range(1,9)]+['D01','D02','K01']+[f'E{i:02}' for i in range(2,9)]):
+for idx,code in enumerate(args[1:] or [f'A{i:02}' for i in range(1,9)]+[f'D{i:02}' for i in range(1,9)]+['K01']+[f'E{i:02}' for i in range(2,9)]):
     print('Sculpting',code,flush=True)
     collection=bpy.data.collections.new(code)
     bpy.context.scene.collection.children.link(collection)
@@ -916,6 +1107,8 @@ for idx,code in enumerate(args[1:] or [f'A{i:02}' for i in range(1,9)]+['D01','D
     elif code.startswith('E'): specimen(code)
     elif code=='D01': windmill()
     elif code=='D02': observatory()
+    elif code.startswith('D'):
+        {'D03':books,'D04':pagoda,'D05':beacon,'D06':wisdom,'D07':portal,'D08':clockwork}[code]()
     elif code=='K01': crystal()
     objects=[m.create() for m in layers.values()]
     bake(objects)
@@ -929,7 +1122,7 @@ for idx,code in enumerate(args[1:] or [f'A{i:02}' for i in range(1,9)]+['D01','D
     # Export a separate low-detail mesh, leaving the editable originals intact.
     if code.startswith(('A','D','E')):
         for o in objects:
-            if o.name.startswith(('Escarpment','Bridge','Trail','Meadow','Keel • aquamarine')):continue
+            if o.name.startswith(('Escarpment','Bridge','Trail','Meadow','Keel • aquamarine','Archive • twisted')):continue
             m=o.modifiers.new('Distance','DECIMATE')
             m.ratio=.24 if o.name.startswith(('Cliffs','Keel','Canopy','Garden')) else .36
         bpy.ops.export_scene.gltf(filepath=str(out/(code+'-far.glb')),export_format='GLB',

@@ -18,7 +18,16 @@ export const walls = {
   B07: '石拱廊',
   B08: '冰川',
 }
-export const landmarks = { D01: '晨风磨坊', D02: '星象观测台' } as const
+export const landmarks = {
+  D01: '晨风磨坊',
+  D02: '观测台',
+  D03: '藏书塔',
+  D04: '流云阁',
+  D05: '海角灯塔',
+  D06: '知识树',
+  D07: '传送门',
+  D08: '机械城堡',
+} as const
 export const grounds = {
   C01: '晨风原野',
   C02: '极光雪境',

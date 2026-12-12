@@ -21,6 +21,12 @@ import {
   Shuffle,
   Telescope,
   Wind,
+  LibraryBig,
+  Castle,
+  Trees,
+  DoorOpen,
+  Landmark,
+  TowerControl,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -44,6 +50,20 @@ import { coasts } from './coasts'
 import { startStudio } from './studio'
 import '../styles.css'
 
+const emblems = {
+  D01: Wind,
+  D02: Telescope,
+  D03: LibraryBig,
+  D04: Landmark,
+  D05: TowerControl,
+  D06: Trees,
+  D07: DoorOpen,
+  D08: Castle,
+}
+function Emblem({ id }: { id: Recipe['landmark'] }) {
+  const Icon = emblems[id]
+  return <Icon className={iconClass} />
+}
 const modes: Record<Mode, string> = {
   group: '群岛',
   climates: '生态',
@@ -167,6 +187,7 @@ function Lab() {
     }
   }
   function change(r: Recipe, next: Mode) {
+    if (r.landmark > 'D02' || r.flora !== 'E01' || r.ground !== 'C01' || r.wall !== 'B01') setSculpted(true)
     setRecipe(r)
     setMode(next)
     notify('')
@@ -205,7 +226,7 @@ function Lab() {
             {fixed ? '已锁定' : '锁定'}
           </Button>
         </div>
-        <div className={key !== 'landmark' ? 'grid grid-cols-4 gap-1' : 'grid grid-cols-2 gap-2'}>
+        <div className={'grid grid-cols-4 gap-1'}>
           {Object.entries(list).map(([id, name]) => (
             <Button
               variant="ghost"
@@ -239,10 +260,8 @@ function Lab() {
             >
               {key === 'shape' ? (
                 <Outline id={id as ShapeId} />
-              ) : key !== 'landmark' ? null : id === 'D01' ? (
-                <Wind className={iconClass} />
-              ) : (
-                <Telescope className={iconClass} />
+              ) : key !== 'landmark' ? null : (
+                <Emblem id={id as Recipe['landmark']} />
               )}
               {name}
               {recipe[key] === id && <Check className="absolute top-1.5 right-1.5 size-3" />}
@@ -282,7 +301,7 @@ function Lab() {
           <h1 className="text-sm tracking-wider text-[#c6d8dd]">三维资产预览台</h1>
         </div>
         <span className="font-mono text-[11px] tracking-[.18em] text-[#95b5bb]">
-          <span className="hidden sm:inline">ASSET LAB　 /　 </span>UI-4.2
+          <span className="hidden sm:inline">ASSET LAB　 /　 </span>UI-4.3
         </span>
       </header>
       <div className="grid min-h-[calc(100dvh-4rem)] lg:grid-cols-[minmax(0,1fr)_346px]">
@@ -306,7 +325,14 @@ function Lab() {
                 size="xs"
                 variant="ghost"
                 className="text-[#b2cdd1] hover:bg-white/10 aria-pressed:bg-[#305153] aria-pressed:text-[#bbf4dc]"
-                disabled={i === 0 && mode === 'climates'}
+                disabled={
+                  i === 0 &&
+                  (mode === 'climates' ||
+                    recipe.landmark > 'D02' ||
+                    recipe.ground !== 'C01' ||
+                    recipe.flora !== 'E01' ||
+                    recipe.wall !== 'B01')
+                }
                 onClick={() => setSculpted(i === 1)}
                 aria-pressed={sculpted === (i === 1)}
               >
