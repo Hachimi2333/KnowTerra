@@ -62,6 +62,14 @@ class Layer:
         bm=bmesh.new()
         bm.from_mesh(mesh)
         bmesh.ops.recalc_face_normals(bm,faces=list(bm.faces))
+        # Smooth weathered rock, turned brass and rounded foliage, retaining
+        # sharp silhouettes on masonry joints, timber and cut gemstones.
+        if self.mat != 'Jewel':
+            limit = 1.13 if self.name.startswith(('Keel','Cliffs','Garden','Canopy')) else .74
+            for face in bm.faces:
+                face.smooth = True
+            for edge in bm.edges:
+                edge.smooth = edge.is_manifold and edge.calc_face_angle() < limit
         bm.to_mesh(mesh)
         bm.free()
         mesh.update()
@@ -79,6 +87,13 @@ class Layer:
             shader.inputs['Roughness'].default_value={'Brass':.31,'Jewel':.18,'Glass':.22}.get(self.mat,.82)
             shader.inputs['Metallic'].default_value=.34 if self.mat=='Brass' else 0
             surfaces[self.mat]=m
+        if self.name == 'Meadow':
+            ground=bmesh.new()
+            ground.from_mesh(mesh)
+            bmesh.ops.subdivide_edges(ground,edges=list(ground.edges),cuts=4,use_grid_fill=True)
+            ground.to_mesh(mesh)
+            ground.free()
+            mesh.update()
         mesh.materials.append(surfaces[self.mat])
         obj=bpy.data.objects.new(self.name,mesh)
         obj.location=orient(self.pivot)
@@ -237,8 +252,8 @@ def rock(p,r,h,c,lean,crag=0):
     ds=[pol(a+tau*i/n,U(.81,1.14)) for i in range(n)]
     rows=[]
     colors=[]
-    for t,k,f in [(-.24,.53,1.27),(.06,1,1.07),(.49,.76,.89),(.85,.4,.68),(1,.11,.56)]:
-        rows.append([V(p)+lean*t+v*r*k-Z*h*(t+U(-.07,.07)) for v in ds])
+    for t,k,f in [(-.24,.53,1.27),(.06,1,1.07),(.49,.89,.91),(.8,.68,.79),(.93,.41,.69),(.975,.24,.66)]:
+        rows.append([V(p)+lean*t+v*r*k-Z*h*(t+U(-.032,.032)) for v in ds])
         colors.extend(tint(c,f*U(.84,1.16)) for _ in ds)
     surface(rows,colors)
 
@@ -323,12 +338,15 @@ def wilds(rings,anchor,code):
     lo=[min(q[i] for q in pts) for i in range(2)]
     hi=[max(q[i] for q in pts) for i in range(2)]
     used=[]
-    for j in range(840):
+    for j in range(428):
         p=V((U(lo[0],hi[0]),U(lo[1],hi[1])))
         r=U(.26,.445) if j<70 else U(.105,.24) if j<250 else .05
         if (p-anchor).length<1.29+r or abs(p.x-anchor.x)<.48+r and p.y>anchor.y: continue
         if code=='A02' and abs(p.y)<.56+r and -.96<p.x<2.31:continue
         if any((p-q).length<r+s for q,s in used) or gap(p,rings)<r*.77:continue
+        # Leave a breathing space near the camera, paths and the tower.
+        if j<70 and (p.y>.88 or (p.y>anchor.y and abs(p.x-anchor.x)<1.43)):continue
+        if 70<=j<250 and j%3:continue
         used.append((p,r))
         pos=V((*p,0))
         if j<70:
@@ -345,7 +363,7 @@ def wilds(rings,anchor,code):
             for i in range(3):
                 d=pol(tau*i/3,.067,U(.08,.16))
                 M.add([pos-pol(i,.024),pos+pol(i,.024),pos+d],[(0,1,2)],'94bf47')
-            if j%3:
+            if j%3==0:
                 puff(pos+Z*.13,(.058,.058,.06),pick(['ff7a3f','fff1c4','ffcb36','f65346']))
 
 def terrain(code):
@@ -377,7 +395,9 @@ def terrain(code):
             base.append(V((*p,-.59-depth)))
             colors.append(tint(pick(['494063','414363','454f6a','504565']),1.07-.15*depth))
         M.add(base,fs,colors)
-        M.add([V((*p,0)) for p in vs],fs,[pick(['85b449','94bc54','a7c656','91bd55']) for p in vs])
+        layer('Meadow')
+        M.add([V((*p,0)) for p in vs],fs,[pick(['7daf3d','93bc49','a1c74b','89b943']) for p in vs])
+        layer('Escarpment • strata')
         for ring in rings:
             rows=[]
             cs=[]
@@ -387,7 +407,7 @@ def terrain(code):
             surface(rows,cs,ends=False)
         tree=BVHTree.FromPolygons(base,fs)
         tips=[]
-        for j in range(336):
+        for j in range(185):
             p=pick(vs).lerp(pick(vs),U(.04,.96))
             d=gap(p,rings)
             if d<.08:continue
@@ -399,7 +419,7 @@ def terrain(code):
             dist=(root-p).length
             h=min(r*U(1.49,2.2),(.25+.74*max(0,dist-.44))*scale)
             rock(hit+Z*min(.19,h*.35),r,h,col,V((*(root-p),0))*.07)
-            if .54<d<1.16 and dist>1.29 and j%4==0 and all((p-k).length>1.36 for k in tips):
+            if .54<d<1.16 and dist>1.29 and j%7==0 and all((p-k).length>2.33 for k in tips):
                 tips.append(p)
                 layer('Keel • geodes','Jewel')
                 for k in range(3):
@@ -413,13 +433,13 @@ def terrain(code):
                 p=V((*(a+t)*.5,-.36))
                 layer('Cliffs • slate ledges')
                 r=min(.47,(a-t).length*.64)
-                rock(p-n*.075,r,U(.54,.98),pick(['805765','846260','79637a','76575a']),-n*.31)
+                rock(p-n*.075,r,U(.48,.81),pick(['805765','846260','79637a','76575a']),-n*.31)
                 for j in range(3):
                     q=V((*a.lerp(t,j/3),-.083))
                     puff(q,(r*.5,r*.47,U(.075,.17)),pick(['769a32','4b8a3a','97b736']))
-                if i%4==1:
+                if i%6==1:
                     layer('Cliffs • trailing ivy')
-                    for k in range(3):moss(p+n*(r*.82)+pol(i+k*2,.086,.18),n,random.randint(4,11))
+                    for k in range(2):moss(p+n*(r*.82)+pol(i+k*2,.086,.18),n,random.randint(4,11))
         pedestal(V((*root,-1.99*scale-.65)),scale)
         wilds(rings,anchor,code)
         if not index:
@@ -730,13 +750,22 @@ def bake(objects):
         layer_data=o.data.color_attributes['Color'].data
         for v in o.data.vertices:
             n=v.normal
+            meadow=o.name.startswith('Meadow')
+            if meadow: n=Z
             origin=v.co+o.location+n*.009
             amount=0
             for d in rays:
                 if d.dot(n)<.06:continue
                 dist=tree.ray_cast(origin,d,.49)[3]
                 if dist is not None: amount+=1-dist/.49
-            a=max(.34,1-amount*.116)
+            a=max(.43,1-amount*.097)
+            if meadow:
+                # A broad penumbra projects away from the studio's key light.
+                shade=0
+                for ray in rays:
+                    hit=tree.ray_cast(origin,V((-.5,-.7,1))+ray*.39,2.2)[3]
+                    if hit is not None: shade+=1-hit/2.2
+                a*=1-.034*shade
             col=layer_data[v.index]
             col.color=(*[c*a for c in col.color[:3]],1)
 
