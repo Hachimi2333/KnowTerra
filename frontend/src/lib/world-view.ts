@@ -5,9 +5,9 @@ import { animateScenery } from '../asset-lab/scenery'
 import type { Crystal } from '../asset-lab/gems'
 import { initial, type Recipe } from '../asset-lab/recipe'
 import type { Atlas3DSiteInput, Atlas3DEdgeInput } from './atlas-3d-scene'
-import { Parts, seeded, tau, type Point } from '../asset-lab/parts'
+import { Parts, seeded, tau } from '../asset-lab/parts'
 
-export type Site = Atlas3DSiteInput & { kit?: Recipe; family?: Crystal['id'] }
+export type Site = Atlas3DSiteInput & { kit?: Recipe; family?: Crystal['id']; output?: string[] }
 type CameraPose = { target: T.Vector3; eye: T.Vector3; zoom: number }
 type Item = { site: Site; root: T.Group; quality?: boolean; busy?: boolean; failed?: boolean }
 type Line = T.Line<T.BufferGeometry, T.LineDashedMaterial>
@@ -40,8 +40,12 @@ export function createWorld(
   labels: Map<string, HTMLButtonElement>,
   activate: (id: string) => void,
   fail: () => void,
+  inspect: (id: string | null) => void,
 ) {
-  const renderer = new T.WebGLRenderer({ alpha: true, antialias: true })
+  const surface = document.createElement('canvas')
+  const context = surface.getContext('webgl2', { alpha: true, antialias: true })
+  if (!context) throw new Error('WebGL2 unavailable')
+  const renderer = new T.WebGLRenderer({ canvas: surface, context, alpha: true, antialias: true })
   const canvas = renderer.domElement
   host.appendChild(canvas)
   canvas.style.cssText = 'display:block;width:100%;height:100%;touch-action:none'
@@ -82,6 +86,7 @@ export function createWorld(
   let selected: string | null = null
   let items: Item[] = [],
     roads: { edge: Atlas3DEdgeInput; line: Line; lit: boolean }[] = []
+  let ambient = 0
   let raf = 0,
     last = 0,
     locked = false,
@@ -118,6 +123,8 @@ export function createWorld(
   function tween(to: CameraPose, duration: number, end = () => {}) {
     if (disposed) return
     if (reduce.matches) {
+      flight = null
+      controls.enabled = true
       apply(to)
       end()
       changed()
@@ -147,7 +154,12 @@ export function createWorld(
     raf = 0
     if (disposed) return
     advance(now)
-    const motion = !reduce.matches && !document.hidden && items.length <= 12
+    const motion =
+      !reduce.matches &&
+      !document.hidden &&
+      items.length <= 12 &&
+      (items.some((i) => i.site.terrain && i.root.visible && i.quality === false) ||
+        roads.some((r) => r.edge.recommended))
     if (dirty || (motion && now - last > 80)) {
       if (motion) {
         for (const item of items)
@@ -159,7 +171,12 @@ export function createWorld(
       last = now
       dirty = false
     }
-    if (flight || motion) request()
+    if (flight) request()
+    else if (motion && !ambient)
+      ambient = window.setTimeout(() => {
+        ambient = 0
+        request()
+      }, 86)
   }
   function home(): CameraPose {
     const bounds = new T.Box3()
@@ -175,10 +192,10 @@ export function createWorld(
     const top = width >= 640 ? Math.min(height * 0.25, 95) : 12
     const fit = Math.min(
       (width - 32) / Math.max(7, size.x),
-      (height - top - (width < 640 ? 135 : 67)) / Math.max(6, size.z * 0.64 + 3),
+      (height - top - (width < 640 ? 154 : 67)) / Math.max(6, size.z * 0.64 + 3),
     )
     const zoom = Math.max(1, fit) / scale
-    mid.z -= (top - (width < 640 ? 121 : 45)) / (2 * 0.64 * zoom * scale)
+    mid.z -= (top - (width < 640 ? 145 : 45)) / (2 * 0.64 * zoom * scale)
     return { target: mid, eye: mid.clone().add(new T.Vector3(0, 72, 86)), zoom }
   }
   // Narrow screens use a two-column reading order without changing the saved world.
@@ -317,7 +334,7 @@ export function createWorld(
       root.visible = visible
 
       if (!visible) continue
-      const far = extent < (item.quality ? 416 : 385)
+      const far = (width < 640 && items.length > 2) || extent < (item.quality ? 416 : 385)
       if (!item.failed && item.quality !== far) {
         pending++
         if (!item.busy && items.filter((it) => it.busy).length < 4) void populate(item, far)
@@ -352,8 +369,9 @@ export function createWorld(
     }
     for (const button of labels.values()) if (!shown.has(button)) button.hidden = true
     renderer.render(scene, camera)
-    host.dataset.phase = pending ? 'loading' : 'ready'
+    host.dataset.phase = pending || flight ? 'loading' : 'ready'
     host.dataset.pose = [controls.target.x, controls.target.z, camera.zoom].map((v) => v.toFixed(3)).join('/')
+    host.dataset.frames = String(renderer.info.render.frame)
     host.dataset.resources = [
       renderer.info.memory.geometries,
       renderer.info.memory.textures,
@@ -439,8 +457,8 @@ export function createWorld(
             const radius = 0.7 + 0.15 * Math.cos(t * 12)
             deck.column([v.x, v.y - 0.26, v.z], radius * 0.85, radius, 0.25, ground, 8)
             deck.rock(
-              [v.x, v.y - 0.62, v.z],
-              [radius * 0.8, 0.62 + 0.23 * Math.sin(k * 8), radius * 0.78],
+              [v.x, v.y - 0.93, v.z],
+              [radius * 0.8, 0.57 + 0.17 * Math.sin(k * 8), radius * 0.78],
               k % 4 ? '#625d78' : '#474e68',
               yaw,
             )
@@ -471,6 +489,7 @@ export function createWorld(
     }
     signature = next
     const same = map === id
+    host.dataset.phase = 'loading'
     const restore = same ? pose() : poses.get(id)
     if (!same) {
       flight = null
@@ -479,7 +498,7 @@ export function createWorld(
     }
     map = id
     epoch++
-    selected = null
+    if (!same) selected = null
     clean()
     ground = tone
     paths = edges
@@ -520,14 +539,18 @@ export function createWorld(
   function hover(id: string | null) {
     if (id !== selected) {
       selected = id
+      inspect(id)
       changed()
     }
   }
   function down(e: PointerEvent) {
     previousPoint = e.isPrimary && e.button === 0 ? e : null
   }
+  let sampled = -Infinity
   function move(e: PointerEvent) {
     if (e.buttons || e.pointerType === 'touch') return
+    if (e.timeStamp - sampled < 35 && Math.abs(e.movementX) + Math.abs(e.movementY) > 4) return
+    sampled = e.timeStamp
     const id = at(e)
     canvas.style.cursor = id ? 'pointer' : 'grab'
     hover(id)
@@ -578,6 +601,7 @@ export function createWorld(
     dispose() {
       disposed = true
       epoch++
+      window.clearTimeout(ambient)
       cancelAnimationFrame(raf)
       observer.disconnect()
       controls.dispose()
