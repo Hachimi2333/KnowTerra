@@ -45,6 +45,7 @@ from .schema import (
     SourceRef,
 )
 from .storage import AssetStorageError, LocalAssetStorage, create_asset_storage
+from .atlas_recipes import project_world
 from .store import MaterialRecord, Store
 
 MAX_FILES_PER_PROJECT = 8
@@ -194,6 +195,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         materials = store.list_materials(row["id"])
         primary_material_id = materials[0]["id"] if materials else ""
         data = definition.model_dump(mode="json")
+        data["atlas_world"] = project_world(definition, row["id"], definition.atlas_world)
         progress = store.progress(row["id"], learner_id)
         weak_counts = store.wrong_answer_counts(row["id"], learner_id)
         data["exploration_summary"], data["cross_links"] = _exploration_overview(definition, progress, weak_counts)

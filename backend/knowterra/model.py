@@ -16,6 +16,7 @@ import httpx
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field, ValidationError
 
+from .atlas_recipes import CATALOGUE_PROMPT, suggestions
 from .icons import PRESET_ICON_KEYS, resolve_node_icon
 from .ponder import resolve_node_ponder
 from .schema import (
@@ -406,6 +407,10 @@ def _source_pages(refs: list[SourceRef]) -> list[int]:
     return list(dict.fromkeys(ref.page for ref in refs if ref.material_id == refs[0].material_id))
 
 
+WORLD_INSTRUCTIONS += CATALOGUE_PROMPT
+REDUCE_OUTLINE_INSTRUCTIONS += CATALOGUE_PROMPT
+
+
 def _request_outline(
     settings: Settings, messages: list[dict], index_map: dict[int, tuple[MaterialRecord, SourcePage]],
     *, per_file: bool = False,
@@ -414,6 +419,8 @@ def _request_outline(
         response = complete(settings, messages)
         try:
             outline = decode_object(response)
+            # Only catalogue IDs from the model may reach the assembler.
+            outline["atlas_world"] = {"suggestions": suggestions(outline.pop("atlas_choices", None))}
             nodes = [item for region in outline.get("regions", []) for item in region.get("nodes", [])]
             for item in nodes:
                 for content_key in ("blocks", "quiz", "lesson"):
@@ -616,6 +623,7 @@ def _generate_course_outline(
             "title": title,
             "description": _outline_text(combined.get("description"), "按知识域与章节学习课件。", 1800),
             "regions": raw_regions, "edges": edges,
+            "atlas_world": {"suggestions": suggestions(combined.get("atlas_choices"))},
         })
     except ValueError as error:
         raise ModelError("多课件合图超过课程上限或结构未通过校验。") from error

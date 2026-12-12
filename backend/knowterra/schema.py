@@ -482,6 +482,7 @@ class ProjectDefinition(BaseModel):
     edges: Annotated[list[Edge], Field(max_length=MAX_PROJECT_EDGES)] = Field(default_factory=list)
 
     exploration_map: ExplorationMap | None = None
+    atlas_world: dict | None = None
 
     def _nodes_by_id(self) -> dict[str, Node]:
         return {node.id: node for region in self.regions for node in region.nodes}

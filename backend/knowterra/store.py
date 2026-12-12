@@ -15,6 +15,7 @@ from .traversal_course import (
     TRAVERSAL_ID, TRAVERSAL_MATERIAL_ID, traversal_project,
 )
 from .tree_course import TREE_ID, TREE_MATERIAL_ID, TREE_PAGES, tree_project
+from .atlas_recipes import project_world
 from .schema import CitationRef, Lesson, ProjectDefinition, SourcePage
 
 
@@ -469,6 +470,7 @@ class Store:
         schedule_lessons: bool = False,
     ) -> str:
         project_id = uuid4().hex
+        definition = definition.model_copy(update={"atlas_world": project_world(definition, project_id)})
         with self.connection() as db:
             self._insert_project(db, project_id, definition, "custom", materials)
             if uploads is not None:
@@ -594,6 +596,8 @@ class Store:
         self, project_id: str, previous: str, updated: ProjectDefinition, *,
         generation: tuple[str, Lesson] | None = None,
     ):
+        prior = json.loads(previous).get("atlas_world")
+        updated = updated.model_copy(update={"atlas_world": project_world(updated, project_id, prior)})
         with self.connection() as db:
             changed = bool(db.execute(
                 "UPDATE projects SET definition = ? WHERE id = ? AND definition = ?",

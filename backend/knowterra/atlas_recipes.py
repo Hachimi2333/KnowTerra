@@ -1,5 +1,6 @@
 """Versioned, bounded island assembly. No model-supplied transforms or asset URLs."""
 from hashlib import sha256
+import json
 
 VERSION = "atlas-1"
 SLOTS = {
@@ -126,3 +127,60 @@ def resolve_world(seed, scopes, selections=None, previous=None):
             climates.add(recipe["ground"])
             used.add(_pair(recipe))
     return result
+
+CATALOGUE_PROMPT = (
+    "\n可选美术字段 atlas_choices 为顶层列表，课程内容优先。每项只用已有区域或上级节点的 ID，"
+    '例如 {"continent_id":"trees","choices":{"shape":"A01","landmark":"D06"}}。'
+    "合图时使用目录里的章节 ID。只挑适合的少量编号，可省略。不要提供代码、坐标或外部资源。"
+    "F02 和 F06 只适合 A02。同层尽量不同。树与遍历优先知识树。"
+    + VERSION + json.dumps(CATALOGUE, ensure_ascii=False, separators=(",", ":"))
+)
+
+
+def suggestions(raw):
+    result = {}
+    for item in raw[:512] if isinstance(raw, list) else ():
+        if not isinstance(item, dict):
+            continue
+        identity = item.get("continent_id")
+        if isinstance(identity, str) and 0 < len(identity) <= 64:
+            choices = valid_choices(item.get("choices"))
+            if choices:
+                result[identity] = choices
+    return result
+
+
+def project_world(definition, seed, previous=None):
+    """Keep stable educational identities distinct from presentation map IDs."""
+    scopes, aliases, proposals = {}, {}, {}
+    requested = (definition.atlas_world or {}).get("suggestions", {})
+    if not isinstance(requested, dict):
+        requested = {}
+    nodes = {n.id: n for region in definition.regions for n in region.nodes}
+
+    def register(parent, key, map_id, candidates):
+        scopes.setdefault(parent, []).append(key)
+        aliases[map_id] = key
+        for candidate in candidates:
+            if candidate in requested:
+                proposals[key] = requested[candidate]
+                break
+        else:
+            if any(n in nodes and "树" in nodes[n].title and "遍历" in nodes[n].title for n in candidates):
+                proposals[key] = {"landmark": "D06"}
+
+    if definition.exploration_map:
+        stack = [(definition.exploration_map, "root")]
+        while stack:
+            current, parent = stack.pop()
+            for child in current.children:
+                higher = [n for n in child.node_ids if nodes[n].level != "leaf"]
+                key = "node:" + higher[0] if higher else "map:" + child.id
+                register(parent, key, child.id, [*higher, child.id, *child.node_ids])
+                stack.append((child, key))
+    else:
+        for number, region in enumerate(definition.regions, 1):
+            register("root", "region:" + region.id, f"section-{number}", [region.id, *[n.id for n in region.nodes]])
+    resolved = resolve_world(seed, scopes, proposals, previous)
+    resolved["by_map"] = aliases
+    return resolved

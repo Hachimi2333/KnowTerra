@@ -281,7 +281,21 @@ export interface ChapterOrchestrateStatus {
   }>
 }
 
+export interface AtlasWorld {
+  seed: string
+  version: string
+  by_map: Record<string, string>
+  islands: Record<string, {
+    parent: string
+    slot: number
+    position: [number, number]
+    choices: import('../asset-lab/recipe').Recipe
+    mounts: { landmark: [number, number]; feature: [number, number][] }
+  }>
+}
+
 export interface Project {
+  atlas_world?: AtlasWorld | null
   id: string
   title: string
   description: string
