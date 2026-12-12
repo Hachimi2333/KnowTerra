@@ -105,7 +105,7 @@ def build(name):
     surface=len(vertices)
     surface_faces=len(faces)
     bands=([(1,.23,'ebfafa'),(.996,.43,'98daf3'),(.981,.51,'388ac7'),(.992,.75,'57cfe1'),
-            (.987,1.93,'317cab'),(.95,2.18,'98e6ef'),(.94,2.36,'4385a9'),(.89,3.4,'2c608b'),
+            (.99,1.08,'339ac3'),(.986,1.14,'b3f5ff'),(.985,1.22,'409ec5'),(.987,1.93,'317cab'),(.95,2.18,'98e6ef'),(.94,2.36,'4385a9'),(.89,3.4,'2c608b'),
             (.71,4.15,'20335f'),(.39,5.61,'222550'),(.18,6.24,'111832')] if snow else
            [(1.003,.21,'efab55'),(.99,.36,'ba5529'),(.961,.55,'852f23'),(.968,.72,'e57f32'),
             (.97,1.34,'c54a21'),(.94,1.45,'812a20'),(.928,1.74,'e88739'),(.89,2.58,'a64028'),
@@ -116,7 +116,7 @@ def build(name):
             x,y,h=vertices[k]
             a=tau*i/count
             wave=.38*cos(9*a)+.63*sin(4*a)+.25*cos(35*a)
-            z=h*max(0,1-drop/2.54)-drop+min(drop*.31,1.3)*wave
+            z=h*max(0,1-drop/2.54)-drop+min(drop*.31,1.3)*wave + (.09*sin(11*a+drop)*min(1,drop) if snow else 0)
             ring.append(vertex(x*radius,-y*radius,z,rgb(tone)*(.57+.21*cos(29*a)+.12*sin(6*a))))
         join(loop,ring)
         loop=ring
@@ -227,7 +227,11 @@ def build(name):
                 a=tau*k/10
                 x=-1.34+(3.25+cos(a)*r+.35*sin(2*theta))*cos(theta)+u(-.074,.074)
                 y=-4.78+sin(a)*r*1.28+.36*sin(3*theta)
-                z=.39+(4.92+r*cos(a)+.24*sin(5*theta))*sin(theta)+u(-.07,.07)
+                z=.39+(4.84+r*cos(a)+.21*sin(5*theta))*sin(theta)+u(-.07,.07)
+                # Shear one abutment, flatten the crown, erode horizontal strata.
+                x+=.48*sin(theta)**3 + .11*sin(z*7+.6)
+                z+=.47*cos(theta)*sin(theta)-.32*max(0,z-4.1)
+                y+=.18*sin(z*6.4)*sin(a)
                 c=rgb('97351e').lerp(rgb('f9903f'),.5+.46*cos(a))
                 row.append(vertex(x,y,z,c*(.72+.26*sin(7*z))))
             if prev:join(prev,row)
@@ -252,6 +256,25 @@ def build(name):
                 r=u(.083,.39)
                 stack(x,y,z-.036,r,r*.62,.09,[(0,1,'5acddf'),(.7,1,'83cfe2'),(1,.82,'defaff')],6)
 
+    # Preserve the vegetation seed when adding wind debris or glacial shelves.
+    state=rng.getstate()
+    if snow:
+        for i in range(32):
+            y=u(-.7,5.3)
+            x=channel(y)-max(0,y-3.85)*.6 + (-1 if i%2 else 1)*(.96+.14*y)
+            z=floor(x,y)
+            if z is None or z>.78:continue
+            w=u(.13,.37)
+            stack(x,y,z-.15,w,w*1.43,u(.24,.61),[(0,1,'178db8'),(.73,.83,'6cddf2'),(1,.69,'d0ffff')],5,.086)
+    else:
+        for x,y in [(-4.29,-4.3),(1.98,-4.77)]:
+            for i in range(14):
+                a,b=x+u(-1.26,1.26),y+u(-.6,1.48)
+                z=floor(a,b)
+                if z is None or distance(a,b)<1.02:continue
+                w=u(.19,.62)
+                stack(a,b,z-.27,w,w*.88,w*1.38,[(0,1,'902e21'),(.76,.79,'bd4c24'),(1,.59,'e68c45')],6)
+    rng.setstate(state)
     forest=[]
     for j in range(560):
         x,y=u(-12,12),u(-7.7,7.76)

@@ -12,11 +12,27 @@ export function atmosphere(kind: Climate, clock: { value: number }) {
     time: clock,
     high: { value: new T.Color(ice ? '#85ffe7' : hot ? '#fff0a5' : '#e1ffb2') },
     low: { value: new T.Color(ice ? '#786cff' : hot ? '#ff752f' : '#43cdb2') },
-    rise: { value: ice ? 3.6 : hot ? 1.32 : 1.92 },
+    rise: { value: ice ? 4.25 : hot ? 1.6 : 1.92 },
     speed: { value: ice ? 0.144 : hot ? 0.284 : 0.173 },
     density: { value: ice ? 0.8 : hot ? 0.75 : 0.55 },
   }
   const geometry = new T.PlaneGeometry(1, 1, 192, 10)
+  const weather = ice
+    ? `
+      float folds=.5+.5*sin(64.*x+sin(23.*x+time)*2.4+4.*d);
+      mist+=smoothstep(0.,.18,d)*(.14+.42*folds)*(1.-smoothstep(.23,.62,d));
+      ray*=.82;
+    `
+    : hot
+      ? `
+      float eddy=sin(11.*x-time+sin(6.*x+time)*1.8);
+      mist*=.8+.4*eddy;
+      ray=.65*ray+.49*exp(-40.*abs(d+.11+.067*eddy))+.28*exp(-56.*abs(d-.21-.07*eddy));
+    `
+      : `
+      ray*=.77;
+      mist+=.2*exp(-45.*pow(abs(d+.12*sin(5.*x)),2.));
+    `
   const material = new T.ShaderMaterial({
     uniforms,
     side: T.DoubleSide,
@@ -31,7 +47,7 @@ export function atmosphere(kind: Climate, clock: { value: number }) {
         float f=a-speed*time;
         float t=uv.y;
         float w=sin(3.*a+time*.48)+.42*cos(7.*a-time*.67);
-        float r=.054*w+-.32*(t-.46)+.042*cos(5.*f);
+        float r=.054*w-.32*(t-.46)+.042*cos(5.*f);
         vec3 p=vec3((15.31+11.*r)*cos(a),
           -1.14+.5*w+.53*sin(2.*f)+rise*(t-.36)*(.94+.27*cos(5.*a-time)),
           (12.46+9.*r)*sin(a));
@@ -47,6 +63,7 @@ export function atmosphere(kind: Climate, clock: { value: number }) {
         float d=v.y-.35-.056*sin(7.*x+time*.39)-.031*sin(13.*x);
         float mist=exp(-13.*d*d)*(.57+.21*sin(17.*x+v.y*6.)+.12*cos(33.*x+time)+.07*cos(85.*x-v.y*6.));
         float ray=exp(-abs(d)*58.)+.41*exp(-48.*abs(d-.128-.08*sin(5.*x)));
+        ${weather}
         float w=(.23+.77*smoothstep(-.52,1.1,sin(3.*x)+.36*sin(7.*x+.71)+.2*sin(11.*x)));
         float opacity=density*w*(mist+ray)*smoothstep(0.,.25,v.y)*(1.-smoothstep(.62,1.,v.y));
         gl_FragColor=vec4(mix(low,high,clamp(.24+ray-.34*d,0.,1.)),opacity);
