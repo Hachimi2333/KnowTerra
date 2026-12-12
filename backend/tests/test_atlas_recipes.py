@@ -59,3 +59,56 @@ class AtlasAssemblyTests(unittest.TestCase):
                 self.assertEqual(len(valid_choices(island["choices"])),7)
                 if len(island["mounts"]["feature"]) == 2:
                     self.assertEqual(island["choices"]["shape"], "A02")
+
+    def test_round_trip_and_untrusted_model_choices(self):
+        from unittest.mock import patch
+        from tempfile import TemporaryDirectory
+        from backend.knowterra.model import Settings, generate_project, WORLD_INSTRUCTIONS
+        from backend.knowterra.store import Store
+        from backend.knowterra.schema import ProjectDefinition
+        from backend.tests.test_multi_ppt_outline import material, outline
+
+        self.assertIn('atlas_choices', WORLD_INSTRUCTIONS)
+        raw = outline(1, 2, 3)
+        raw["atlas_world"] = {"seed":"spoof","url":"https://invalid"}
+        raw["atlas_choices"] = [None, {"continent_id": "chapter",
+            "choices": {"ground": "C02", "landmark": "D04", "air": "javascript:", "url": "bad"}}]
+        with patch("backend.knowterra.model.complete", return_value=json.dumps(raw)) as call:
+            definition = generate_project(Settings(), [material(1)])
+        self.assertEqual(call.call_count, 1)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)/"class.db"
+            store = Store(path)
+            store.initialize()
+            pid = store.create_project(definition, [material(1)])
+            before = Store(path).get_project(pid)["definition"]
+            project = ProjectDefinition.model_validate_json(before)
+            world = project.atlas_world
+            self.assertEqual(world["seed"], pid)
+            island = world["islands"]["node:chapter"]
+            self.assertEqual(island["choices"]["ground"], "C02")
+            self.assertEqual(island["choices"]["landmark"], "D04")
+            self.assertNotIn("javascript", before)
+            self.assertNotIn("spoof", before)
+            project.title = "改名"
+            self.assertTrue(store.update_definition(pid, before, project))
+            self.assertEqual(world, json.loads(Store(path).get_project(pid)["definition"])["atlas_world"])
+
+    def test_reduce_choices_and_new_sibling_survive(self):
+        from unittest.mock import patch
+        from backend.knowterra.model import Settings, generate_project
+        from backend.knowterra.atlas_recipes import project_world
+        from backend.tests.test_multi_ppt_outline import material, outline
+
+        combined = {"atlas_choices": [{"continent_id": "ppt-2-1-chapter",
+                                       "choices": {"landmark": "D05", "ground": "C07"}}]}
+        with patch("backend.knowterra.model.complete",
+                   side_effect=[json.dumps(o) for o in [outline(1,2,3), outline(32,33,34), combined]]) as model:
+            definition = generate_project(Settings(), [material(1), material(2)])
+        self.assertEqual(model.call_count, 3)
+        before = project_world(definition, "demo")
+        key = "node:ppt-2-1-chapter"
+        self.assertEqual(before["islands"][key]["choices"]["landmark"], "D05")
+        definition.exploration_map.children[0].children.reverse()
+        after = project_world(definition, "demo", before)
+        self.assertEqual(after["islands"], before["islands"])
