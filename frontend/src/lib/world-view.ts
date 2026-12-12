@@ -1,6 +1,8 @@
 import * as T from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { animateMeadow } from './meadow'
+import { folioTree, riverCrystal } from './grove'
+import groveURL from '../asset-lab/models/grove.glb?url'
 import meadowURL from '../asset-lab/models/meadow.glb?url'
 import valleyURL from '../asset-lab/models/valley.glb?url'
 import valley from '../asset-lab/models/valley.json'
@@ -81,7 +83,8 @@ export function createWorld(
   const lib = catalogue()
   // UI-5.1 opt-in greybox. The regular atlas and its saved coordinates remain intact.
   const query = new URLSearchParams(window.location.search)
-  const meadow = query.get('terrain') === 'meadow'
+  const grove = query.get('terrain') === 'grove'
+  const meadow = grove || query.get('terrain') === 'meadow'
   let clock: { value: number } | undefined
   const clayMode = meadow || query.get('terrain') === 'clay'
   // Artist-authored clearings for this review only; a reordered lesson list
@@ -91,7 +94,7 @@ export function createWorld(
       (id, index) => [id, valley.anchors[index]] as const,
     ),
   )
-  const marked = query.get('markers') === '1'
+  const marked = grove ? query.get('markers') !== '0' : query.get('markers') === '1'
   const view = query.get('view')
   const landscape = new T.Group()
   scene.add(landscape)
@@ -100,7 +103,9 @@ export function createWorld(
   async function loadGround(token: number) {
     waitingForGround = true
     try {
-      const { scene: model } = await new GLTFLoader().loadAsync(meadow ? meadowURL : valleyURL)
+      const { scene: model } = await new GLTFLoader().loadAsync(
+        grove ? groveURL : meadow ? meadowURL : valleyURL,
+      )
       model.traverse((o) => {
         if (o instanceof T.Mesh) o.userData.unique = true
       })
@@ -110,6 +115,7 @@ export function createWorld(
       }
       if (meadow) clock = animateMeadow(model)
       landscape.add(model)
+      if (grove) landscape.add(folioTree())
     } catch {
       if (!disposed && token === epoch) fail('asset')
     } finally {
@@ -390,6 +396,11 @@ export function createWorld(
       ?.getBoundingClientRect()
     const rect = host.getBoundingClientRect()
     const related = new Set([selected])
+    if (clay && grove)
+      for (const { source, target } of paths) {
+        if (source === selected) related.add(target)
+        if (target === selected) related.add(source)
+      }
     for (const { edge, line, lit } of roads) {
       const focus = edge.source === selected || edge.target === selected
       if (focus) {
@@ -425,6 +436,14 @@ export function createWorld(
         if (!item.busy && items.filter((it) => it.busy).length < 4) void populate(item, far)
       }
       root.scale.setScalar(focus ? 1.044 : 1)
+      if (clay && grove) {
+        const core = root.children[0]?.children[1]
+        if (core instanceof T.Mesh) {
+          const m = core.material
+          m.userData.base ??= m.emissiveIntensity
+          m.emissiveIntensity = m.userData.base + (focus ? 0.52 : related.has(site.id) ? 0.29 : 0)
+        }
+      }
       if (!label || (clay && !marked)) continue
       const w = clay
         ? Math.min(
@@ -435,7 +454,14 @@ export function createWorld(
       const h = focus ? 50 : 34
       const anchorX = clay && width < 640 && site.title.length > 7 ? x - w * 0.33 : x
       const left = Math.max(6, Math.min(width - w - 6, anchorX - w / 2))
-      const y = clay ? center - h / 2 : center + extent * (site.terrain ? 0.399 : 0.322)
+      const y =
+        clay && grove
+          ? width < 640 && site.id === 'traversal-pre'
+            ? center - extent * 0.72 - h - 8
+            : center + Math.min(34, extent * 0.18)
+          : clay
+            ? center - h / 2
+            : center + extent * (site.terrain ? 0.399 : 0.322)
       const top = Math.max(4, Math.min(height - h - 6, y))
       if (
         !focus &&
@@ -509,6 +535,7 @@ export function createWorld(
       line.material.dispose()
     }
     roads = []
+    if (clay) return
     const byId = new Map(items.map((item) => [item.site.id, item]))
     for (const edge of paths) {
       const start = byId.get(edge.source),
@@ -602,10 +629,11 @@ export function createWorld(
     renderer.toneMappingExposure = meadow && clay ? 0.87 : 1.31
     controls.minPolarAngle = clay ? 0.001 : 0.53
     if (clay) void loadGround(epoch)
-    paths = clay ? [] : edges
+    paths = clay && !grove ? [] : edges
     for (const site of sites) {
       const root = new T.Group()
       root.position.set(site.x, 0, site.z)
+      if (clay && grove) root.add(riverCrystal(site, [...clearings.keys()].indexOf(site.id)))
       if (!clay && !site.terrain) root.add(shelf(site, tone))
       scene.add(root)
       const item = { site, root }

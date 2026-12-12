@@ -219,5 +219,6 @@ for j in range(42):
         r=u(.014,.041)
         emit([(x-r,y,z+.58),(x+r,y,z+.58),(x,y,z+.58+2*r)],[(0,1,2)],pigment("ffe996"))
 finish("Seeds")
-bpy.ops.export_scene.gltf(filepath=str(out/'meadow.glb'),export_format='GLB',
-    export_vertex_color='ACTIVE',export_normals=False,export_animations=False,export_yup=True)
+if __name__ == '__main__':
+    bpy.ops.export_scene.gltf(filepath=str(out/'meadow.glb'),export_format='GLB',
+        export_vertex_color='ACTIVE',export_normals=False,export_animations=False,export_yup=True)
