@@ -11,4 +11,19 @@
 
 逐一切换六组 A/D 搭配，比较正面、背面、顶部和底部。检查 A01 开口、A02 桥端、A03 贯穿孔和各塔基座。锁定 D02 后随机，检查只有地形变化。再锁定 A 槽，确认随机不可用。保存、解锁、切换、刷新，确认恢复原组合。测试 390 × 844 和 1440 × 900。运行 `npm --prefix frontend run build` 校验 TypeScript 与生产构建。
 
-`recipe.ts` 定义本批目录。固定轮廓参数与局部种子在 `terrain.ts`。静态三角形由 `parts.ts` 合并为刚体，动件独立。当前模型为程序化风格样板，生态、岩壁、景观尚未独立成槽。完整规划见 [UI-4 方案书](../../../docs/知洲_UI4_模块化知识世界方案书.md)。
+## Blender 精雕样板
+
+右上角可在 Blender 与原版之间切换，保持同一缩放、视角和组合。底部工具栏可直接切换到仰视，再用复位按钮返回。原版仍使用 `terrain.ts`、`parts.ts` 和 `landmarks.ts`。Blender 版按需要加载 `models/` 内的 6 个 GLB，首次离线查看需本地开发服务器。GLB 只进入这个开发入口，无需在服务器安装 Blender。
+
+`models/sculpt.py` 使用 Blender Python 生成分层网格、顶点色与短距离环境遮蔽。使用 Blender 4.5.9 LTS，从仓库根目录运行下列命令，输出到单独的目录。若已有同名文件会覆盖，先保存手工修改。
+
+```sh
+blender -b --factory-startup -t 6 --python-exit-code 1 -P frontend/src/asset-lab/models/sculpt.py -- .data/asset-review
+```
+
+- `KnowTerra-UI4.blend` 是六个集合并排展示的编辑文件。使用顶点色或材质预览查看颜色。分散展示的偏移在导出后应用，单独手动重导时需先移除展示偏移。
+- 对照预览后，只把通过检查的 GLB 复制回 `models/`。保留顶点色 `Color`、材质名 `Glass` 与 `Jewel`、磨坊转轴对象 `mill-sails` 及其原点。浏览器对晶体补充视角高光。
+- `studio.ts` 的地标锚点与脚本中的建筑保留区成对维护。检查环形天井孔洞、双生岛桥端，以及三款岛底的铜托、晶灯是否完整露出。
+- 此批为近景审美评审资产。大量同屏实例接入正式地图前还需做远近精度分级、压缩和实机性能测试。
+
+完整规划见 [UI-4 方案书](../../../docs/知洲_UI4_模块化知识世界方案书.md)。
