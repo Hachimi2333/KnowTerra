@@ -2,6 +2,10 @@ import * as T from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { animateMeadow } from './meadow'
 import { folioTree, riverCrystal } from './grove'
+import fjordURL from '../asset-lab/models/fjord.glb?url'
+import mesaURL from '../asset-lab/models/mesa.glb?url'
+import climates from '../asset-lab/models/climates.json'
+import { atmosphere } from './atmosphere'
 import groveURL from '../asset-lab/models/grove.glb?url'
 import meadowURL from '../asset-lab/models/meadow.glb?url'
 import valleyURL from '../asset-lab/models/valley.glb?url'
@@ -83,7 +87,11 @@ export function createWorld(
   const lib = catalogue()
   // UI-5.1 opt-in greybox. The regular atlas and its saved coordinates remain intact.
   const query = new URLSearchParams(window.location.search)
-  const grove = query.get('terrain') === 'grove'
+  const terrain = query.get('terrain')
+  const variant = terrain === 'fjord' || terrain === 'mesa' ? terrain : null
+  const anchors = variant ? climates[variant] : valley.anchors
+  const grove = !!variant || terrain === 'grove'
+  const bare = grove && query.get('bare') === '1'
   const meadow = grove || query.get('terrain') === 'meadow'
   let clock: { value: number } | undefined
   const clayMode = meadow || query.get('terrain') === 'clay'
@@ -91,10 +99,10 @@ export function createWorld(
   // must not swap the entrance clearing with the upper terrace.
   const clearings = new Map(
     ['traversal-pre', 'traversal-in', 'traversal-post', 'traversal-contour'].map(
-      (id, index) => [id, valley.anchors[index]] as const,
+      (id, index) => [id, anchors[index]] as const,
     ),
   )
-  const marked = grove ? query.get('markers') !== '0' : query.get('markers') === '1'
+  const marked = bare ? false : grove ? query.get('markers') !== '0' : query.get('markers') === '1'
   const view = query.get('view')
   const landscape = new T.Group()
   scene.add(landscape)
@@ -104,7 +112,15 @@ export function createWorld(
     waitingForGround = true
     try {
       const { scene: model } = await new GLTFLoader().loadAsync(
-        grove ? groveURL : meadow ? meadowURL : valleyURL,
+        variant === 'fjord'
+          ? fjordURL
+          : variant === 'mesa'
+            ? mesaURL
+            : grove && !bare
+              ? groveURL
+              : meadow
+                ? meadowURL
+                : valleyURL,
       )
       model.traverse((o) => {
         if (o instanceof T.Mesh) o.userData.unique = true
@@ -113,9 +129,10 @@ export function createWorld(
         freeInstance(model)
         return
       }
-      if (meadow) clock = animateMeadow(model)
+      if (meadow && query.get('weather') !== 'off') clock = animateMeadow(model)
       landscape.add(model)
-      if (grove) landscape.add(folioTree())
+      if (grove && !variant && !bare) landscape.add(folioTree())
+      if (grove && clock) landscape.add(atmosphere(variant ?? 'grove', clock))
     } catch {
       if (!disposed && token === epoch) fail('asset')
     } finally {
@@ -243,8 +260,9 @@ export function createWorld(
       const fit = Math.max(
         1,
         Math.min(
-          (width - 32) / 29,
-          (height - (width < 640 ? 175 : 155)) / (meadow ? (overhead ? 20 : 21) : overhead ? 22 : 23),
+          (width - 32) / (grove ? 30 : 29),
+          (height - (width < 640 ? 175 : 155)) /
+            (grove ? (overhead ? 23 : 24) : meadow ? (overhead ? 20 : 21) : overhead ? 22 : 23),
         ),
       )
       const mid = new T.Vector3(-0.4, 0, overhead ? -0.7 : reverse ? 1 : -1)
@@ -633,7 +651,8 @@ export function createWorld(
     for (const site of sites) {
       const root = new T.Group()
       root.position.set(site.x, 0, site.z)
-      if (clay && grove) root.add(riverCrystal(site, [...clearings.keys()].indexOf(site.id)))
+      if (clay && grove && !bare)
+        root.add(riverCrystal(site, [...clearings.keys()].indexOf(site.id), variant ?? 'grove'))
       if (!clay && !site.terrain) root.add(shelf(site, tone))
       scene.add(root)
       const item = { site, root }

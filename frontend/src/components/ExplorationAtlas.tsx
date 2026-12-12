@@ -213,11 +213,14 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
   const Atlas3DCanvas = world ? WorldCanvas : ClassicCanvas
   const [path, setPath] = useState(() => {
     const params = new URLSearchParams(window.location.search)
-    const child = world && project.id === 'binary-tree-traversal' && ['clay', 'meadow', 'grove'].includes(params.get('terrain') ?? '')
+    const child = world && project.id === 'binary-tree-traversal' && ['clay', 'meadow', 'grove', 'fjord', 'mesa'].includes(params.get('terrain') ?? '')
       && root.children.find(m => m.id === params.get('map'))
     return child ? [root, child] : [root]
   })
   const current = path[path.length - 1]
+  const preview = new URLSearchParams(window.location.search)
+  const climate = world && project.id === 'binary-tree-traversal' && preview.get('map') === current.id
+    ? preview.get('terrain') : null
   const currentKit = atlas?.islands[atlas.by_map[current.id]]?.choices
   const continentBiomes = useMemo(() => assignAtlasBiomes(project.id, root.children.map(map => map.id)),
     [project.id, root.children])
@@ -466,7 +469,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
       >
         <Atlas3DCanvas
           ref={atlasRef}
-          {...(atlas ? { ground: currentKit?.ground, gains: activeFeedback?.gains } : {})}
+          {...(atlas ? { ground: climate === 'fjord' ? 'C02' : climate === 'mesa' ? 'C04' : climate === 'grove' ? 'C01' : currentKit?.ground, gains: activeFeedback?.gains } : {})}
           mapId={current.id}
           depth={path.length}
           biome={biome}

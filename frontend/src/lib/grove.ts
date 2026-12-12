@@ -1,5 +1,6 @@
 import * as T from 'three'
 import { Parts, seeded, tau, type Point } from '../asset-lab/parts'
+import type { Climate } from './atmosphere'
 import type { Atlas3DSiteInput } from './atlas-3d-scene'
 
 const bark = '#743c2d',
@@ -133,13 +134,13 @@ function shard(p: Parts, [x, y, z]: Point, h: number, r: number, lean: number, p
   }
 }
 
-export function riverCrystal(site: Atlas3DSiteInput, index: number) {
+export function riverCrystal(site: Atlas3DSiteInput, index: number, climate: Climate) {
   const group = new T.Group(),
     p = new Parts(),
     gem = new Parts(),
     rng = seeded(520 + index)
   const warm = index === 0,
-    root = index === 1 || index === 3
+    root = climate === 'grove' && (index === 1 || index === 3)
   for (let i = 0; i < 13; i++) {
     const a = (i * tau) / 13,
       r = 0.65 + rng() * 0.36
@@ -147,11 +148,15 @@ export function riverCrystal(site: Atlas3DSiteInput, index: number) {
     p.rock(
       [r * Math.sin(a), height * 0.21, r * Math.cos(a)],
       [0.33 + rng() * 0.16, height, 0.37],
-      warm
-        ? ['#ae5734', '#df8549', '#f3ae6c'][i % 3]
-        : root
-          ? ['#357351', '#7daa32'][i % 2]
-          : ['#405572', '#708699', '#a0b5ba'][i % 3],
+      climate === 'fjord'
+        ? ['#4185c4', '#ade8fa', '#4db6cd'][i % 3]
+        : climate === 'mesa'
+          ? ['#bd5828', '#a1371e', '#ec9440'][i % 3]
+          : warm
+            ? ['#ae5734', '#df8549', '#f3ae6c'][i % 3]
+            : root
+              ? ['#357351', '#7daa32'][i % 2]
+              : ['#405572', '#708699', '#a0b5ba'][i % 3],
       a,
     )
   }
@@ -172,7 +177,7 @@ export function riverCrystal(site: Atlas3DSiteInput, index: number) {
       pages(p, [-0.71 * sign, index === 1 ? 1.47 : 0.96, -0.41], 0.37, 0.2, '#f4c457')
     }
   }
-  const palette = hues[index]
+  const palette = climate === 'mesa' && warm ? ['#771230', '#d31e50', '#ff6376', '#ffebbc'] : hues[index]
   if (index === 1) {
     // A split geode frames the smaller stone between two rising blades.
     for (const sign of [-1, 1]) shard(gem, [sign * 0.38, 0.02, -0.08], 1.97, 0.295, 0.24 * sign, palette)
