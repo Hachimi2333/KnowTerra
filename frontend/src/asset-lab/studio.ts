@@ -52,6 +52,39 @@ function catalogue() {
     }),
   )
   shade.rotation.x = -Math.PI / 2
+  // Restore the grass beneath the removed paving. Its shadow is baked into
+  // vertex colours, so keep this variant separate from the normal meadow.
+  const meadows = new Map<T.BufferGeometry, T.BufferGeometry>()
+  function unpaved(root: T.Group) {
+    const bounds = new T.Box3()
+    root.traverse((o) => {
+      if (/^Trail/.test(o.name)) {
+        bounds.expandByObject(o)
+        o.visible = false
+      }
+    })
+    if (bounds.isEmpty()) return
+    bounds.expandByScalar(0.15)
+    const vertex = new T.Vector3()
+    root.traverse((o) => {
+      if (!(o instanceof T.Mesh) || !/^Meadow/.test(o.name)) return
+      const base: T.BufferGeometry = o.geometry
+      if (!meadows.has(base)) {
+        const copy = base.clone()
+        const { position, color } = copy.attributes
+        for (let i = 0; i < position.count; i++) {
+          vertex.fromBufferAttribute(position, i).applyMatrix4(o.matrixWorld)
+          if (!bounds.containsPoint(vertex)) continue
+          const g = color.getY(i)
+          if (g <= 0) continue
+          const lift = Math.max(1, 0.43 / g)
+          color.setXYZ(i, color.getX(i) * lift, g * lift, color.getZ(i) * lift)
+        }
+        meadows.set(base, copy)
+      }
+      o.geometry = meadows.get(base)!
+    })
+  }
   const loader = new GLTFLoader()
   const cache = new Map<string, Promise<T.Group>>()
   function load(key: string) {
@@ -129,6 +162,7 @@ function catalogue() {
     return pending
   }
   return {
+    unpaved,
     async compose(recipe: Recipe, mode: Mode) {
       const ids =
         mode === 'crystal'
@@ -151,6 +185,8 @@ function catalogue() {
       return group
     },
     dispose() {
+      for (const geometry of meadows.values()) geometry.dispose()
+      meadows.clear()
       shade.geometry.dispose()
       shade.material.dispose()
       for (const asset of cache.values()) void asset.then(release, () => {})
@@ -209,24 +245,34 @@ export function startStudio(host: HTMLElement) {
 
   // Screen-space LOD: remove only peripheral decorations at small scale.
   // Keep the island, silhouette, routes, main light and crystal core readable.
-  let accents: T.Mesh[] = []
-  let compact = false
+  let bands: { scale: number; accents: T.Mesh[]; compact: boolean }[] = []
   const render = () => {
-    if (accents.length) {
-      const pixels = (8 * camera.zoom * host.clientWidth) / (camera.right - camera.left)
-      const nextCompact = pixels < (compact ? 455 : 425)
-      if (compact !== nextCompact) renderer.shadowMap.needsUpdate = true
-      compact = nextCompact
-      for (const part of accents) part.visible = !compact
+    const pixels = (8 * camera.zoom * host.clientWidth) / (camera.right - camera.left)
+    for (const band of bands) {
+      const compact = pixels * band.scale < (band.compact ? 455 : 425)
+      if (compact === band.compact) continue
+      renderer.shadowMap.needsUpdate = true
+      band.compact = compact
+      for (const part of band.accents) part.visible = !compact
     }
     renderer.render(scene, camera)
+    const stats = renderer.info.render
+    const summary = [stats.calls, stats.triangles, bands.filter((b) => b.compact).length].join('/')
+    if (host.dataset.render !== summary) host.dataset.render = summary
   }
   function resize() {
     const w = host.clientWidth,
       h = host.clientHeight
     if (!w || !h) return
     const aspect = w / h
-    const [width, height] = mode === 'world' ? [10.8, 9.7] : mode === 'shape' ? [10.8, 9.6] : [5.9, 6.45]
+    const [width, height] =
+      mode === 'group'
+        ? [17.7, 14.6]
+        : mode === 'world'
+          ? [10.8, 9.7]
+          : mode === 'shape'
+            ? [10.8, 9.6]
+            : [5.9, 6.45]
     const view = Math.max(height, width / aspect) / 2
     Object.assign(camera, { left: -view * aspect, right: view * aspect, top: view, bottom: -view })
     camera.updateProjectionMatrix()
@@ -239,11 +285,11 @@ export function startStudio(host: HTMLElement) {
     renderer.shadowMap.needsUpdate = true
 
     camera.zoom = 1
-    const y = mode === 'world' ? 0.04 : mode === 'shape' ? -1.14 : 2.12
+    const y = mode === 'group' ? 0 : mode === 'world' ? 0.04 : mode === 'shape' ? -1.14 : 2.12
     controls.target.set(0, y, 0)
     camera.position.set(
-      mode === 'crystal' ? 2 : 5,
-      y + (mode === 'world' ? 6.85 : mode === 'shape' ? 13 : 4),
+      mode === 'group' ? 0 : mode === 'crystal' ? 2 : 5,
+      y + (mode === 'group' ? 10 : mode === 'world' ? 6.85 : mode === 'shape' ? 13 : 4),
       16,
     )
     camera.updateProjectionMatrix()
@@ -260,7 +306,8 @@ export function startStudio(host: HTMLElement) {
     const dt = Math.min(0.05, (now - last) / 1000)
     last = now
     if (spinning && !document.hidden) {
-      if (rotor) {
+      // Keep the group shadow atlas cached during an orbit. Animate sails in close-up only.
+      if (rotor && mode !== 'group') {
         rotor.rotation.z -= dt * 0.58
         renderer.shadowMap.needsUpdate = true
       }
@@ -276,6 +323,47 @@ export function startStudio(host: HTMLElement) {
       frame = requestAnimationFrame(tick)
     }
   }
+  // Pick only on a short tap, never at the end of an orbit or pinch.
+  let press: PointerEvent | undefined
+  const begin = (event: PointerEvent) => {
+    press = mode === 'group' && event.isPrimary && event.button === 0 ? event : undefined
+  }
+  const pick = (event: PointerEvent) => {
+    const start = press
+    press = undefined
+    if (
+      !start ||
+      start.pointerId !== event.pointerId ||
+      mode !== 'group' ||
+      Math.hypot(start.clientX - event.clientX, start.clientY - event.clientY) > 5
+    )
+      return
+    const rect = canvas.getBoundingClientRect()
+    const ray = new T.Raycaster()
+    ray.setFromCamera(
+      new T.Vector2(
+        (2 * (event.clientX - rect.left)) / rect.width - 1,
+        1 - (2 * (event.clientY - rect.top)) / rect.height,
+      ),
+      camera,
+    )
+    let root: T.Object3D | null =
+      ray.intersectObjects(current.children).find((hit) => hit.object.visible)?.object ?? null
+    if (!root) {
+      reset()
+      return
+    }
+    while (root && root.parent !== current) root = root.parent
+    if (!root) return
+    camera.position.sub(controls.target).add(root.position)
+    controls.target.copy(root.position)
+    camera.zoom = Math.min(controls.maxZoom, 1.52 / root.scale.x)
+    camera.updateProjectionMatrix()
+    controls.update()
+    render()
+  }
+  canvas.addEventListener('pointerdown', begin)
+  canvas.addEventListener('pointerup', pick)
   const restore = () => {
     renderer.shadowMap.needsUpdate = true
     render()
@@ -287,7 +375,7 @@ export function startStudio(host: HTMLElement) {
   return {
     reset,
     underside() {
-      const y = mode === 'shape' || mode === 'world' ? -1.03 : 1.6
+      const y = mode === 'group' ? -1 : mode === 'shape' || mode === 'world' ? -1.03 : 1.6
       controls.target.set(0, y, 0)
       camera.position.set(4, y - 12, 16)
       camera.zoom = 1
@@ -304,19 +392,50 @@ export function startStudio(host: HTMLElement) {
     },
     async show(recipe: Recipe, next: Mode, sculpted: boolean) {
       const token = ++revision
-      const model = sculpted ? await assets.compose(recipe, next) : assemble(recipe, next)
-      if (token !== revision) return
+      const part = (r: Recipe, m: Mode) => (sculpted ? assets.compose(r, m) : assemble(r, m))
+      const model = new T.Group()
+      if (next === 'group') {
+        const [left, right] = (Object.keys(anchors) as Recipe['shape'][]).filter((id) => id !== recipe.shape)
+        const [main, side, wild] = await Promise.all([
+          part(recipe, 'world'),
+          part({ shape: left, landmark: recipe.landmark === 'D01' ? 'D02' : 'D01' }, 'world'),
+          part({ ...recipe, shape: right }, 'shape'),
+        ])
+        main.position.set(0, -0.52, 2.7)
+        main.rotation.y = -0.23
+        main.scale.setScalar(1.08)
+        side.position.set(-5.68, 1.7, -3.8)
+        side.rotation.y = 0.26
+        side.scale.setScalar(0.61)
+        wild.position.set(5.45, 0.9, -3.7)
+        wild.rotation.y = -0.58
+        wild.scale.setScalar(0.57)
+        // No path to an absent building on the uninhabited island.
+        if (sculpted) assets.unpaved(wild)
+        model.add(main, side, wild)
+      } else model.add(await part(recipe, next))
+      if (token !== revision) {
+        if (!sculpted) release(model)
+        return
+      }
       const resetView = mode !== next || !current.parent
       scene.remove(current)
       if (!detail) release(current)
       detail = sculpted
       current = model
-      accents = []
-      compact = false
-      if (sculpted)
-        current.traverse((o) => {
-          if (o instanceof T.Mesh && /^(Garden|Keel.*geodes|Trail.*lamps)/.test(o.name)) accents.push(o)
-        })
+      bands = current.children.map((root) => {
+        const accents: T.Mesh[] = []
+        if (sculpted)
+          root.traverse((o) => {
+            if (o instanceof T.Mesh && /^(Garden.*wildflowers|Keel.*geodes|Cliffs.*trailing)/.test(o.name))
+              accents.push(o)
+          })
+        return { accents, compact: false, scale: root.scale.x }
+      })
+      const span = next === 'group' ? 10 : 6
+      Object.assign(sun.shadow.camera, { left: -span, right: span, bottom: -span, top: span })
+      sun.shadow.camera.updateProjectionMatrix()
+      controls.enablePan = next === 'group'
       rotor = model.getObjectByName('mill-sails')
       scene.add(current)
       mode = next
@@ -328,6 +447,8 @@ export function startStudio(host: HTMLElement) {
     dispose() {
       spin(false)
       observer.disconnect()
+      canvas.removeEventListener('pointerdown', begin)
+      canvas.removeEventListener('pointerup', pick)
       canvas.removeEventListener('webglcontextrestored', restore)
       controls.removeEventListener('change', render)
       controls.dispose()

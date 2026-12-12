@@ -3,7 +3,7 @@ export const landmarks = { D01: '晨风磨坊', D02: '星象观测台' } as cons
 export type ShapeId = keyof typeof shapes
 export type LandmarkId = keyof typeof landmarks
 export type Recipe = { shape: ShapeId; landmark: LandmarkId }
-export type Mode = 'world' | 'shape' | 'landmark' | 'crystal'
+export type Mode = 'group' | 'world' | 'shape' | 'landmark' | 'crystal'
 export const initial: Recipe = { shape: 'A01', landmark: 'D01' }
 export const storageKey = 'knowterra:asset-lab:v1'
 export function loadRecipe(): Recipe | null {
