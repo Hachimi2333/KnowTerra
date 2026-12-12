@@ -14,7 +14,7 @@ import {
   LockKeyhole,
   LockKeyholeOpen,
   Minus,
-  Mountain,
+  ScanLine,
   Orbit,
   Pause,
   Plus,
@@ -105,6 +105,8 @@ function Lab() {
   const [spinning, spin] = useState(false)
   const [notice, notify] = useState('')
   const [error, setError] = useState(false)
+  const [sculpted, setSculpted] = useState(true)
+  const [phase, setPhase] = useState<'loading' | 'error' | 'ready'>('loading')
   useEffect(() => {
     if (!host.current) return
     try {
@@ -118,8 +120,23 @@ function Lab() {
     }
   }, [])
   useEffect(() => {
-    studio.current?.show(recipe, mode)
-  }, [recipe, mode])
+    let alive = true
+    setPhase('loading')
+    studio.current?.show(recipe, mode, sculpted).then(
+      () => {
+        if (alive) setPhase('ready')
+      },
+      (err) => {
+        if (alive) {
+          console.error(err)
+          setPhase('error')
+        }
+      },
+    )
+    return () => {
+      alive = false
+    }
+  }, [recipe, mode, sculpted])
   useEffect(() => {
     studio.current?.spin(spinning)
   }, [spinning])
@@ -222,7 +239,7 @@ function Lab() {
           <h1 className="text-sm tracking-wider text-[#c6d8dd]">三维资产预览台</h1>
         </div>
         <span className="font-mono text-[11px] tracking-[.18em] text-[#95b5bb]">
-          <span className="hidden sm:inline">ASSET LAB　 /　 </span>UI-4.0
+          <span className="hidden sm:inline">ASSET LAB　 /　 </span>UI-4.0 · B
         </span>
       </header>
       <div className="grid min-h-[calc(100dvh-4rem)] lg:grid-cols-[minmax(0,1fr)_346px]">
@@ -234,10 +251,38 @@ function Lab() {
           }}
         >
           <Dial />
-          <div ref={host} className="absolute inset-x-0 inset-y-12 sm:inset-y-6" />
+          <div ref={host} data-phase={phase} className="absolute inset-x-0 inset-y-12 sm:inset-y-6" />
+          <div
+            className="absolute top-4 right-3 flex gap-1 rounded-lg border border-white/10 bg-[#0c202b] p-1 sm:top-7 sm:right-7"
+            role="group"
+            aria-label="模型版本"
+          >
+            {(['原版', 'Blender'] as const).map((name, i) => (
+              <Button
+                key={name}
+                size="xs"
+                variant="ghost"
+                className="text-[#b2cdd1] hover:bg-white/10 aria-pressed:bg-[#305153] aria-pressed:text-[#bbf4dc]"
+                onClick={() => setSculpted(i === 1)}
+                aria-pressed={sculpted === (i === 1)}
+              >
+                {name}
+              </Button>
+            ))}
+          </div>
+          {!error && phase !== 'ready' && (
+            <p
+              role="status"
+              className="absolute top-1/2 left-1/2 -translate-1/2 rounded-md bg-[#0c202b]/95 p-3 text-sm"
+            >
+              {phase === 'loading' ? '载入模型…' : '模型加载失败，可切换至原版重试'}
+            </p>
+          )}
           <div className="pointer-events-none absolute top-5 left-5 sm:top-8 sm:left-9">
             <p className="font-mono text-xs tracking-[.18em] text-[#f2cd93]">{code}</p>
-            <h2 className="mt-1 text-lg font-medium tracking-wider sm:text-2xl">{title}</h2>
+            <h2 className="mt-1 text-sm min-[420px]:text-lg font-medium tracking-wider sm:text-2xl">
+              {title}
+            </h2>
           </div>
           {error && (
             <p role="alert" className="absolute top-1/2 w-full text-center">
@@ -254,6 +299,20 @@ function Lab() {
             )}
             {toolbar('向右旋转', () => studio.current?.turn(0.4), <ArrowRight />)}
             <Separator orientation="vertical" className="mx-1 !h-4 bg-white/15" />
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-label="仰视底部"
+              title="仰视底部"
+              className="h-8 gap-1 px-1.5 text-xs text-[#bbe4d9] hover:bg-white/10 hover:text-white"
+              onClick={() => {
+                spin(false)
+                studio.current?.underside()
+              }}
+            >
+              <ScanLine />
+              底部
+            </Button>
             {toolbar('缩小', () => studio.current?.zoom(0.8), <Minus />)}
             {toolbar('放大', () => studio.current?.zoom(1.25), <Plus />)}
             {toolbar(
