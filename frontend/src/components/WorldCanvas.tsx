@@ -4,13 +4,14 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { createWorld, type Site } from '@/lib/world-view'
-import { states } from '@/asset-lab/gems'
+import { states } from '@/lib/crystal-kind'
 import type { Atlas3DEdgeInput } from '@/lib/atlas-3d-scene'
 import type { Atlas3DCanvasHandle } from './Atlas3DCanvas'
 import type { AtlasBiome } from '@/lib/atlas-biomes'
 import type { Recipe } from '@/asset-lab/recipe'
 
 type Props = {
+  gains?: ReadonlyMap<string, unknown>
   sites: Site[]
   edges: Atlas3DEdgeInput[]
   mapId: string
@@ -30,7 +31,7 @@ const weather = {
   C08: ['#544880', '#161838', '#a299d5'],
 }
 export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
-  { sites, edges, onOpenSite, mapId, ground },
+  { sites, edges, onOpenSite, mapId, ground, gains },
   ref,
 ) {
   const host = useRef<HTMLDivElement>(null)
@@ -41,6 +42,42 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
   const [fallback, setFallback] = useState(false)
   const [directory, setDirectory] = useState(false)
   const [focus, setFocus] = useState<string | null>(null)
+  const directoryButton = useRef<HTMLButtonElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const current = sites.find((s) => s.id === focus)
+  const output = current?.output
+  const [step, setStep] = useState(0)
+  useEffect(() => {
+    setStep(0)
+    if (!output?.length) return
+    const count = output.length
+    const reduce = matchMedia('(prefers-reduced-motion: reduce)')
+    let timer = 0
+    function play() {
+      window.clearInterval(timer)
+      if (reduce.matches) {
+        setStep(-1)
+        return
+      }
+      setStep(0)
+      let n = 0
+      if (count === 1) return
+      timer = window.setInterval(() => {
+        n++
+        setStep(n)
+        if (n >= count - 1) window.clearInterval(timer)
+      }, 660)
+    }
+    play()
+    reduce.addEventListener('change', play)
+    return () => {
+      window.clearInterval(timer)
+      reduce.removeEventListener('change', play)
+    }
+  }, [output])
+  useEffect(() => {
+    if (directory) listRef.current?.querySelector('button')?.focus()
+  }, [directory])
   const [fog, sky, tone] = ground ? weather[ground] : ['#285672', '#101932', '#789e67']
   useImperativeHandle(
     ref,
@@ -60,6 +97,7 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
         labels.current,
         (id) => open.current(id),
         () => setFallback(true),
+        setFocus,
       )
     } catch {
       setFallback(true)
@@ -82,11 +120,22 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
     else open.current(id)
   }
   function highlight(id: string | null) {
-    setFocus(id)
     engine.current?.hover(id)
   }
   const list = (
-    <Card className="terra-glass dark grid gap-1 overflow-y-auto p-2 text-white" aria-label="本层目录">
+    <Card
+      ref={listRef}
+      onKeyDown={(e) => {
+        if (directory && e.key === 'Escape') {
+          e.preventDefault()
+          e.stopPropagation()
+          setDirectory(false)
+          directoryButton.current?.focus()
+        }
+      }}
+      className="terra-glass dark grid gap-1 overflow-y-auto p-2 text-white"
+      aria-label="本层目录"
+    >
       {sites.map((s) => (
         <Button
           key={s.id}
@@ -96,7 +145,7 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
         >
           <span className="min-w-0 flex-1 wrap-anywhere">{s.title}</span>
           <span className="text-xs text-sky-100">{s.terrain ? s.percent + '%' : states[s.status]}</span>
-          {s.weakCount > 0 && <Badge variant="outline">待巩固 {s.weakCount}</Badge>}
+          {s.weakCount > 0 && <Badge variant="outline">历史错题 {s.weakCount}</Badge>}
           <ChevronRight />
         </Button>
       ))}
@@ -140,6 +189,16 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
               hidden
               data-site={s.id}
               data-status={s.status}
+              aria-label={[
+                s.title,
+                s.guide,
+                states[s.status],
+                s.countText,
+                s.next ? '推荐下一站' : '',
+                s.weakCount ? '历史错题 ' + s.weakCount : '',
+              ]
+                .filter(Boolean)
+                .join('，')}
               ref={(el) => {
                 if (el) labels.current.set(s.id, el)
                 else labels.current.delete(s.id)
@@ -153,6 +212,12 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
               onBlur={() => highlight(null)}
               className="absolute top-0 left-0 h-auto min-h-8 max-w-[calc(100%-12px)] flex-col gap-0.5 rounded-xl border border-sky-100/15 bg-[#081627]/85 px-2 py-1.5 text-xs text-sky-50 shadow-md backdrop-blur transition-opacity hover:bg-[#102a43] hover:text-white focus-visible:ring-2 focus-visible:ring-sky-200 data-[status=complete]:border-emerald-300/65 data-[status=active]:border-sky-300/70"
             >
+              {gains?.has(s.id) && (
+                <span
+                  aria-hidden
+                  className="pointer-events-none absolute inset-0 rounded-xl border-2 border-emerald-200 motion-safe:animate-[ping_1.2s_ease-out_2]"
+                />
+              )}
               <span className="flex w-full min-w-0 items-center justify-center gap-1.5">
                 {s.next && (
                   <span className="text-amber-200" aria-label="推荐下一站">
@@ -160,14 +225,22 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
                   </span>
                 )}
                 <span className="truncate">{s.title}</span>
+                {s.terrain ? (
+                  <span className="text-[10px] text-sky-200">{s.percent}%</span>
+                ) : s.status === 'complete' ? (
+                  <span className="text-emerald-200">✓</span>
+                ) : null}
                 {s.weakCount > 0 && (
-                  <span className="text-amber-300" aria-label={'待巩固 ' + s.weakCount}>
+                  <span className="text-amber-300" aria-label={'历史错题 ' + s.weakCount}>
                     • {s.weakCount}
                   </span>
                 )}
               </span>
               {focus === s.id && (
-                <span className="max-w-full truncate text-[11px] text-sky-200">{s.countText}</span>
+                <span className="max-w-full truncate text-[11px] text-sky-200">
+                  {s.next ? '推荐 · ' : ''}
+                  {s.countText}
+                </span>
               )}
             </Button>
           ))}
@@ -183,6 +256,8 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
               <Button
                 variant="ghost"
                 key={name}
+                ref={name === '本层目录' ? directoryButton : undefined}
+                aria-expanded={name === '本层目录' ? directory : undefined}
                 size="icon"
                 title={name}
                 aria-label={name}
@@ -193,6 +268,14 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
               </Button>
             ))}
           </div>
+          {output?.length && !directory ? (
+            <Card className="terra-glass absolute bottom-16 left-3 z-[5] max-w-[min(88%,25rem)] gap-1 px-3 py-2 text-xs text-sky-50 pointer-events-none">
+              <span className="truncate">{current?.title} · 输出</span>
+              <span data-trace className="truncate font-mono text-amber-100">
+                {output.slice(0, step < 0 ? undefined : step + 1).join(' → ')}
+              </span>
+            </Card>
+          ) : null}
           {directory && (
             <div className="absolute bottom-16 left-3 z-[6] flex max-h-[55%] w-[min(90%,22rem)] flex-col">
               {list}

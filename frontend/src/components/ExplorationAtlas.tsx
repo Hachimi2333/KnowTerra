@@ -13,7 +13,7 @@ import type { Atlas3DEdgeInput, Atlas3DSiteInput, Atlas3DStatus } from '@/lib/at
 import type { Atlas3DCanvasHandle } from './Atlas3DCanvas'
 
 import type { Site } from '@/lib/world-view'
-import { crystalKind } from '@/asset-lab/gems'
+import { crystalKind, trace } from '@/lib/crystal-kind'
 
 const WorldCanvas = lazy(() => import('./WorldCanvas'))
 const ClassicCanvas = lazy(() => import('./Atlas3DCanvas'))
@@ -384,13 +384,15 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
       if (!entry) return
       const progress = project.progress[id]
       owners.set(id, id)
+      const blocks = [...(entry.node.blocks ?? []), ...(entry.node.lesson?.pages.flatMap(p => p.blocks) ?? [])]
+      const traversal = world && blocks.find(block => block.type === 'binary-traversal')
       const [lx, lz] = layoutArchipelago(leafCount, index, 5.6, world ? 9.6 : 4.6)
       nextSites.push({
         id,
         title: entry.node.title,
         terrain: false,
-        family: crystalKind([...(entry.node.blocks ?? []), ...(entry.node.lesson?.pages.flatMap(p => p.blocks) ?? [])],
-          /应用|迁移|综合/.test(entry.node.title)),
+        family: crystalKind(blocks, /应用|迁移|综合/.test(entry.node.title)),
+        output: traversal ? trace(traversal).at(-1)?.output : undefined,
         biome,
         status: leafStatus(id),
         next: id === nextId,
@@ -440,7 +442,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
       >
         <Atlas3DCanvas
           ref={atlasRef}
-          {...(atlas ? { ground: currentKit?.ground } : {})}
+          {...(atlas ? { ground: currentKit?.ground, gains: activeFeedback?.gains } : {})}
           mapId={current.id}
           depth={path.length}
           biome={biome}
