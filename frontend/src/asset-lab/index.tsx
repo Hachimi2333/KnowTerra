@@ -39,7 +39,13 @@ import {
 import { startStudio } from './studio'
 import '../styles.css'
 
-const modes: Record<Mode, string> = { world: '组合', shape: '地形', landmark: '地标', crystal: '星晶' }
+const modes: Record<Mode, string> = {
+  group: '群岛',
+  world: '组合',
+  shape: '地形',
+  landmark: '地标',
+  crystal: '星晶',
+}
 const iconClass = 'size-8 stroke-[1.25]'
 function Outline({ id }: { id: ShapeId }) {
   const d = {
@@ -100,7 +106,7 @@ function Lab() {
   const studio = useRef<ReturnType<typeof startStudio> | null>(null)
   const [saved, setSaved] = useState(loadRecipe)
   const [recipe, setRecipe] = useState(saved ?? initial)
-  const [mode, setMode] = useState<Mode>('world')
+  const [mode, setMode] = useState<Mode>('group')
   const [locked, lock] = useState({ shape: false, landmark: false })
   const [spinning, spin] = useState(false)
   const [notice, notify] = useState('')
@@ -195,7 +201,9 @@ function Lab() {
               key={id}
               aria-pressed={recipe[key] === id}
               disabled={fixed && recipe[key] !== id}
-              onClick={() => change({ ...recipe, [key]: id }, mode === key ? mode : 'world')}
+              onClick={() =>
+                change({ ...recipe, [key]: id }, mode === 'group' || mode === key ? mode : 'world')
+              }
               className="relative h-[88px] flex-col gap-2 rounded-lg border border-white/10 bg-white/[.025] px-1 text-xs font-normal text-[#b1c6cd] hover:bg-white/5 hover:text-white aria-pressed:border-[#83d5bd] aria-pressed:bg-[#244841] aria-pressed:text-[#b4f3db]"
             >
               {key === 'shape' ? (
@@ -239,7 +247,7 @@ function Lab() {
           <h1 className="text-sm tracking-wider text-[#c6d8dd]">三维资产预览台</h1>
         </div>
         <span className="font-mono text-[11px] tracking-[.18em] text-[#95b5bb]">
-          <span className="hidden sm:inline">ASSET LAB　 /　 </span>UI-4.0 · B
+          <span className="hidden sm:inline">ASSET LAB　 /　 </span>UI-4.0 · C
         </span>
       </header>
       <div className="grid min-h-[calc(100dvh-4rem)] lg:grid-cols-[minmax(0,1fr)_346px]">
@@ -279,10 +287,13 @@ function Lab() {
             </p>
           )}
           <div className="pointer-events-none absolute top-5 left-5 sm:top-8 sm:left-9">
-            <p className="font-mono text-xs tracking-[.18em] text-[#f2cd93]">{code}</p>
+            <p className="font-mono text-xs tracking-[.18em] text-[#f2cd93]">
+              {mode === 'group' ? '群岛　/　主洲 ' + code : code}
+            </p>
             <h2 className="mt-1 text-sm min-[420px]:text-lg font-medium tracking-wider sm:text-2xl">
               {title}
             </h2>
+            {mode === 'group' && <p className="mt-2 text-xs text-[#a9c8cb]">点岛屿拉近 · 点空白处返回全景</p>}
           </div>
           {error && (
             <p role="alert" className="absolute top-1/2 w-full text-center">
@@ -330,7 +341,7 @@ function Lab() {
             <Aperture className="size-5 text-[#eac78c]" />
             <h2 className="font-medium tracking-wide">资产组合</h2>
           </div>
-          <div className="grid grid-cols-4 rounded-lg bg-[#091720] p-1" role="group" aria-label="查看模式">
+          <div className="grid grid-cols-5 rounded-lg bg-[#091720] p-1" role="group" aria-label="查看模式">
             {(Object.keys(modes) as Mode[]).map((k) => (
               <Button
                 key={k}
@@ -360,7 +371,7 @@ function Lab() {
             <Button
               disabled={locked.shape && locked.landmark}
               className="h-10 bg-[#a4e2cb] text-[#102d2d] hover:bg-[#bfefd9]"
-              onClick={() => change(shuffle(recipe, locked), 'world')}
+              onClick={() => change(shuffle(recipe, locked), mode === 'group' ? 'group' : 'world')}
             >
               <Shuffle />
               随机组合
@@ -375,7 +386,7 @@ function Lab() {
                 disabled={!saved}
                 onClick={() => {
                   if (saved) {
-                    change(saved, 'world')
+                    change(saved, mode === 'group' ? 'group' : 'world')
                     lock({ shape: false, landmark: false })
                     notify('已恢复组合并解除锁定')
                   }
