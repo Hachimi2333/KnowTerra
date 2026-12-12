@@ -28,6 +28,8 @@ import { Separator } from '@/components/ui/separator'
 import {
   initial,
   landmarks,
+  slots,
+  unlocked,
   loadRecipe,
   shapes,
   shuffle,
@@ -36,6 +38,7 @@ import {
   type Recipe,
   type ShapeId,
 } from './recipe'
+import { coasts } from './coasts'
 import { startStudio } from './studio'
 import '../styles.css'
 
@@ -48,16 +51,21 @@ const modes: Record<Mode, string> = {
 }
 const iconClass = 'size-8 stroke-[1.25]'
 function Outline({ id }: { id: ShapeId }) {
-  const d = {
-    A01: 'M40 29 Q48 18 37 10 Q21 1 9 11 Q-3 22 11 32 Q18 36 24 31 Q13 30 16 22 Q20 15 29 19 Q37 20 40 29Z',
-    A02: 'M3 16L12 8 21 10 25 17 20 25 9 27 3 22ZM30 19L37 15 45 19 44 26 36 29 29 25ZM22 21L30 23',
-    A03: 'M3 17L10 9 22 5 37 8 45 16 42 25 29 32 16 30 6 25ZM18 16L26 13 35 17 33 22 24 24 17 21Z',
-  }
+  const d = coasts[id].islands
+    .flatMap((island) =>
+      island.rings.map(
+        (ring) =>
+          ring
+            .map(([x, z], i) => (i ? 'L' : 'M') + (24 + x * 4.8).toFixed(1) + ' ' + (16 + z * 4.3).toFixed(1))
+            .join('') + 'Z',
+      ),
+    )
+    .join('')
   return (
     <svg className="size-8 !w-11" viewBox="0 0 48 38" fill="none" aria-hidden="true">
-      <path d={d[id]} stroke="currentColor" transform="translate(0 4)" opacity=".5" />
+      <path d={d} stroke="currentColor" transform="translate(0 4)" opacity=".5" />
       <path
-        d={d[id]}
+        d={d}
         stroke="currentColor"
         fill="currentColor"
         fillRule="evenodd"
@@ -107,7 +115,7 @@ function Lab() {
   const [saved, setSaved] = useState(loadRecipe)
   const [recipe, setRecipe] = useState(saved ?? initial)
   const [mode, setMode] = useState<Mode>('group')
-  const [locked, lock] = useState({ shape: false, landmark: false })
+  const [locked, lock] = useState(unlocked)
   const [spinning, spin] = useState(false)
   const [notice, notify] = useState('')
   const [error, setError] = useState(false)
@@ -177,7 +185,7 @@ function Lab() {
   }
   function slot(key: keyof Recipe, title: string) {
     const fixed = locked[key]
-    const list = key === 'shape' ? shapes : landmarks
+    const list = slots[key]
     return (
       <div>
         <div className="mb-2 flex items-center justify-between">
@@ -194,7 +202,7 @@ function Lab() {
             {fixed ? '已锁定' : '锁定'}
           </Button>
         </div>
-        <div className={key === 'shape' ? 'grid grid-cols-3 gap-2' : 'grid grid-cols-2 gap-2'}>
+        <div className={key !== 'landmark' ? 'grid grid-cols-4 gap-1' : 'grid grid-cols-2 gap-2'}>
           {Object.entries(list).map(([id, name]) => (
             <Button
               variant="ghost"
@@ -202,13 +210,19 @@ function Lab() {
               aria-pressed={recipe[key] === id}
               disabled={fixed && recipe[key] !== id}
               onClick={() =>
-                change({ ...recipe, [key]: id }, mode === 'group' || mode === key ? mode : 'world')
+                change(
+                  { ...recipe, [key]: id },
+                  mode === 'group' || mode === key || (key === 'wall' && mode === 'shape') ? mode : 'world',
+                )
               }
-              className="relative h-[88px] flex-col gap-2 rounded-lg border border-white/10 bg-white/[.025] px-1 text-xs font-normal text-[#b1c6cd] hover:bg-white/5 hover:text-white aria-pressed:border-[#83d5bd] aria-pressed:bg-[#244841] aria-pressed:text-[#b4f3db]"
+              className={
+                (key === 'wall' ? 'h-9 ' : 'h-[68px] ') +
+                'relative flex-col gap-1 rounded-lg border border-white/10 bg-white/[.025] px-1 text-xs font-normal text-[#b1c6cd] hover:bg-white/5 hover:text-white aria-pressed:border-[#83d5bd] aria-pressed:bg-[#244841] aria-pressed:text-[#b4f3db]'
+              }
             >
               {key === 'shape' ? (
                 <Outline id={id as ShapeId} />
-              ) : id === 'D01' ? (
+              ) : key === 'wall' ? null : id === 'D01' ? (
                 <Wind className={iconClass} />
               ) : (
                 <Telescope className={iconClass} />
@@ -247,12 +261,12 @@ function Lab() {
           <h1 className="text-sm tracking-wider text-[#c6d8dd]">三维资产预览台</h1>
         </div>
         <span className="font-mono text-[11px] tracking-[.18em] text-[#95b5bb]">
-          <span className="hidden sm:inline">ASSET LAB　 /　 </span>UI-4.0 · C
+          <span className="hidden sm:inline">ASSET LAB　 /　 </span>UI-4.1
         </span>
       </header>
       <div className="grid min-h-[calc(100dvh-4rem)] lg:grid-cols-[minmax(0,1fr)_346px]">
         <section
-          className="relative isolate min-h-[470px] overflow-hidden max-lg:h-[64dvh]"
+          className="relative isolate min-h-[470px] lg:sticky lg:top-0 lg:h-[calc(100dvh-4rem)] overflow-hidden max-lg:h-[64dvh]"
           style={{
             background:
               'radial-gradient(ellipse at 45% 43%, #366067 0%, #1c3c49 40%, #102533 73%, #091723 100%)',
@@ -336,7 +350,7 @@ function Lab() {
             )}
           </div>
         </section>
-        <Card className="gap-5 rounded-none border-0 border-t border-white/10 bg-[#10202b] p-5 text-[#e2eeef] sm:px-6 lg:border-t-0 lg:border-l lg:py-7">
+        <Card className="gap-3 rounded-none border-0 border-t border-white/10 bg-[#10202b] p-5 text-[#e2eeef] sm:px-6 lg:border-t-0 lg:border-l lg:py-7">
           <div className="flex items-center gap-2">
             <Aperture className="size-5 text-[#eac78c]" />
             <h2 className="font-medium tracking-wide">资产组合</h2>
@@ -356,6 +370,7 @@ function Lab() {
             ))}
           </div>
           {slot('shape', '大陆轮廓')}
+          {slot('wall', '下层岩壁')}
           {slot('landmark', '核心建筑')}
           <Button
             variant="ghost"
@@ -369,7 +384,7 @@ function Lab() {
           <Separator className="bg-white/10" />
           <div className="grid gap-3">
             <Button
-              disabled={locked.shape && locked.landmark}
+              disabled={Object.values(locked).every(Boolean)}
               className="h-10 bg-[#a4e2cb] text-[#102d2d] hover:bg-[#bfefd9]"
               onClick={() => change(shuffle(recipe, locked), mode === 'group' ? 'group' : 'world')}
             >
@@ -387,7 +402,7 @@ function Lab() {
                 onClick={() => {
                   if (saved) {
                     change(saved, mode === 'group' ? 'group' : 'world')
-                    lock({ shape: false, landmark: false })
+                    lock(unlocked)
                     notify('已恢复组合并解除锁定')
                   }
                 }}

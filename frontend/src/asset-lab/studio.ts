@@ -31,9 +31,9 @@ function release(root: T.Group) {
 
 // Local-only asset catalogue. A course or model response can never provide a URL.
 const files = import.meta.glob<string>('./models/*.glb', { query: '?url', import: 'default', eager: true })
-const anchors = { A01: [-1.33, 0, -1.04], A02: [-1.98, 0, -0.17], A03: [-1.94, 0, -0.35] } as const
+import { coasts, anchor, mantle } from './coasts'
 
-function catalogue() {
+export function catalogue() {
   // The building casts a soft contact shadow only in assembled views.
   const shade = new T.Mesh(
     new T.PlaneGeometry(3.7, 3.7),
@@ -163,7 +163,7 @@ function catalogue() {
   }
   return {
     unpaved,
-    async compose(recipe: Recipe, mode: Mode) {
+    async compose(recipe: Recipe, mode: Mode, far = false) {
       const ids =
         mode === 'crystal'
           ? ['K01']
@@ -172,11 +172,19 @@ function catalogue() {
             : mode === 'shape'
               ? [recipe.shape]
               : [recipe.shape, recipe.landmark]
-      const objects = await Promise.all(ids.map(load))
+      const objects = await Promise.all(ids.map((id) => load(id + (far && id !== 'K01' ? '-far' : ''))))
       const group = new T.Group()
       for (const obj of objects) group.add(obj.clone())
+      if ((mode === 'world' || mode === 'shape') && recipe.wall !== 'B01') {
+        group.children[0].traverse((o) => {
+          if (o.name.startsWith('Keel') && o.name.includes('fractured')) o.visible = false
+        })
+        const rocks = mantle(recipe, far)
+        rocks.userData.unique = true
+        group.add(rocks)
+      }
       if (mode === 'world') {
-        group.children[1].position.fromArray(anchors[recipe.shape])
+        group.children[1].position.fromArray(anchor(recipe.shape))
         const contact = shade.clone()
         contact.position.copy(group.children[1].position)
         contact.position.y = 0.009
@@ -195,6 +203,14 @@ function catalogue() {
   }
 }
 
+export function freeInstance(root: T.Group) {
+  root.traverse((o) => {
+    if (o instanceof T.Mesh && o.userData.unique) {
+      o.geometry.dispose()
+      o.material.dispose()
+    }
+  })
+}
 export function startStudio(host: HTMLElement) {
   const renderer = new T.WebGLRenderer({ alpha: true, antialias: true })
   renderer.setPixelRatio(Math.min(2, Math.max(window.devicePixelRatio, 1.25)))
@@ -245,7 +261,7 @@ export function startStudio(host: HTMLElement) {
 
   // Screen-space LOD: remove only peripheral decorations at small scale.
   // Keep the island, silhouette, routes, main light and crystal core readable.
-  let bands: { scale: number; accents: T.Mesh[]; compact: boolean }[] = []
+  let bands: { scale: number; root: T.Object3D; accents: T.Mesh[]; compact: boolean }[] = []
   const render = () => {
     const pixels = (8 * camera.zoom * host.clientWidth) / (camera.right - camera.left)
     for (const band of bands) {
@@ -253,7 +269,10 @@ export function startStudio(host: HTMLElement) {
       if (compact === band.compact) continue
       renderer.shadowMap.needsUpdate = true
       band.compact = compact
-      for (const part of band.accents) part.visible = !compact
+      if (band.root.children[0]?.name === 'near') {
+        band.root.children[0].visible = !compact
+        band.root.children[1].visible = compact
+      } else for (const part of band.accents) part.visible = !compact
     }
     renderer.render(scene, camera)
     const stats = renderer.info.render
@@ -348,7 +367,10 @@ export function startStudio(host: HTMLElement) {
       camera,
     )
     let root: T.Object3D | null =
-      ray.intersectObjects(current.children).find((hit) => hit.object.visible)?.object ?? null
+      ray.intersectObjects(current.children).find(({ object }) => {
+        for (let p: T.Object3D | null = object; p; p = p.parent) if (!p.visible) return false
+        return true
+      })?.object ?? null
     if (!root) {
       reset()
       return
@@ -392,14 +414,36 @@ export function startStudio(host: HTMLElement) {
     },
     async show(recipe: Recipe, next: Mode, sculpted: boolean) {
       const token = ++revision
-      const part = (r: Recipe, m: Mode) => (sculpted ? assets.compose(r, m) : assemble(r, m))
+      const part = async (r: Recipe, m: Mode) => {
+        if (!sculpted) return assemble(r, m)
+        if (next !== 'group') return assets.compose(r, m)
+        const pair = new T.Group()
+        const [near, far] = await Promise.all([assets.compose(r, m), assets.compose(r, m, true)])
+        near.name = 'near'
+        far.name = 'far'
+        far.visible = false
+        if (m === 'shape') {
+          assets.unpaved(near)
+          assets.unpaved(far)
+        }
+        far.traverse((o) => {
+          if (/^(Garden.*wildflowers|Keel.*geodes|Cliffs.*trailing)/.test(o.name)) o.visible = false
+        })
+        pair.add(near, far)
+        return pair
+      }
       const model = new T.Group()
       if (next === 'group') {
-        const [left, right] = (Object.keys(anchors) as Recipe['shape'][]).filter((id) => id !== recipe.shape)
+        const [left, right] = (Object.keys(coasts).sort() as Recipe['shape'][]).filter(
+          (id) => id !== recipe.shape,
+        )
         const [main, side, wild] = await Promise.all([
           part(recipe, 'world'),
-          part({ shape: left, landmark: recipe.landmark === 'D01' ? 'D02' : 'D01' }, 'world'),
-          part({ ...recipe, shape: right }, 'shape'),
+          part(
+            { ...recipe, shape: left, wall: 'B01', landmark: recipe.landmark === 'D01' ? 'D02' : 'D01' },
+            'world',
+          ),
+          part({ ...recipe, shape: right, wall: 'B01' }, 'shape'),
         ])
         main.position.set(0, -0.52, 2.7)
         main.rotation.y = -0.23
@@ -411,16 +455,18 @@ export function startStudio(host: HTMLElement) {
         wild.rotation.y = -0.58
         wild.scale.setScalar(0.57)
         // No path to an absent building on the uninhabited island.
-        if (sculpted) assets.unpaved(wild)
+
         model.add(main, side, wild)
       } else model.add(await part(recipe, next))
       if (token !== revision) {
         if (!sculpted) release(model)
+        else freeInstance(model)
         return
       }
       const resetView = mode !== next || !current.parent
       scene.remove(current)
       if (!detail) release(current)
+      else freeInstance(current)
       detail = sculpted
       current = model
       bands = current.children.map((root) => {
@@ -430,7 +476,7 @@ export function startStudio(host: HTMLElement) {
             if (o instanceof T.Mesh && /^(Garden.*wildflowers|Keel.*geodes|Cliffs.*trailing)/.test(o.name))
               accents.push(o)
           })
-        return { accents, compact: false, scale: root.scale.x }
+        return { root, accents, compact: false, scale: root.scale.x }
       })
       const span = next === 'group' ? 10 : 6
       Object.assign(sun.shadow.camera, { left: -span, right: span, bottom: -span, top: span })
@@ -454,6 +500,7 @@ export function startStudio(host: HTMLElement) {
       controls.dispose()
       revision++
       if (!detail) release(current)
+      else freeInstance(current)
       assets.dispose()
       sun.shadow.dispose()
       renderer.dispose()
