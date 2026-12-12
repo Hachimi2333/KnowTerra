@@ -213,7 +213,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
   const Atlas3DCanvas = world ? WorldCanvas : ClassicCanvas
   const [path, setPath] = useState(() => {
     const params = new URLSearchParams(window.location.search)
-    const child = world && project.id === 'binary-tree-traversal' && params.get('terrain') === 'clay'
+    const child = world && project.id === 'binary-tree-traversal' && ['clay', 'meadow'].includes(params.get('terrain') ?? '')
       && root.children.find(m => m.id === params.get('map'))
     return child ? [root, child] : [root]
   })

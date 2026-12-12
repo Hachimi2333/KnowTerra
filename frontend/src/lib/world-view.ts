@@ -1,5 +1,7 @@
 import * as T from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { animateMeadow } from './meadow'
+import meadowURL from '../asset-lab/models/meadow.glb?url'
 import valleyURL from '../asset-lab/models/valley.glb?url'
 import valley from '../asset-lab/models/valley.json'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
@@ -79,11 +81,16 @@ export function createWorld(
   const lib = catalogue()
   // UI-5.1 opt-in greybox. The regular atlas and its saved coordinates remain intact.
   const query = new URLSearchParams(window.location.search)
-  const clayMode = query.get('terrain') === 'clay'
+  const meadow = query.get('terrain') === 'meadow'
+  let clock: { value: number } | undefined
+  const clayMode = meadow || query.get('terrain') === 'clay'
   // Artist-authored clearings for this review only; a reordered lesson list
   // must not swap the entrance clearing with the upper terrace.
-  const clearings = new Map(['traversal-pre', 'traversal-in', 'traversal-post', 'traversal-contour']
-    .map((id, index) => [id, valley.anchors[index]] as const))
+  const clearings = new Map(
+    ['traversal-pre', 'traversal-in', 'traversal-post', 'traversal-contour'].map(
+      (id, index) => [id, valley.anchors[index]] as const,
+    ),
+  )
   const marked = query.get('markers') === '1'
   const view = query.get('view')
   const landscape = new T.Group()
@@ -93,7 +100,7 @@ export function createWorld(
   async function loadGround(token: number) {
     waitingForGround = true
     try {
-      const { scene: model } = await new GLTFLoader().loadAsync(valleyURL)
+      const { scene: model } = await new GLTFLoader().loadAsync(meadow ? meadowURL : valleyURL)
       model.traverse((o) => {
         if (o instanceof T.Mesh) o.userData.unique = true
       })
@@ -101,6 +108,7 @@ export function createWorld(
         freeInstance(model)
         return
       }
+      if (meadow) clock = animateMeadow(model)
       landscape.add(model)
     } catch {
       if (!disposed && token === epoch) fail('asset')
@@ -195,9 +203,13 @@ export function createWorld(
       !reduce.matches &&
       !document.hidden &&
       items.length <= 12 &&
-      (items.some((i) => i.site.terrain && i.root.visible && i.quality === false) ||
+      (clock ||
+        items.some((i) => i.site.terrain && i.root.visible && i.quality === false) ||
         roads.some((r) => r.edge.recommended))
-    if (dirty || (motion && now - last > 80)) {
+    const delay = clock ? (width < 640 ? 76 : 48) : 86
+    const obscured = clock && !!document.querySelector('[role=dialog]')
+    if (dirty || (motion && !obscured && now - last >= delay - 6)) {
+      if (clock) clock.value = motion ? now / 1000 : 0
       if (motion) {
         for (const item of items)
           if (item.root.visible && item.quality === false) animateScenery(item.root, now / 1000)
@@ -210,10 +222,13 @@ export function createWorld(
     }
     if (flight) request()
     else if (motion && !ambient)
-      ambient = window.setTimeout(() => {
-        ambient = 0
-        request()
-      }, 86)
+      ambient = window.setTimeout(
+        () => {
+          ambient = 0
+          request()
+        },
+        obscured ? 500 : delay,
+      )
   }
   function home(): CameraPose {
     if (clay) {
@@ -221,7 +236,10 @@ export function createWorld(
       const reverse = view === 'back'
       const fit = Math.max(
         1,
-        Math.min((width - 32) / 29, (height - (width < 640 ? 175 : 155)) / (overhead ? 22 : 23)),
+        Math.min(
+          (width - 32) / 29,
+          (height - (width < 640 ? 175 : 155)) / (meadow ? (overhead ? 20 : 21) : overhead ? 22 : 23),
+        ),
       )
       const mid = new T.Vector3(-0.4, 0, overhead ? -0.7 : reverse ? 1 : -1)
       return {
@@ -313,6 +331,7 @@ export function createWorld(
   function clean() {
     freeInstance(landscape)
     landscape.clear()
+    clock = undefined
     waitingForGround = false
     freeInstance(bridges)
     bridges.clear()
@@ -408,7 +427,10 @@ export function createWorld(
       root.scale.setScalar(focus ? 1.044 : 1)
       if (!label || (clay && !marked)) continue
       const w = clay
-        ? Math.min(width - 12, Math.max(80, site.title.length * 12 + 28 + (site.next ? 22 : 0) + (site.weakCount ? 32 : 0)))
+        ? Math.min(
+            width - 12,
+            Math.max(80, site.title.length * 12 + 28 + (site.next ? 22 : 0) + (site.weakCount ? 32 : 0)),
+          )
         : Math.min(width - 12, site.terrain ? 175 : 145, Math.max(84, extent * 1.08))
       const h = focus ? 50 : 34
       const anchorX = clay && width < 640 && site.title.length > 7 ? x - w * 0.33 : x
@@ -441,6 +463,7 @@ export function createWorld(
     host.dataset.phase = pending || flight || waitingForGround ? 'loading' : 'ready'
     host.dataset.pose = [controls.target.x, controls.target.z, camera.zoom].map((v) => v.toFixed(3)).join('/')
     host.dataset.frames = String(renderer.info.render.frame)
+    host.dataset.draws = String(renderer.info.render.calls)
     host.dataset.resources = [
       renderer.info.memory.geometries,
       renderer.info.memory.textures,
@@ -575,6 +598,8 @@ export function createWorld(
       id === query.get('map') &&
       sites.length === valley.anchors.length &&
       sites.every((site) => !site.terrain && clearings.has(site.id))
+    renderer.toneMapping = meadow && clay ? T.NeutralToneMapping : T.AgXToneMapping
+    renderer.toneMappingExposure = meadow && clay ? 0.87 : 1.31
     controls.minPolarAngle = clay ? 0.001 : 0.53
     if (clay) void loadGround(epoch)
     paths = clay ? [] : edges

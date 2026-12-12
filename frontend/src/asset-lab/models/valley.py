@@ -39,6 +39,8 @@ def water(y):
     return -3.8 + 1.34*sin(.69*y+.4) + .29*sin(1.16*y-.5)
 
 
+channel_profile = globals().get('channel_profile')
+
 def height(x,y):
     def hill(a,b,w,d):
         return exp(-((x-a)/w)**2-((y-b)/d)**2)
@@ -83,7 +85,7 @@ def height(x,y):
     z+=t*(smooth(.38,.63,q%1)-q%1)
     for cx,cy,a in clearings:
         z=a+(z-a)*smooth(1.22,3.36,hypot(x-cx,y-cy))
-    return z
+    return channel_profile(x,y,z,d,smooth) if channel_profile else z
 
 
 def coast():
@@ -258,8 +260,9 @@ shader=nodes.get('Principled BSDF')
 shader.inputs['Roughness'].default_value=.94
 mat.node_tree.links.new(node.outputs[0],shader.inputs['Base Color'])
 mesh.materials.append(mat)
-bpy.ops.export_scene.gltf(filepath=str(out/'valley.glb'),export_format='GLB',
-                          export_vertex_color='ACTIVE',export_animations=False,export_yup=True)
-(out/'valley.json').write_text(json.dumps(dict(anchors=[(x,z,y) for x,y,z in clearings],
-    faces=top_count,walkable=len(walk),eroded=len(safe),margin=.75*W,
-    reached=[reach(walk),reach(safe)]),indent=2)+'\n',encoding='utf8')
+if __name__ == '__main__':
+    bpy.ops.export_scene.gltf(filepath=str(out/'valley.glb'),export_format='GLB',
+                              export_vertex_color='ACTIVE',export_animations=False,export_yup=True)
+    (out/'valley.json').write_text(json.dumps(dict(anchors=[(x,z,y) for x,y,z in clearings],
+        faces=top_count,walkable=len(walk),eroded=len(safe),margin=.75*W,
+        reached=[reach(walk),reach(safe)]),indent=2)+'\n',encoding='utf8')
