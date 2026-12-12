@@ -79,3 +79,12 @@ F01–08 景观按前缘测量点装配，双岸桥仅限 A02，水源使用岛�
 ### UI-5.0 · 实际入口
 从仓库根目录运行 npm --prefix frontend run build，再用 .venv/Scripts/python scripts/start_dev.py --offline --backend-only --backend-port 5175。打开 http://127.0.0.1:5175/?project=binary-tree-traversal 。独立样例库放在 .data/atlas-preview，启动时不读取正常课程库或启用云模型。正常开发仍走 scripts/start_dev.py，可指定 --frontend-port 与 --backend-port。只用 --backend-only 时须在修改前端后重新构建。
 启动时先验端口，服务声明 atlas_version 和 atlas_example_id。显式有效课程链接优先，其次是上次课程、地图样例、原示例。实际核对新版四个分区、旧版服务提示和重复端口退出。后端 226 项离线通过，90 规则通过；前端构建通过（大包提示）。下一步仅做 UI-5.1 共享山谷灰模及地面连通审查。
+
+### UI-5.1 · 连续大陆灰模复核
+按 5.0 的离线启动命令运行，访问 http://127.0.0.1:5175/?project=binary-tree-traversal&terrain=clay&map=recursive-map 。可追加 &view=top 或 &view=back。追加 &markers=1 打开四个真实课程入口。默认课程未换地图。
+Blender 4.5 重建命令（从仓库根目录执行）
+```
+blender -b -t 4 --python-exit-code 1 -P frontend/src/asset-lab/models/valley.py -- frontend/src/asset-lab/models
+```
+单个封闭网格，4273 个上表面三角面，3028 个满足坡度要求，收缩 1.5 单位后保留 1133 个。收缩前后均 4/4 连通，非相邻三角面相交 0。浏览器中无道路、星晶或底座时仍可从目录进入学习。1440×900 和 390×844 浏览器模拟检查了四个落点，先序遍历可进入手记。
+下一步等待灰模实景审查。通过后做 5.2 地表、游径、溪岸和星晶接地，暂不扩充地标。

@@ -1,4 +1,7 @@
 import * as T from 'three'
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import valleyURL from '../asset-lab/models/valley.glb?url'
+import valley from '../asset-lab/models/valley.json'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { catalogue, freeInstance } from '../asset-lab/studio'
 import { animateScenery } from '../asset-lab/scenery'
@@ -74,6 +77,40 @@ export function createWorld(
   }
   scene.add(new T.HemisphereLight(0xe1edff, 0xb3cef4, 1.16))
   const lib = catalogue()
+  // UI-5.1 opt-in greybox. The regular atlas and its saved coordinates remain intact.
+  const query = new URLSearchParams(window.location.search)
+  const clayMode = query.get('terrain') === 'clay'
+  // Artist-authored clearings for this review only; a reordered lesson list
+  // must not swap the entrance clearing with the upper terrace.
+  const clearings = new Map(['traversal-pre', 'traversal-in', 'traversal-post', 'traversal-contour']
+    .map((id, index) => [id, valley.anchors[index]] as const))
+  const marked = query.get('markers') === '1'
+  const view = query.get('view')
+  const landscape = new T.Group()
+  scene.add(landscape)
+  let clay = false
+  let waitingForGround = false
+  async function loadGround(token: number) {
+    waitingForGround = true
+    try {
+      const { scene: model } = await new GLTFLoader().loadAsync(valleyURL)
+      model.traverse((o) => {
+        if (o instanceof T.Mesh) o.userData.unique = true
+      })
+      if (disposed || token !== epoch) {
+        freeInstance(model)
+        return
+      }
+      landscape.add(model)
+    } catch {
+      if (!disposed && token === epoch) fail('asset')
+    } finally {
+      if (token === epoch) {
+        waitingForGround = false
+        changed()
+      }
+    }
+  }
   const poses = new Map<string, CameraPose>()
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)')
   let width = 1,
@@ -179,6 +216,28 @@ export function createWorld(
       }, 86)
   }
   function home(): CameraPose {
+    if (clay) {
+      const overhead = view === 'top'
+      const reverse = view === 'back'
+      const fit = Math.max(
+        1,
+        Math.min((width - 32) / 29, (height - (width < 640 ? 175 : 155)) / (overhead ? 22 : 23)),
+      )
+      const mid = new T.Vector3(-0.4, 0, overhead ? -0.7 : reverse ? 1 : -1)
+      return {
+        target: mid,
+        eye: mid
+          .clone()
+          .add(
+            overhead
+              ? new T.Vector3(0, 112, 0.12)
+              : reverse
+                ? new T.Vector3(-38, 67, -82)
+                : new T.Vector3(15, 77, 85),
+          ),
+        zoom: fit / scale,
+      }
+    }
     const bounds = new T.Box3()
     for (const { root, site } of items) {
       const dx = site.terrain ? 5.15 : 2.4,
@@ -200,6 +259,10 @@ export function createWorld(
   }
   // Narrow screens use a two-column reading order without changing the saved world.
   function arrange() {
+    if (clay) {
+      items.forEach(({ root, site }) => root.position.fromArray(clearings.get(site.id)!))
+      return
+    }
     let row = 0,
       offset = 0
     for (const terrain of [true, false]) {
@@ -248,6 +311,9 @@ export function createWorld(
   const bridges = new T.Group()
   scene.add(bridges)
   function clean() {
+    freeInstance(landscape)
+    landscape.clear()
+    waitingForGround = false
     freeInstance(bridges)
     bridges.clear()
     for (const { root } of items) {
@@ -335,16 +401,19 @@ export function createWorld(
 
       if (!visible) continue
       const far = (width < 640 && items.length > 2) || extent < (item.quality ? 416 : 385)
-      if (!item.failed && item.quality !== far) {
+      if (!clay && !item.failed && item.quality !== far) {
         pending++
         if (!item.busy && items.filter((it) => it.busy).length < 4) void populate(item, far)
       }
       root.scale.setScalar(focus ? 1.044 : 1)
-      if (!label) continue
-      const w = Math.min(width - 12, site.terrain ? 175 : 145, Math.max(84, extent * 1.08))
+      if (!label || (clay && !marked)) continue
+      const w = clay
+        ? Math.min(width - 12, Math.max(80, site.title.length * 12 + 28 + (site.next ? 22 : 0) + (site.weakCount ? 32 : 0)))
+        : Math.min(width - 12, site.terrain ? 175 : 145, Math.max(84, extent * 1.08))
       const h = focus ? 50 : 34
-      const left = Math.max(6, Math.min(width - w - 6, x - w / 2))
-      const y = center + extent * (site.terrain ? 0.399 : 0.322)
+      const anchorX = clay && width < 640 && site.title.length > 7 ? x - w * 0.33 : x
+      const left = Math.max(6, Math.min(width - w - 6, anchorX - w / 2))
+      const y = clay ? center - h / 2 : center + extent * (site.terrain ? 0.399 : 0.322)
       const top = Math.max(4, Math.min(height - h - 6, y))
       if (
         !focus &&
@@ -369,7 +438,7 @@ export function createWorld(
     }
     for (const button of labels.values()) if (!shown.has(button)) button.hidden = true
     renderer.render(scene, camera)
-    host.dataset.phase = pending || flight ? 'loading' : 'ready'
+    host.dataset.phase = pending || flight || waitingForGround ? 'loading' : 'ready'
     host.dataset.pose = [controls.target.x, controls.target.z, camera.zoom].map((v) => v.toFixed(3)).join('/')
     host.dataset.frames = String(renderer.info.render.frame)
     host.dataset.resources = [
@@ -501,11 +570,18 @@ export function createWorld(
     if (!same) selected = null
     clean()
     ground = tone
-    paths = edges
+    clay =
+      clayMode &&
+      id === query.get('map') &&
+      sites.length === valley.anchors.length &&
+      sites.every((site) => !site.terrain && clearings.has(site.id))
+    controls.minPolarAngle = clay ? 0.001 : 0.53
+    if (clay) void loadGround(epoch)
+    paths = clay ? [] : edges
     for (const site of sites) {
       const root = new T.Group()
       root.position.set(site.x, 0, site.z)
-      if (!site.terrain) root.add(shelf(site, tone))
+      if (!clay && !site.terrain) root.add(shelf(site, tone))
       scene.add(root)
       const item = { site, root }
       items.push(item)

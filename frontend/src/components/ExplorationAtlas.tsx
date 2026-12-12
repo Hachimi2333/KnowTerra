@@ -211,7 +211,12 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
     : (rawAtlas?.version ?? atlasVersion) !== 'atlas-1' ? '地图版本不兼容，已切换到经典地图。'
     : '课程缺少完整的地形配方，已切换到经典地图。'
   const Atlas3DCanvas = world ? WorldCanvas : ClassicCanvas
-  const [path, setPath] = useState([root])
+  const [path, setPath] = useState(() => {
+    const params = new URLSearchParams(window.location.search)
+    const child = world && project.id === 'binary-tree-traversal' && params.get('terrain') === 'clay'
+      && root.children.find(m => m.id === params.get('map'))
+    return child ? [root, child] : [root]
+  })
   const current = path[path.length - 1]
   const currentKit = atlas?.islands[atlas.by_map[current.id]]?.choices
   const continentBiomes = useMemo(() => assignAtlasBiomes(project.id, root.children.map(map => map.id)),
