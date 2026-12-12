@@ -2,6 +2,7 @@ import { ShapeUtils, Vector2 } from 'three'
 import { Parts, seeded, tau, type Point } from './parts'
 import type { ShapeId } from './recipe'
 
+import { coasts, anchor } from './coasts'
 type Loop = Vector2[]
 type Island = { rim: Loop; hole?: Loop; center: Vector2 }
 type Terrain = { plots: Island[]; anchor: Point; radius: number }
@@ -34,6 +35,15 @@ function footprint(id: ShapeId): Terrain {
       ],
       anchor: [-1.94, 0, -0.35],
       radius: 1.37,
+    }
+  if (id !== 'A01')
+    return {
+      plots: coasts[id].islands.map(({ rings, keel }) => ({
+        rim: rings[0].map(([x, z]) => v(x, z)),
+        center: v(keel[0], keel[1]),
+      })),
+      anchor: anchor(id),
+      radius: 1.3,
     }
   // Both horns turn back towards the viewer around a deep, open cove.
   const rim = [

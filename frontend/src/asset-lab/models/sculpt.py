@@ -3,6 +3,7 @@
 Coordinates below are right, towards the viewer, up.  Convert to Blender at
 mesh creation. Keep layers independently editable in the native gallery.
 """
+import json
 import bpy
 import bmesh
 import sys
@@ -224,6 +225,31 @@ def landforms(code):
         return [([oval(-2,0,2.26,2.32,35)],(-2,0),1),([oval(2.69,-.1,1.61,1.87,27)],(2.69,-.1),.78)]
     if code=='A03':
         return [([oval(0,0,4,3.27,52),oval(.95,.17,1.29,1.49,30,.02)],(-1.8,-.24),1)]
+    if code=='A04':
+        # Long windward ridge with a raised tail in plan.
+        return [([[V((4.55*sin(t),1.68*cos(t)-.69*sin(t)*sin(t)+.29*sin(t*3)))
+                   for t in (tau*j/52 for j in range(52))]],(-.45,0),1)]
+    if code=='A05':
+        return [([[V((sin(t)*3.56*(1+.23*cos(3*t)),cos(t)*2.82*(1+.24*cos(3*t))))
+                   for t in (tau*j/54 for j in range(54))]],(0,0),1)]
+    if code=='A06':
+        return [([oval(-1.35,.12,2.72,2.52,38)],(-1.35,.12),1),
+                ([oval(2.75,-1.48,1.12,1.07,18)],(2.75,-1.48),.46),
+                ([oval(2.41,1.09,.67,.86,15)],(2.41,1.09),.35),
+                ([oval(3.81,.53,.38,.39,11)],(3.81,.53),.23)]
+    if code=='A07':
+        corners=[(-3.7,2),(-3.7,-1.55),(-1.3,-1.55),(-1.3,-2.78),(1.47,-2.78),
+                 (1.47,-1.78),(3.71,-1.78),(3.71,.69),(1.58,.69),(1.58,1.93),
+                 (-.6,1.93),(-.6,2.87),(-2.1,2.87),(-2.1,2)]
+        rim=[]
+        for i,b in enumerate(corners):
+            a=V(corners[i-1])
+            count=max(2,round((a-V(b)).length/.52))
+            rim.extend(a.lerp(V(b),j/count) for j in range(count))
+        return [([rim],(-1.95,.06),1)]
+    if code=='A08':
+        return [([[V((sin(t)*3.54*(1+.208*cos(6*t)),cos(t)*3*(1+.208*cos(6*t))))
+                   for t in (tau*j/72 for j in range(72))]],(0,0),1)]
     pts=[(-4,.06),(-3.82,-.93),(-3.55,-1.61),(-3.15,-1.98),(-2.79,-2.48),(-1.94,-2.89),
          (-1.12,-2.86),(-.29,-3.05),(.43,-2.91),(1.35,-2.64),(1.93,-2.53),(2.6,-2.16),
          (3.25,-1.46),(3.56,-1.18),(3.92,-.17),(3.68,.85),(3.38,1.47),(2.74,2.02),
@@ -367,10 +393,16 @@ def wilds(rings,anchor,code):
                 puff(pos+Z*.13,(.058,.058,.06),pick(['ff7a3f','fff1c4','ffcb36','f65346']))
 
 def terrain(code):
-    anchor=V({'A01':(-1.33,-1.04),'A02':(-1.98,-.17),'A03':(-1.94,-.35)}[code])
+    anchor=V({'A01':(-1.33,-1.04),'A02':(-1.98,-.17),'A03':(-1.94,-.35),
+              'A04':(-.45,0),'A05':(-.74,-.38),'A06':(-1.35,.12),
+              'A07':(-1.95,.06),'A08':(-.78,-.25)}[code])
+    sockets=[]
+    islands=[]
     for index,(rings,keel,scale) in enumerate(landforms(code)):
         if not index: assert gap(anchor,rings)>1.26
         root=V(keel)
+        islands.append(dict(rings=[[[round(v,4) for v in p] for p in r] for r in rings],
+                            keel=keel,scale=scale))
         layer('Escarpment • strata')
         # Constrained triangulation carves a continuous underside; identical boundary
         # vertices are reused for the cliff skirt, top cap and inner shaft.
@@ -418,6 +450,7 @@ def terrain(code):
             col=pick(['495775','595476','373f60','586083','655774','625270'])
             dist=(root-p).length
             h=min(r*U(1.49,2.2),(.25+.74*max(0,dist-.44))*scale)
+            sockets.append([round(t,4) for t in (*hit,r,h,index)])
             rock(hit+Z*min(.19,h*.35),r,h,col,V((*(root-p),0))*.07)
             if .54<d<1.16 and dist>1.29 and j%7==0 and all((p-k).length>2.33 for k in tips):
                 tips.append(p)
@@ -464,6 +497,9 @@ def terrain(code):
                 if i:
                     for dz,c in [(-.06,beam),(.32,honey)]:
                         rod(deck(i-1,sign*.355,dz),q+Z*dz,.023 if dz>0 else .046,c)
+
+    (out/(code+'.json')).write_text(json.dumps(dict(anchor=list(anchor),islands=islands,sockets=sockets),
+                                               separators=(',',':')),encoding='utf8')
 
 def arcstone(r,a,z,w,h,d,c):
     box(pol(a,r,z),(w,d,h),c,a,.013)
@@ -769,7 +805,7 @@ def bake(objects):
             col=layer_data[v.index]
             col.color=(*[c*a for c in col.color[:3]],1)
 
-for idx,code in enumerate(args[1:] or ['A01','A02','A03','D01','D02','K01']):
+for idx,code in enumerate(args[1:] or [f'A{i:02}' for i in range(1,9)]+['D01','D02','K01']):
     print('Sculpting',code,flush=True)
     collection=bpy.data.collections.new(code)
     bpy.context.scene.collection.children.link(collection)
@@ -788,8 +824,21 @@ for idx,code in enumerate(args[1:] or ['A01','A02','A03','D01','D02','K01']):
     bpy.ops.export_scene.gltf(filepath=str(out/(code+'.glb')),export_format='GLB',
         use_selection=True,export_materials='EXPORT',export_vertex_color='ACTIVE',
         export_animations=False,export_cameras=False,export_lights=False,export_yup=True)
+    # Export a separate low-detail mesh, leaving the editable originals intact.
+    if code.startswith(('A','D')):
+        for o in objects:
+            if o.name.startswith(('Escarpment','Bridge','Trail','Meadow','Keel • aquamarine')):continue
+            m=o.modifiers.new('Distance','DECIMATE')
+            m.ratio=.24 if o.name.startswith(('Cliffs','Keel','Canopy','Garden')) else .36
+        bpy.ops.export_scene.gltf(filepath=str(out/(code+'-far.glb')),export_format='GLB',
+            export_apply=True,use_selection=True,export_materials='EXPORT',export_vertex_color='ACTIVE',
+            export_animations=False,export_cameras=False,export_lights=False,export_yup=True)
+        for o in objects:o.modifiers.clear()
     print('EXPORTED',code,sum(len(o.data.vertices) for o in objects),'vertices',flush=True)
-    for o in objects:o.location+=V((((idx%3)-1)*10,5 if idx<3 else -4,0))
+    for o in objects:o.location+=V((((idx%3)-1)*10,5-9*(idx//3),0))
+if all((out/f'A{i:02}.json').exists() for i in range(1,9)):
+    coasts={f'A{i:02}':json.loads((out/f'A{i:02}.json').read_text()) for i in range(1,9)}
+    (out/'coasts.json').write_text(json.dumps(coasts,sort_keys=True,separators=(',',':'))+'\n',encoding='utf8')
 for area in bpy.context.screen.areas:
     if area.type=='VIEW_3D':
         area.spaces.active.overlay.show_overlays=False
