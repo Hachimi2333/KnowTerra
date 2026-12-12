@@ -139,8 +139,8 @@ export const Atlas3DCanvas = forwardRef<Atlas3DCanvasHandle, Atlas3DCanvasProps>
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 z-10 transition-opacity duration-350 ease-out"
         style={{
-          opacity: veil ? 0.55 : 0,
-          background: `radial-gradient(circle at 50% 48%, ${atlasBiomes[biome].coast}55 0%, ${atlasBiomes[biome].fog}cc 55%, rgba(4,9,18,0.85) 100%)`,
+          opacity: veil ? 0.52 : 0,
+          background: `radial-gradient(circle at 50% 48%, rgba(255,240,210,0.48) 0%, ${atlasBiomes[biome].coast}66 48%, rgba(20,52,88,0.68) 100%)`,
           backdropFilter: veil ? 'blur(6px)' : 'none',
         }}
       />

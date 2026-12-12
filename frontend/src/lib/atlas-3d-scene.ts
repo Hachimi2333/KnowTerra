@@ -37,23 +37,74 @@ export interface ProjectedLabel {
 }
 
 interface BiomeSkyPalette {
-  skyA: number
-  skyB: number
-  accent: number
+  zenith: number
+  midSky: number
+  horizon: number
+  nadir: number
+  sunColor: number
   cloudA: number
   cloudB: number
 }
 
+// Teyvat Dawn / Golden-Hour luminous atmospheric palettes per biome
 const SKY_PALETTES: Record<AtlasBiome, BiomeSkyPalette> = {
-  anemo: { skyA: 0x06131c, skyB: 0x103c42, accent: 0x4fd1c5, cloudA: 0x0c2e36, cloudB: 0x2dd4bf },
-  geo: { skyA: 0x110b06, skyB: 0x3b230d, accent: 0xeab354, cloudA: 0x2b190b, cloudB: 0xd99b38 },
-  electro: { skyA: 0x090616, skyB: 0x2a1452, accent: 0xa78bfa, cloudA: 0x1f103d, cloudB: 0x8b6fd9 },
-  hydro: { skyA: 0x050e1c, skyB: 0x0e345c, accent: 0x67c4ed, cloudA: 0x0a2542, cloudB: 0x38bdf8 },
-  pyro: { skyA: 0x13070b, skyB: 0x421320, accent: 0xe3814f, cloudA: 0x300e18, cloudB: 0xd96b38 },
-  astral: { skyA: 0x060b16, skyB: 0x162745, accent: 0x8fbce6, cloudA: 0x0f1f38, cloudB: 0x5c8fd6 },
+  anemo: {
+    zenith: 0x164e78,
+    midSky: 0x3b8eb5,
+    horizon: 0xf4cfa0,
+    nadir: 0x1a4a63,
+    sunColor: 0xfff0c8,
+    cloudA: 0x2c6f8c,
+    cloudB: 0xfbe5c0,
+  },
+  geo: {
+    zenith: 0x234470,
+    midSky: 0x5c85ad,
+    horizon: 0xf7c582,
+    nadir: 0x2a3d59,
+    sunColor: 0xffe4a8,
+    cloudA: 0x4b6482,
+    cloudB: 0xffdfa8,
+  },
+  electro: {
+    zenith: 0x252d6b,
+    midSky: 0x585ca6,
+    horizon: 0xebb8b2,
+    nadir: 0x212754,
+    sunColor: 0xffe2d6,
+    cloudA: 0x3e4178,
+    cloudB: 0xf5d0cc,
+  },
+  hydro: {
+    zenith: 0x12487f,
+    midSky: 0x3689c4,
+    horizon: 0xecd9b2,
+    nadir: 0x143e69,
+    sunColor: 0xfff5d6,
+    cloudA: 0x246599,
+    cloudB: 0xf7ecd2,
+  },
+  pyro: {
+    zenith: 0x2d3566,
+    midSky: 0x6e6494,
+    horizon: 0xf7b07e,
+    nadir: 0x2e294a,
+    sunColor: 0xffd7a3,
+    cloudA: 0x57486e,
+    cloudB: 0xffcfa3,
+  },
+  astral: {
+    zenith: 0x183f73,
+    midSky: 0x3d7fb8,
+    horizon: 0xf2cca0,
+    nadir: 0x1a3860,
+    sunColor: 0xffefc9,
+    cloudA: 0x2b5d8f,
+    cloudB: 0xfbe3be,
+  },
 }
 
-const NEBULA_VERT = /* glsl */ `
+const TEYVAT_SKY_VERT = /* glsl */ `
   varying vec3 vDir;
   void main() {
     vDir = normalize(position);
@@ -61,11 +112,14 @@ const NEBULA_VERT = /* glsl */ `
   }
 `
 
-const NEBULA_FRAG = /* glsl */ `
+const TEYVAT_SKY_FRAG = /* glsl */ `
   uniform float uTime;
-  uniform vec3 uColorA;
-  uniform vec3 uColorB;
-  uniform vec3 uAccent;
+  uniform vec3 uZenith;
+  uniform vec3 uMidSky;
+  uniform vec3 uHorizon;
+  uniform vec3 uNadir;
+  uniform vec3 uSunColor;
+  uniform vec3 uSunDir;
   varying vec3 vDir;
 
   float hash(vec3 p) {
@@ -87,26 +141,57 @@ const NEBULA_FRAG = /* glsl */ `
     );
   }
 
-  float fbm(vec3 p) {
+  float fbm3(vec3 p) {
     float v = 0.0;
-    float a = 0.56;
-    for (int i = 0; i < 2; i++) {
+    float a = 0.54;
+    for (int i = 0; i < 3; i++) {
       v += a * noise(p);
-      p = p * 2.1 + vec3(0.13, -0.09, 0.17);
-      a *= 0.46;
+      p = p * 2.06 + vec3(0.17, -0.11, 0.23);
+      a *= 0.48;
     }
     return v;
   }
 
   void main() {
     vec3 d = normalize(vDir);
-    float band = exp(-abs(d.y * 2.0 + sin(d.x * 2.2 + d.z * 1.7) * 0.32) * 2.0);
-    float n1 = fbm(d * 3.0 + vec3(uTime * 0.01, 0.0, -uTime * 0.007));
-    float nebula = smoothstep(0.28, 0.82, n1) * (0.35 + band * 0.85);
-    float core = smoothstep(0.56, 0.88, n1) * band;
-    vec3 col = mix(uColorA, uColorB, nebula * 0.8);
-    col += uAccent * core * 0.24;
-    gl_FragColor = vec4(col, 1.0);
+    vec3 sun = normalize(uSunDir);
+    float y = d.y;
+
+    // 1. Painterly 4-zone vertical atmospheric gradient (calibrated for 48-deg aerial camera)
+    // Smoothly shifts from luminous ocean-azure nadir -> warm golden-peach horizon -> airy midSky -> cerulean zenith
+    vec3 lowerCol = mix(uNadir, mix(uMidSky, uHorizon, 0.58), smoothstep(-0.82, -0.14, y));
+    vec3 upperCol = mix(uMidSky, uZenith, smoothstep(0.06, 0.68, y));
+    vec3 sky = mix(lowerCol, upperCol, smoothstep(-0.18, 0.18, y));
+
+    // Warm golden-hour horizon bloom band (sits right at the upper horizon when viewing islands)
+    float horizonBand = exp(-pow((y + 0.05) * 4.2, 2.0));
+    sky = mix(sky, uHorizon, horizonBand * 0.72);
+
+    // 2. Directional sun scattering & golden-hour atmospheric halo
+    float sunDot = max(dot(d, sun), 0.0);
+    float sunHalo = pow(sunDot, 5.0) * 0.36 + pow(sunDot, 28.0) * 0.42;
+    float sunDisk = smoothstep(0.9965, 0.9992, sunDot) * 0.85;
+    sky += uSunColor * (sunHalo * (0.45 + horizonBand * 0.75) + sunDisk);
+
+    // 3. High-altitude painted cirrus & distant cloud-bank veil
+    vec3 cirrusPos = vec3(d.x * 2.6, d.y * 6.5, d.z * 2.6) + vec3(uTime * 0.008, 0.0, -uTime * 0.005);
+    float cirrusN = fbm3(cirrusPos);
+    float cirrusMask = smoothstep(0.46, 0.82, cirrusN) * smoothstep(-0.34, -0.02, y) * (1.0 - smoothstep(0.18, 0.62, y));
+    vec3 cirrusTint = mix(mix(uMidSky, vec3(0.96, 0.97, 1.0), 0.55), uSunColor, 0.38 + pow(sunDot, 3.0) * 0.45);
+    sky = mix(sky, cirrusTint, cirrusMask * 0.46);
+
+    // 4. Lower-hemisphere sunlit cloud-abyss depth (eliminates flat void beneath islands)
+    vec3 abyssPos = vec3(d.x * 3.4, d.y * 2.2, d.z * 3.4) + vec3(-uTime * 0.006, 0.0, uTime * 0.005);
+    float abyssN = fbm3(abyssPos);
+    float abyssMask = smoothstep(-0.10, -0.58, y);
+    vec3 abyssHighlight = mix(uMidSky, uHorizon, 0.22 + pow(sunDot, 2.0) * 0.25);
+    sky = mix(sky, abyssHighlight, smoothstep(0.42, 0.84, abyssN) * abyssMask * 0.30);
+
+    // 5. Subtle sky-ribbon glow (soft dawn light-veil sweeping across upper sky)
+    float ribbon = exp(-abs(d.y * 3.2 - sin(d.x * 2.4 + d.z * 1.8) * 0.28 - 0.16) * 4.5);
+    sky += mix(uHorizon, uSunColor, 0.5) * ribbon * smoothstep(0.38, 0.80, cirrusN) * 0.14;
+
+    gl_FragColor = vec4(sky, 1.0);
   }
 `
 
@@ -250,6 +335,49 @@ function createSoftBeaconTexture(): THREE.CanvasTexture {
   return tex
 }
 
+function createCrescentMoonTexture(size = 256): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas')
+  canvas.width = size
+  canvas.height = size
+  const ctx = canvas.getContext('2d')!
+  const cx = size / 2
+  const cy = size / 2
+  const r = size * 0.24
+
+  // Soft outer atmospheric halo
+  const halo = ctx.createRadialGradient(cx, cy, r * 0.4, cx, cy, size * 0.48)
+  halo.addColorStop(0, 'rgba(255, 246, 224, 0.34)')
+  halo.addColorStop(0.5, 'rgba(195, 228, 255, 0.12)')
+  halo.addColorStop(1, 'rgba(195, 228, 255, 0)')
+  ctx.fillStyle = halo
+  ctx.fillRect(0, 0, size, size)
+
+  // Crescent body drawn on an offscreen canvas so shadow cutout is razor-clean
+  const moonCanvas = document.createElement('canvas')
+  moonCanvas.width = size
+  moonCanvas.height = size
+  const mctx = moonCanvas.getContext('2d')!
+  const diskGrad = mctx.createRadialGradient(cx - r * 0.3, cy - r * 0.25, r * 0.1, cx, cy, r)
+  diskGrad.addColorStop(0, 'rgba(255, 252, 240, 0.96)')
+  diskGrad.addColorStop(0.7, 'rgba(235, 244, 255, 0.85)')
+  diskGrad.addColorStop(1, 'rgba(198, 224, 252, 0.72)')
+  mctx.fillStyle = diskGrad
+  mctx.beginPath()
+  mctx.arc(cx, cy, r, 0, Math.PI * 2)
+  mctx.fill()
+
+  mctx.globalCompositeOperation = 'destination-out'
+  mctx.beginPath()
+  mctx.arc(cx + r * 0.44, cy - r * 0.22, r * 0.88, 0, Math.PI * 2)
+  mctx.fill()
+
+  ctx.drawImage(moonCanvas, 0, 0)
+
+  const tex = new THREE.CanvasTexture(canvas)
+  tex.needsUpdate = true
+  return tex
+}
+
 interface SiteObjectRecord {
   input: Atlas3DSiteInput
   root: THREE.Group
@@ -291,6 +419,9 @@ export class Atlas3DEngine {
   private edgesGroup = new THREE.Group()
   private stardustPoints: THREE.Points | null = null
   private deepStars: THREE.Points | null = null
+  private celestiaGroup: THREE.Group | null = null
+  private celestiaRings: THREE.Mesh[] = []
+  private celestiaShards: { mesh: THREE.Mesh; baseY: number; phase: number; speed: number }[] = []
 
   private siteRecords = new Map<string, SiteObjectRecord>()
   private edgeRecords: EdgeObjectRecord[] = []
@@ -307,16 +438,20 @@ export class Atlas3DEngine {
   private defaultPan = new THREE.Vector3(0, 0, 0)
   private defaultDistance = 22
 
-  private skyACurrent = new THREE.Color(0x060b16)
-  private skyATarget = new THREE.Color(0x060b16)
-  private skyBCurrent = new THREE.Color(0x162745)
-  private skyBTarget = new THREE.Color(0x162745)
-  private accentCurrent = new THREE.Color(0x8fbce6)
-  private accentTarget = new THREE.Color(0x8fbce6)
-  private cloudACurrent = new THREE.Color(0x0f1f38)
-  private cloudATarget = new THREE.Color(0x0f1f38)
-  private cloudBCurrent = new THREE.Color(0x5c8fd6)
-  private cloudBTarget = new THREE.Color(0x5c8fd6)
+  private skyZenithCurrent = new THREE.Color(SKY_PALETTES.astral.zenith)
+  private skyZenithTarget = new THREE.Color(SKY_PALETTES.astral.zenith)
+  private skyMidCurrent = new THREE.Color(SKY_PALETTES.astral.midSky)
+  private skyMidTarget = new THREE.Color(SKY_PALETTES.astral.midSky)
+  private skyHorizonCurrent = new THREE.Color(SKY_PALETTES.astral.horizon)
+  private skyHorizonTarget = new THREE.Color(SKY_PALETTES.astral.horizon)
+  private skyNadirCurrent = new THREE.Color(SKY_PALETTES.astral.nadir)
+  private skyNadirTarget = new THREE.Color(SKY_PALETTES.astral.nadir)
+  private sunColorCurrent = new THREE.Color(SKY_PALETTES.astral.sunColor)
+  private sunColorTarget = new THREE.Color(SKY_PALETTES.astral.sunColor)
+  private cloudACurrent = new THREE.Color(SKY_PALETTES.astral.cloudA)
+  private cloudATarget = new THREE.Color(SKY_PALETTES.astral.cloudA)
+  private cloudBCurrent = new THREE.Color(SKY_PALETTES.astral.cloudB)
+  private cloudBTarget = new THREE.Color(SKY_PALETTES.astral.cloudB)
 
   private raycaster = new THREE.Raycaster()
   private pointer = new THREE.Vector2(-99, -99)
@@ -365,7 +500,7 @@ export class Atlas3DEngine {
     this.renderer.setSize(width, height)
     this.renderer.outputColorSpace = THREE.SRGBColorSpace
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
-    this.renderer.toneMappingExposure = 1.08
+    this.renderer.toneMappingExposure = 1.04
     this.renderer.domElement.style.display = 'block'
     this.renderer.domElement.style.width = '100%'
     this.renderer.domElement.style.height = '100%'
@@ -377,29 +512,32 @@ export class Atlas3DEngine {
     this.cloudTex = createRadialGlowTexture(128, 0.45, 0.14)
     this.beaconTex = createSoftBeaconTexture()
 
-    // Balanced studio lighting (rich terrain contrast, never harsh)
-    this.scene.add(new THREE.HemisphereLight(0xbcd4f5, 0x162033, 0.92))
-    const keyLight = new THREE.DirectionalLight(0xfff1d6, 1.35)
-    keyLight.position.set(16, 26, 15)
+    // Golden-hour Teyvat lighting (warm key sunlight + luminous sky hemisphere + cool azure rim)
+    this.scene.add(new THREE.HemisphereLight(0xdceeff, 0x3f5e80, 1.05))
+    const keyLight = new THREE.DirectionalLight(0xffecd0, 1.45)
+    keyLight.position.set(18, 24, -18)
     this.scene.add(keyLight)
-    const rimLight = new THREE.DirectionalLight(0x6fa8e8, 0.65)
-    rimLight.position.set(-18, 12, -16)
+    const rimLight = new THREE.DirectionalLight(0x82c8ff, 0.72)
+    rimLight.position.set(-18, 12, 16)
     this.scene.add(rimLight)
 
-    // 1. 360° GLSL Nebula Skybox
+    // Layer 1: 360° Teyvat Dawn / Golden-Hour Atmospheric Sky Dome
     this.nebulaMat = new THREE.ShaderMaterial({
-      vertexShader: NEBULA_VERT,
-      fragmentShader: NEBULA_FRAG,
+      vertexShader: TEYVAT_SKY_VERT,
+      fragmentShader: TEYVAT_SKY_FRAG,
       side: THREE.BackSide,
       depthWrite: false,
       uniforms: {
         uTime: { value: 0 },
-        uColorA: { value: this.skyACurrent.clone() },
-        uColorB: { value: this.skyBCurrent.clone() },
-        uAccent: { value: this.accentCurrent.clone() },
+        uZenith: { value: this.skyZenithCurrent.clone() },
+        uMidSky: { value: this.skyMidCurrent.clone() },
+        uHorizon: { value: this.skyHorizonCurrent.clone() },
+        uNadir: { value: this.skyNadirCurrent.clone() },
+        uSunColor: { value: this.sunColorCurrent.clone() },
+        uSunDir: { value: new THREE.Vector3(0.56, 0.14, -0.82).normalize() },
       },
     })
-    this.scene.add(new THREE.Mesh(new THREE.SphereGeometry(170, 40, 28), this.nebulaMat))
+    this.scene.add(new THREE.Mesh(new THREE.SphereGeometry(180, 48, 32), this.nebulaMat))
 
     // 2. Smooth Radial-Faded Cloud Sea (ZERO horizon seam)
     this.cloudSeaMat = new THREE.ShaderMaterial({
@@ -419,6 +557,7 @@ export class Atlas3DEngine {
     cloudPlane.position.y = -4.2
     this.scene.add(cloudPlane)
 
+    this.buildCelestialLandmarks()
     this.buildStarsAndDust()
     this.scene.add(this.edgesGroup)
     this.scene.add(this.sitesGroup)
@@ -428,6 +567,148 @@ export class Atlas3DEngine {
     this.resizeObserver.observe(container)
 
     this.animate()
+  }
+
+  private buildCelestialLandmarks() {
+    // Layer 2: Distant Celestia Sky-Citadel (upper-left golden-hour anchor) + Pale Crescent Moon
+    const citadel = new THREE.Group()
+    citadel.position.set(-46, 8.5, -86)
+    citadel.scale.setScalar(1.18)
+
+    // Aerial-perspective sunlit silhouette materials (soft blue-lavender mist + warm ivory rim)
+    const rockMat = new THREE.MeshStandardMaterial({
+      color: 0x6f8fb5,
+      emissive: 0x3b5878,
+      emissiveIntensity: 0.42,
+      roughness: 0.84,
+      metalness: 0.08,
+      transparent: true,
+      opacity: 0.86,
+      flatShading: true,
+    })
+    const marbleMat = new THREE.MeshStandardMaterial({
+      color: 0xe8edf7,
+      emissive: 0xffe4b8,
+      emissiveIntensity: 0.28,
+      roughness: 0.62,
+      metalness: 0.14,
+      transparent: true,
+      opacity: 0.88,
+    })
+    const goldRingMat = new THREE.MeshBasicMaterial({
+      color: 0xffe2a8,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    })
+
+    // 1. Inverted tapered sky-island cliff base
+    const mainBase = new THREE.Mesh(new THREE.ConeGeometry(7.6, 11.5, 10), rockMat)
+    mainBase.rotation.x = Math.PI
+    mainBase.position.y = -5.6
+    citadel.add(mainBase)
+
+    const upperDeck = new THREE.Mesh(new THREE.CylinderGeometry(8.1, 7.2, 1.3, 12), marbleMat)
+    upperDeck.position.y = 0.6
+    citadel.add(upperDeck)
+
+    const innerTier = new THREE.Mesh(new THREE.CylinderGeometry(5.3, 6.2, 1.8, 12), marbleMat)
+    innerTier.position.y = 2.0
+    citadel.add(innerTier)
+
+    // 2. Central cathedral spire + flanking sanctuary towers
+    const spireBody = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 2.3, 9.5, 8), marbleMat)
+    spireBody.position.y = 7.4
+    citadel.add(spireBody)
+
+    const spireTip = new THREE.Mesh(new THREE.ConeGeometry(1.15, 5.2, 8), marbleMat)
+    spireTip.position.y = 14.7
+    citadel.add(spireTip)
+
+    const towerConfigs: [number, number, number, number][] = [
+      [-4.2, 1.4, 5.6, 0.72],
+      [4.0, -1.6, 6.4, 0.78],
+      [-2.1, -3.5, 4.4, 0.56],
+      [2.5, 3.2, 4.2, 0.54],
+    ]
+    for (const [tx, tz, th, tr] of towerConfigs) {
+      const tower = new THREE.Mesh(new THREE.CylinderGeometry(tr * 0.75, tr, th, 8), marbleMat)
+      tower.position.set(tx, 1.2 + th / 2, tz)
+      citadel.add(tower)
+      const cap = new THREE.Mesh(new THREE.ConeGeometry(tr * 0.9, th * 0.42, 8), marbleMat)
+      cap.position.set(tx, 1.2 + th + th * 0.21, tz)
+      citadel.add(cap)
+    }
+
+    // 3. Delicate flying-buttress halo arches + slow-rotating celestial rings
+    const outerRing = new THREE.Mesh(new THREE.TorusGeometry(11.6, 0.14, 10, 72), goldRingMat)
+    outerRing.rotation.set(Math.PI * 0.42, 0.22, 0.18)
+    outerRing.position.y = 4.6
+    citadel.add(outerRing)
+    this.celestiaRings.push(outerRing)
+
+    const innerRing = new THREE.Mesh(new THREE.TorusGeometry(7.2, 0.11, 8, 56), goldRingMat.clone())
+    ;(innerRing.material as THREE.MeshBasicMaterial).opacity = 0.52
+    innerRing.rotation.set(Math.PI * 0.55, -0.35, -0.22)
+    innerRing.position.y = 9.2
+    citadel.add(innerRing)
+    this.celestiaRings.push(innerRing)
+
+    // 4. Satellite floating rock shards orbiting the citadel
+    const shardSpecs: [number, number, number, number][] = [
+      [-11.8, -1.2, 3.2, 1.5],
+      [11.4, 1.6, -2.5, 1.7],
+      [7.8, -4.6, 6.2, 1.15],
+      [-8.5, -5.8, -5.0, 1.25],
+    ]
+    shardSpecs.forEach(([sx, sy, sz, sc], idx) => {
+      const shard = new THREE.Mesh(new THREE.OctahedronGeometry(sc, 0), rockMat)
+      shard.scale.set(1.0, 1.45, 0.85)
+      shard.position.set(sx, sy, sz)
+      citadel.add(shard)
+      this.celestiaShards.push({ mesh: shard, baseY: sy, phase: idx * 1.6, speed: 0.45 + idx * 0.12 })
+    })
+
+    // 5. Soft backlit golden-hour aura + cloud collar around the island base
+    const auraSprite = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: this.haloTex,
+      color: 0xffe9bf,
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }))
+    auraSprite.position.set(0, 5.5, -2.0)
+    auraSprite.scale.set(42, 34, 1)
+    citadel.add(auraSprite)
+
+    const collarCloud = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: this.cloudTex,
+      color: 0xf7e6cc,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    }))
+    collarCloud.position.set(0, -4.2, 1.2)
+    collarCloud.scale.set(30, 10.5, 1)
+    citadel.add(collarCloud)
+
+    this.celestiaGroup = citadel
+    this.scene.add(citadel)
+
+    // Opposite-sky pale crescent moon (gives poetic focal point when orbiting 180°)
+    const moonTex = createCrescentMoonTexture(256)
+    const moon = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: moonTex,
+      transparent: true,
+      opacity: 0.86,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }))
+    moon.position.set(54, 24, 78)
+    moon.scale.set(18, 18, 1)
+    this.scene.add(moon)
   }
 
   private buildStarsAndDust() {
@@ -498,9 +779,11 @@ export class Atlas3DEngine {
   ) {
     this.transitioning = false
     const pal = SKY_PALETTES[biome]
-    this.skyATarget.setHex(pal.skyA)
-    this.skyBTarget.setHex(pal.skyB)
-    this.accentTarget.setHex(pal.accent)
+    this.skyZenithTarget.setHex(pal.zenith)
+    this.skyMidTarget.setHex(pal.midSky)
+    this.skyHorizonTarget.setHex(pal.horizon)
+    this.skyNadirTarget.setHex(pal.nadir)
+    this.sunColorTarget.setHex(pal.sunColor)
     this.cloudATarget.setHex(pal.cloudA)
     this.cloudBTarget.setHex(pal.cloudB)
 
@@ -1044,22 +1327,36 @@ export class Atlas3DEngine {
     this.camera.lookAt(this.panCurrent)
 
     const colorDamp = 1 - Math.exp(-3.2 * dt)
-    this.skyACurrent.lerp(this.skyATarget, colorDamp)
-    this.skyBCurrent.lerp(this.skyBTarget, colorDamp)
-    this.accentCurrent.lerp(this.accentTarget, colorDamp)
+    this.skyZenithCurrent.lerp(this.skyZenithTarget, colorDamp)
+    this.skyMidCurrent.lerp(this.skyMidTarget, colorDamp)
+    this.skyHorizonCurrent.lerp(this.skyHorizonTarget, colorDamp)
+    this.skyNadirCurrent.lerp(this.skyNadirTarget, colorDamp)
+    this.sunColorCurrent.lerp(this.sunColorTarget, colorDamp)
     this.cloudACurrent.lerp(this.cloudATarget, colorDamp)
     this.cloudBCurrent.lerp(this.cloudBTarget, colorDamp)
 
     this.nebulaMat.uniforms.uTime.value = this.reducedMotion ? 0 : t
-    this.nebulaMat.uniforms.uColorA.value.copy(this.skyACurrent)
-    this.nebulaMat.uniforms.uColorB.value.copy(this.skyBCurrent)
-    this.nebulaMat.uniforms.uAccent.value.copy(this.accentCurrent)
+    this.nebulaMat.uniforms.uZenith.value.copy(this.skyZenithCurrent)
+    this.nebulaMat.uniforms.uMidSky.value.copy(this.skyMidCurrent)
+    this.nebulaMat.uniforms.uHorizon.value.copy(this.skyHorizonCurrent)
+    this.nebulaMat.uniforms.uNadir.value.copy(this.skyNadirCurrent)
+    this.nebulaMat.uniforms.uSunColor.value.copy(this.sunColorCurrent)
 
     this.cloudSeaMat.uniforms.uTime.value = this.reducedMotion ? 0 : t
     this.cloudSeaMat.uniforms.uCloudA.value.copy(this.cloudACurrent)
     this.cloudSeaMat.uniforms.uCloudB.value.copy(this.cloudBCurrent)
 
     if (!this.reducedMotion) {
+      if (this.celestiaGroup) {
+        this.celestiaGroup.position.y = 8.5 + Math.sin(t * 0.28) * 0.55
+      }
+      this.celestiaRings.forEach((ring, i) => {
+        ring.rotation.z += dt * (i === 0 ? 0.045 : -0.075)
+      })
+      for (const s of this.celestiaShards) {
+        s.mesh.position.y = s.baseY + Math.sin(t * s.speed + s.phase) * 0.45
+        s.mesh.rotation.y += dt * 0.14
+      }
       if (this.deepStars) this.deepStars.rotation.y = t * 0.004
       if (this.stardustPoints) this.stardustPoints.rotation.y = -t * 0.011
     }
