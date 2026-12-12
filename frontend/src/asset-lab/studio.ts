@@ -1,3 +1,4 @@
+import { decorateCrystal, type Crystal } from './gems'
 import * as T from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
@@ -166,18 +167,19 @@ export function catalogue() {
   }
   return {
     unpaved,
-    async compose(recipe: Recipe, mode: Mode, far = false) {
+    async compose(recipe: Recipe, mode: Mode, far = false, gem: Crystal = { id: 'K01', status: 'explored' }) {
       const ids =
         mode === 'crystal'
-          ? ['K01']
+          ? [gem.id]
           : mode === 'landmark'
             ? [recipe.landmark]
             : mode === 'shape'
               ? [recipe.shape]
               : [recipe.shape, recipe.landmark]
-      const objects = await Promise.all(ids.map((id) => load(id + (far && id !== 'K01' ? '-far' : ''))))
+      const objects = await Promise.all(ids.map((id) => load(id + (far ? '-far' : ''))))
       const group = new T.Group()
       for (const obj of objects) group.add(obj.clone())
+      if (mode === 'crystal') decorateCrystal(group, gem)
       if (mode === 'world' || mode === 'shape') {
         if (mode === 'shape') unpaved(group)
         const plant = recipe.flora === 'E01' ? undefined : await load(recipe.flora + (far ? '-far' : ''))
@@ -214,6 +216,7 @@ export function catalogue() {
 
 export function freeInstance(root: T.Group) {
   root.traverse((o) => {
+    if (o instanceof T.Mesh && o.userData.localMaterial) o.material.dispose()
     if (o instanceof T.InstancedMesh) o.dispose()
     if (o instanceof T.Mesh && o.userData.localGeometry) o.geometry.dispose()
     if (o instanceof T.Mesh && o.userData.unique) {
@@ -424,11 +427,11 @@ export function startStudio(host: HTMLElement) {
       camera.updateProjectionMatrix()
       render()
     },
-    async show(recipe: Recipe, next: Mode, sculpted: boolean) {
+    async show(recipe: Recipe, next: Mode, sculpted: boolean, gem?: Crystal) {
       const token = ++revision
       const part = async (r: Recipe, m: Mode) => {
         if (!sculpted) return assemble(r, m)
-        if (next !== 'group' && next !== 'climates') return assets.compose(r, m)
+        if (next !== 'group' && next !== 'climates') return assets.compose(r, m, false, gem)
         const pair = new T.Group()
         const [near, far] = await Promise.all([assets.compose(r, m), assets.compose(r, m, true)])
         near.name = 'near'

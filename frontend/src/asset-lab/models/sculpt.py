@@ -702,7 +702,7 @@ def observatory():
     for sign in [-1,1]:
         post(V((.514*sign,.991,.194)),.52)
 
-def crystal():
+def crystal(code):
     layer('Reliquary • plinth','Brass')
     lathe(O,[(.106,.858),(.128,1.026),(.178,1.072),(.232,1.065),(.28,1.011),(.398,.99),
              (.437,1.059),(.495,1.055),(.572,.907),(.61,.905)],
@@ -721,6 +721,7 @@ def crystal():
         arcstone(.754,a,.645,.016,.016,.118 if i%3 else .17,gold)
         leaf(Z*.65,pol(a,.68 if i%3 else .83),.062,honey if i%3 else gold,Z)
     lathe(O,[(.654,.413),(.74,.384),(.82,.195),(1.01,.113)],[gold,blue,jade,gold],12)
+    if code!='K01':return prism(code)
     layer('Boughs • scrollwork','Brass')
     stems=[(V((0,0,2.54)),1.16),(V((-1.056,.04,1.91)),.79),(V((1.041,-.06,2.222)),.738),
            (V((1.411,.14,1.486)),.468)]
@@ -777,6 +778,74 @@ def finial(p,h=.58):
     for t,r in [(0,.116),(.18,.081),(.35,.061),(.54,.038)]:
         puff(p+Z*h*t,(r,r,r),gold,2)
     star(p+Z*h,.136,gold,Y)
+
+def prism(code):
+    center=Z*2.468
+    layer('Halo • lattice','Brass')
+    gems=[]
+    if code=='K02':
+        for j in range(5):
+            n=pol(j*tau/5)
+            bez(Z*.86,n*1.04+Z*1.46,n*1.2+Z*2.5,n*.87+Z*3.19,.041,gold,12,.012)
+            leaf(Z*.93+n*.16,n*.65+Z*.781,.18,jade,n)
+            star(n*.87+Z*3.19,.124,gold,n)
+        gems.append((Z*1.096,Z*2.957,.746,0))
+        loop(center,.932,.033,gold,56)
+        loop(center+Z*.104,.981,.016,honey,56)
+        finial(Z*4.076,.324)
+    elif code=='K03':
+        for j,n in enumerate([Y,V((.64,.42,.6)),V((-.64,.42,.6))]):
+            loop(center,1.421,.034,gold,64,n)
+            u,v,_=frame(n)
+            for i in range(24):
+                d=u*cos(i*tau/24)+v*sin(i*tau/24)
+                puff(center+d*1.42,(.062 if not i%6 else .025,)*3,ice if i%6 else gold)
+            p=center+v*1.421
+            gems.append((p-Z*.236,Z*.472,.145,j))
+        for z in [1.034,3.89]:loop(Z*z,.202,.041,gold)
+        gems.append((Z*1.45,Z*2.084,.457,1))
+    elif code=='K04':
+        for j in range(5):
+            z=1.286+j*.55
+            r=1.189-j*.164
+            loop(Z*z,r,.042,gold,32)
+            loop(Z*(z-.085),r*.93,.017,honey,32)
+            for k in range(6):
+                n=pol(k*tau/6+j*.12)
+                star(Z*z+n*r,.102,gold,n)
+                rod(Z*z+n*r,Z*(z-.28)+n*(r-.213),.031,jade)
+            gems.append((Z*(z-.277),Z*.544,r*.804,j%2))
+        finial(Z*3.765,.451)
+    elif code=='K05':
+        for sign in [-1,1]:
+            q=X*.738*sign+Z*1.45
+            bez(Z*.813,Z*1.22,q-Z*.309,q,.097,gold)
+            loop(q+Z*1.029,.657,.032,gold,48,Y)
+            for i in range(9):
+                n=V((sin(pi*i/8)*sign,0,cos(pi*i/8)))
+                leaf(q+Z*1.029+n*.657,n*.264,.08,gold,Y)
+            gems.append((q,Z*2.14,.408,1 if sign>0 else 2))
+            loop(q+Z*1.038,.47,.016,honey)
+        star(Z*2.47,.319,gold)
+        puff(Z*2.47+Y*.056,(.094,)*3,ice,2)
+    elif code=='K06':
+        for sign in [-1,1]:
+            q=X*1.066*sign
+            rod(Z*.739,q+Z*1.077,.066,gold)
+            lathe(q,[(.58,.311),(.78,.284),(.932,.219),(2.779,.213),(2.924,.292),(3.04,.132)],
+                  [honey,gold,blue,jade,gold,cream],8)
+            for z in [1.034,1.188,2.644,2.777]:loop(q+Z*z,.235,.034,gold)
+            gems.append((q+Z*2.948,Z*.683,.197,0))
+        for radius in [1.068,1.282]:
+            loop(Z*2.717,radius,.06,gold,40,Y,pi/2,pi*1.5)
+        for i in range(13):
+            a=i*pi/12
+            n=V((cos(a),0,sin(a)))
+            rod(Z*2.717+n*1.067,Z*2.717+n*1.297,.023,gold)
+        gems.append((Z*1.367,Z*1.981,.445,0))
+        star(Z*3.921,.335,gold)
+    layer('Heart • faceted','Jewel')
+    for spec in gems:jewel(*spec)
 
 def books():
     foundation()
@@ -1097,7 +1166,7 @@ def bake(objects):
             col=layer_data[v.index]
             col.color=(*[c*a for c in col.color[:3]],1)
 
-for idx,code in enumerate(args[1:] or [f'A{i:02}' for i in range(1,9)]+[f'D{i:02}' for i in range(1,9)]+['K01']+[f'E{i:02}' for i in range(2,9)]):
+for idx,code in enumerate(args[1:] or [f'A{i:02}' for i in range(1,9)]+[f'D{i:02}' for i in range(1,9)]+[f'K{i:02}' for i in range(1,7)]+[f'E{i:02}' for i in range(2,9)]):
     print('Sculpting',code,flush=True)
     collection=bpy.data.collections.new(code)
     bpy.context.scene.collection.children.link(collection)
@@ -1109,7 +1178,7 @@ for idx,code in enumerate(args[1:] or [f'A{i:02}' for i in range(1,9)]+[f'D{i:02
     elif code=='D02': observatory()
     elif code.startswith('D'):
         {'D03':books,'D04':pagoda,'D05':beacon,'D06':wisdom,'D07':portal,'D08':clockwork}[code]()
-    elif code=='K01': crystal()
+    elif code.startswith('K'): crystal(code)
     objects=[m.create() for m in layers.values()]
     bake(objects)
     bpy.ops.object.select_all(action='DESELECT')
@@ -1120,7 +1189,7 @@ for idx,code in enumerate(args[1:] or [f'A{i:02}' for i in range(1,9)]+[f'D{i:02
         use_selection=True,export_materials='EXPORT',export_vertex_color='ACTIVE',
         export_animations=False,export_cameras=False,export_lights=False,export_yup=True)
     # Export a separate low-detail mesh, leaving the editable originals intact.
-    if code.startswith(('A','D','E')):
+    if code.startswith(('A','D','E','K')):
         for o in objects:
             if o.name.startswith(('Escarpment','Bridge','Trail','Meadow','Keel • aquamarine','Archive • twisted')):continue
             m=o.modifiers.new('Distance','DECIMATE')

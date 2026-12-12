@@ -48,6 +48,7 @@ import {
   type ShapeId,
 } from './recipe'
 import { coasts } from './coasts'
+import { families, states, trace, type Crystal } from './gems'
 import { startStudio } from './studio'
 import '../styles.css'
 
@@ -133,7 +134,28 @@ function Dial() {
   )
 }
 
+const sample = {
+  type: 'binary-traversal',
+  title: '输出顺序',
+  root: 'A',
+  children: { A: ['B', 'C'], B: ['D', null], C: [null, null], D: [null, null] },
+} as const
+const samples = ['orders', 'queue'].map((mode) =>
+  trace({
+    ...sample,
+    children: structuredClone({ ...sample.children }) as unknown as Record<
+      string,
+      [string | null, string | null]
+    >,
+    mode: mode as 'orders' | 'queue',
+  }),
+)
 function Lab() {
+  const [gem, setGem] = useState<Crystal>({ id: 'K01', status: 'explored' })
+  const [queue, setQueue] = useState(false)
+  const steps = samples[Number(queue)]
+  const step = gem.step ?? 0
+
   const host = useRef<HTMLDivElement>(null)
   const studio = useRef<ReturnType<typeof startStudio> | null>(null)
   const [saved, setSaved] = useState(loadRecipe)
@@ -160,7 +182,7 @@ function Lab() {
   useEffect(() => {
     let alive = true
     setPhase('loading')
-    studio.current?.show(recipe, mode, sculpted).then(
+    studio.current?.show(recipe, mode, sculpted, gem).then(
       () => {
         if (alive) setPhase('ready')
       },
@@ -174,7 +196,7 @@ function Lab() {
     return () => {
       alive = false
     }
-  }, [recipe, mode, sculpted])
+  }, [recipe, mode, sculpted, gem])
   useEffect(() => {
     studio.current?.spin(spinning)
   }, [spinning])
@@ -287,7 +309,7 @@ function Lab() {
     mode === 'climates'
       ? shapes[recipe.shape] + ' · ' + grounds[recipe.ground]
       : mode === 'crystal'
-        ? '知识枝晶'
+        ? families[gem.id] + ' · ' + states[gem.status]
         : mode === 'shape'
           ? shapes[recipe.shape]
           : mode === 'landmark'
@@ -297,7 +319,7 @@ function Lab() {
     mode === 'climates'
       ? '四境对照　/　左上主洲'
       : mode === 'crystal'
-        ? 'K01'
+        ? gem.id
         : mode === 'shape'
           ? recipe.shape
           : mode === 'landmark'
@@ -313,7 +335,7 @@ function Lab() {
           <h1 className="text-sm tracking-wider text-[#c6d8dd]">三维资产预览台</h1>
         </div>
         <span className="font-mono text-[11px] tracking-[.18em] text-[#95b5bb]">
-          <span className="hidden sm:inline">ASSET LAB　 /　 </span>UI-4.4
+          <span className="hidden sm:inline">ASSET LAB　 /　 </span>UI-4.6
         </span>
       </header>
       <div className="grid min-h-[calc(100dvh-4rem)] lg:grid-cols-[minmax(0,1fr)_346px]">
@@ -339,7 +361,8 @@ function Lab() {
                 className="text-[#b2cdd1] hover:bg-white/10 aria-pressed:bg-[#305153] aria-pressed:text-[#bbf4dc]"
                 disabled={
                   i === 0 &&
-                  (mode === 'climates' ||
+                  (mode === 'crystal' ||
+                    mode === 'climates' ||
                     recipe.landmark > 'D02' ||
                     recipe.ground !== 'C01' ||
                     recipe.flora !== 'E01' ||
@@ -424,7 +447,7 @@ function Lab() {
                 aria-pressed={mode === k}
                 className="px-1 text-xs text-[#99b2bc] hover:bg-white/5 aria-pressed:bg-[#294454] aria-pressed:text-white"
                 onClick={() => {
-                  if (k === 'climates') setSculpted(true)
+                  if (k === 'climates' || k === 'crystal') setSculpted(true)
                   setMode(k)
                 }}
               >
@@ -432,58 +455,108 @@ function Lab() {
               </Button>
             ))}
           </div>
-          {slot('shape', '大陆轮廓')}
-          {slot('ground', '地表 · 联动未锁定的岩壁与植被')}
-          {slot('flora', '植被')}
-          {slot('wall', '下层岩壁')}
-          {slot('landmark', '核心建筑')}
-          {slot('feature', '景观 · 桥梁需双生岛')}
-          {slot('air', '环境')}
-          <Button
-            variant="ghost"
-            aria-pressed={mode === 'crystal'}
-            className="justify-start border border-white/10 text-[#abcdce] hover:bg-white/5 aria-pressed:border-[#83d5bd] aria-pressed:bg-[#244841]"
-            onClick={() => setMode('crystal')}
-          >
-            <Diamond className="text-[#92e6d2]" />
-            单看知识枝晶<span className="ml-auto font-mono text-xs">K01</span>
-          </Button>
-          <Separator className="bg-white/10" />
-          <div className="grid gap-3">
-            <Button
-              disabled={Object.values(locked).every(Boolean)}
-              className="h-10 bg-[#a4e2cb] text-[#102d2d] hover:bg-[#bfefd9]"
-              onClick={() =>
-                change(shuffle(recipe, locked), mode === 'group' || mode === 'climates' ? mode : 'world')
-              }
-            >
-              <Shuffle />
-              随机组合
-            </Button>
-            <div className="grid grid-cols-2 gap-2">
-              <Button variant="outline" onClick={save}>
-                <Bookmark />
-                保存组合
-              </Button>
-              <Button
-                variant="outline"
-                disabled={!saved}
-                onClick={() => {
-                  if (saved) {
-                    change(saved, mode === 'group' || mode === 'climates' ? mode : 'world')
-                    lock(unlocked)
-                    notify('已恢复组合并解除锁定')
+          {mode === 'crystal' ? (
+            <>
+              <div className="grid grid-cols-2 gap-2">
+                {Object.entries(families).map(([id, name]) => (
+                  <Button
+                    key={id}
+                    variant={gem.id === id ? 'secondary' : 'ghost'}
+                    onClick={() => setGem({ id: id as Crystal['id'], status: gem.status })}
+                  >
+                    <Diamond />
+                    {name}
+                  </Button>
+                ))}
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {Object.entries(states).map(([status, name]) => (
+                  <Button
+                    key={status}
+                    variant={gem.status === status ? 'secondary' : 'ghost'}
+                    onClick={() => setGem({ ...gem, status: status as Crystal['status'] })}
+                  >
+                    {name}
+                  </Button>
+                ))}
+              </div>
+              {gem.id === 'K03' && (
+                <>
+                  <Separator />
+                  <pre className="mx-auto text-lg">{'    A\n   / \\\n  B   C\n /\nD'}</pre>
+                  <div className="grid grid-cols-2 gap-2">
+                    {['先序', '层序'].map((label, i) => (
+                      <Button
+                        key={label}
+                        variant={queue === Boolean(i) ? 'secondary' : 'ghost'}
+                        onClick={() => {
+                          setQueue(Boolean(i))
+                          setGem({ ...gem, step: 0 })
+                        }}
+                      >
+                        {label}
+                      </Button>
+                    ))}
+                  </div>
+                  <p aria-live="polite">{step ? steps[step - 1].action : '从根结点 A 开始'}</p>
+                  <div>已输出　{steps[step - 1]?.output.join(' → ') ?? '—'}</div>
+                  <Button
+                    onClick={() =>
+                      setGem({ ...gem, step: (step + 1) % (steps.length + 1), total: steps.length })
+                    }
+                  >
+                    {step === steps.length ? '重置推演' : '下一次输出'}
+                  </Button>
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              {slot('shape', '大陆轮廓')}
+              {slot('ground', '地表 · 联动未锁定的岩壁与植被')}
+              {slot('flora', '植被')}
+              {slot('wall', '下层岩壁')}
+              {slot('landmark', '核心建筑')}
+              {slot('feature', '景观 · 桥梁需双生岛')}
+              {slot('air', '环境')}
+              <Separator className="bg-white/10" />
+              <div className="grid gap-3">
+                <Button
+                  disabled={Object.values(locked).every(Boolean)}
+                  className="h-10 bg-[#a4e2cb] text-[#102d2d] hover:bg-[#bfefd9]"
+                  onClick={() =>
+                    change(shuffle(recipe, locked), mode === 'group' || mode === 'climates' ? mode : 'world')
                   }
-                }}
-              >
-                <History />
-                恢复组合
-              </Button>
-            </div>
-            <span className="min-h-5 text-center text-xs text-[#a7bec7]" role="status">
-              {notice || (saved ? '已存　' + saved.shape + ' / ' + saved.landmark : '')}
-            </span>
-          </div>
+                >
+                  <Shuffle />
+                  随机组合
+                </Button>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button variant="outline" onClick={save}>
+                    <Bookmark />
+                    保存组合
+                  </Button>
+                  <Button
+                    variant="outline"
+                    disabled={!saved}
+                    onClick={() => {
+                      if (saved) {
+                        change(saved, mode === 'group' || mode === 'climates' ? mode : 'world')
+                        lock(unlocked)
+                        notify('已恢复组合并解除锁定')
+                      }
+                    }}
+                  >
+                    <History />
+                    恢复组合
+                  </Button>
+                </div>
+                <span className="min-h-5 text-center text-xs text-[#a7bec7]" role="status">
+                  {notice || (saved ? '已存　' + saved.shape + ' / ' + saved.landmark : '')}
+                </span>
+              </div>
+            </>
+          )}
         </Card>
       </div>
     </main>
