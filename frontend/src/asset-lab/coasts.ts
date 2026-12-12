@@ -59,11 +59,12 @@ export function mantle({ shape, wall }: Recipe, far: boolean) {
           )
         break
       case 'B05': {
+        const pull = Math.min(0.32, (r * 0.86) / Math.hypot(dx, dz))
         const knee: Point = [x + dx * 0.11, y - h * 0.6, z + dz * 0.11]
         m.beam(start, knee, r * 0.83, '#744934', r * 0.52, 7)
         m.beam(
           knee,
-          [x + dx * 0.32, y - h * 0.85, z + dz * 0.32],
+          [x + dx * pull, y - h * 0.85, z + dz * pull],
           r * 0.54,
           k ? '#563e41' : '#705037',
           0.018,

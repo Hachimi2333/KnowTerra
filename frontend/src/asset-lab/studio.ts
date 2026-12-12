@@ -3,6 +3,8 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { island } from './terrain'
 import { building, crystal } from './landmarks'
+import { landscape } from './landscape'
+import { climates, grounds } from './recipe'
 import type { Mode, Recipe } from './recipe'
 
 export function assemble(recipe: Recipe, mode: Mode) {
@@ -175,6 +177,11 @@ export function catalogue() {
       const objects = await Promise.all(ids.map((id) => load(id + (far && id !== 'K01' ? '-far' : ''))))
       const group = new T.Group()
       for (const obj of objects) group.add(obj.clone())
+      if (mode === 'world' || mode === 'shape') {
+        if (mode === 'shape') unpaved(group)
+        const plant = recipe.flora === 'E01' ? undefined : await load(recipe.flora + (far ? '-far' : ''))
+        landscape(group.children[0] as T.Group, recipe, plant)
+      }
       if ((mode === 'world' || mode === 'shape') && recipe.wall !== 'B01') {
         group.children[0].traverse((o) => {
           if (o.name.startsWith('Keel') && o.name.includes('fractured')) o.visible = false
@@ -205,6 +212,8 @@ export function catalogue() {
 
 export function freeInstance(root: T.Group) {
   root.traverse((o) => {
+    if (o instanceof T.InstancedMesh) o.dispose()
+    if (o instanceof T.Mesh && o.userData.localGeometry) o.geometry.dispose()
     if (o instanceof T.Mesh && o.userData.unique) {
       o.geometry.dispose()
       o.material.dispose()
@@ -254,6 +263,7 @@ export function startStudio(host: HTMLElement) {
   let revision = 0
   let current = new T.Group()
   let mode: Mode = 'world'
+  const wide = () => mode === 'group' || mode === 'climates'
   let rotor: T.Object3D | undefined
   let frame = 0
   let last = 0
@@ -284,14 +294,13 @@ export function startStudio(host: HTMLElement) {
       h = host.clientHeight
     if (!w || !h) return
     const aspect = w / h
-    const [width, height] =
-      mode === 'group'
-        ? [17.7, 14.6]
-        : mode === 'world'
-          ? [10.8, 9.7]
-          : mode === 'shape'
-            ? [10.8, 9.6]
-            : [5.9, 6.45]
+    const [width, height] = wide()
+      ? [17.7, 14.6]
+      : mode === 'world'
+        ? [10.8, 9.7]
+        : mode === 'shape'
+          ? [10.8, 9.6]
+          : [5.9, 6.45]
     const view = Math.max(height, width / aspect) / 2
     Object.assign(camera, { left: -view * aspect, right: view * aspect, top: view, bottom: -view })
     camera.updateProjectionMatrix()
@@ -304,11 +313,11 @@ export function startStudio(host: HTMLElement) {
     renderer.shadowMap.needsUpdate = true
 
     camera.zoom = 1
-    const y = mode === 'group' ? 0 : mode === 'world' ? 0.04 : mode === 'shape' ? -1.14 : 2.12
+    const y = wide() ? 0 : mode === 'world' ? 0.04 : mode === 'shape' ? -1.14 : 2.12
     controls.target.set(0, y, 0)
     camera.position.set(
-      mode === 'group' ? 0 : mode === 'crystal' ? 2 : 5,
-      y + (mode === 'group' ? 10 : mode === 'world' ? 6.85 : mode === 'shape' ? 13 : 4),
+      wide() ? 0 : mode === 'crystal' ? 2 : 5,
+      y + (wide() ? 10 : mode === 'world' ? 6.85 : mode === 'shape' ? 13 : 4),
       16,
     )
     camera.updateProjectionMatrix()
@@ -326,7 +335,7 @@ export function startStudio(host: HTMLElement) {
     last = now
     if (spinning && !document.hidden) {
       // Keep the group shadow atlas cached during an orbit. Animate sails in close-up only.
-      if (rotor && mode !== 'group') {
+      if (rotor && !wide()) {
         rotor.rotation.z -= dt * 0.58
         renderer.shadowMap.needsUpdate = true
       }
@@ -345,7 +354,7 @@ export function startStudio(host: HTMLElement) {
   // Pick only on a short tap, never at the end of an orbit or pinch.
   let press: PointerEvent | undefined
   const begin = (event: PointerEvent) => {
-    press = mode === 'group' && event.isPrimary && event.button === 0 ? event : undefined
+    press = wide() && event.isPrimary && event.button === 0 ? event : undefined
   }
   const pick = (event: PointerEvent) => {
     const start = press
@@ -353,7 +362,7 @@ export function startStudio(host: HTMLElement) {
     if (
       !start ||
       start.pointerId !== event.pointerId ||
-      mode !== 'group' ||
+      !wide() ||
       Math.hypot(start.clientX - event.clientX, start.clientY - event.clientY) > 5
     )
       return
@@ -397,7 +406,7 @@ export function startStudio(host: HTMLElement) {
   return {
     reset,
     underside() {
-      const y = mode === 'group' ? -1 : mode === 'shape' || mode === 'world' ? -1.03 : 1.6
+      const y = wide() ? -1 : mode === 'shape' || mode === 'world' ? -1.03 : 1.6
       controls.target.set(0, y, 0)
       camera.position.set(4, y - 12, 16)
       camera.zoom = 1
@@ -416,16 +425,13 @@ export function startStudio(host: HTMLElement) {
       const token = ++revision
       const part = async (r: Recipe, m: Mode) => {
         if (!sculpted) return assemble(r, m)
-        if (next !== 'group') return assets.compose(r, m)
+        if (next !== 'group' && next !== 'climates') return assets.compose(r, m)
         const pair = new T.Group()
         const [near, far] = await Promise.all([assets.compose(r, m), assets.compose(r, m, true)])
         near.name = 'near'
         far.name = 'far'
         far.visible = false
-        if (m === 'shape') {
-          assets.unpaved(near)
-          assets.unpaved(far)
-        }
+
         far.traverse((o) => {
           if (/^(Garden.*wildflowers|Keel.*geodes|Cliffs.*trailing)/.test(o.name)) o.visible = false
         })
@@ -433,17 +439,27 @@ export function startStudio(host: HTMLElement) {
         return pair
       }
       const model = new T.Group()
-      if (next === 'group') {
+      const variant = (index: number): Recipe => {
+        const ids = Object.keys(grounds) as Recipe['ground'][]
+        const ground = ids[(ids.indexOf(recipe.ground) + index) % ids.length]
+        const [wall, flora] = climates[ground]
+        return { ...recipe, ground, wall, flora }
+      }
+      if (next === 'climates') {
+        const tiles = await Promise.all([0, 1, 2, 3].map((i) => part(i ? variant(i) : recipe, 'shape')))
+        tiles.forEach((tile, i) => {
+          tile.position.set(i % 2 ? 4.48 : -4.48, i < 2 ? 2.0 : -1.0, i < 2 ? -3.8 : 3.8)
+          tile.scale.setScalar(0.88)
+          model.add(tile)
+        })
+      } else if (next === 'group') {
         const [left, right] = (Object.keys(coasts).sort() as Recipe['shape'][]).filter(
           (id) => id !== recipe.shape,
         )
         const [main, side, wild] = await Promise.all([
           part(recipe, 'world'),
-          part(
-            { ...recipe, shape: left, wall: 'B01', landmark: recipe.landmark === 'D01' ? 'D02' : 'D01' },
-            'world',
-          ),
-          part({ ...recipe, shape: right, wall: 'B01' }, 'shape'),
+          part({ ...variant(1), shape: left, landmark: recipe.landmark === 'D01' ? 'D02' : 'D01' }, 'world'),
+          part({ ...variant(2), shape: right }, 'shape'),
         ])
         main.position.set(0, -0.52, 2.7)
         main.rotation.y = -0.23
@@ -478,7 +494,7 @@ export function startStudio(host: HTMLElement) {
           })
         return { root, accents, compact: false, scale: root.scale.x }
       })
-      const span = next === 'group' ? 10 : 6
+      const span = wide() ? 12 : 6
       Object.assign(sun.shadow.camera, { left: -span, right: span, bottom: -span, top: span })
       sun.shadow.camera.updateProjectionMatrix()
       controls.enablePan = next === 'group'

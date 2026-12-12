@@ -359,7 +359,7 @@ def post(p,h=.61):
     lathe(q,[(.096,.183),(.125,.19),(.23,.052)],blue,4,phase=pi/4)
     puff(q+Z*.243,(.038,)*3,gold)
 
-def wilds(rings,anchor,code):
+def wilds(rings,anchor,code,grove):
     pts=[V((*p,0)) for p in [q for r in rings for q in r]]
     lo=[min(q[i] for q in pts) for i in range(2)]
     hi=[max(q[i] for q in pts) for i in range(2)]
@@ -376,6 +376,7 @@ def wilds(rings,anchor,code):
         used.append((p,r))
         pos=V((*p,0))
         if j<70:
+            grove.append([round(v,4) for v in (*p,r,gap(p,rings))])
             if U(0,1)<.53: conifer(pos,r*3.6)
             else:maple(pos,r*2.85,U(0,1)<.78)
         elif j<250:
@@ -397,6 +398,7 @@ def terrain(code):
               'A04':(-.45,0),'A05':(-.74,-.38),'A06':(-1.35,.12),
               'A07':(-1.95,.06),'A08':(-.78,-.25)}[code])
     sockets=[]
+    grove=[]
     islands=[]
     for index,(rings,keel,scale) in enumerate(landforms(code)):
         if not index: assert gap(anchor,rings)>1.26
@@ -474,7 +476,7 @@ def terrain(code):
                     layer('Cliffs • trailing ivy')
                     for k in range(2):moss(p+n*(r*.82)+pol(i+k*2,.086,.18),n,random.randint(4,11))
         pedestal(V((*root,-1.99*scale-.65)),scale)
-        wilds(rings,anchor,code)
+        wilds(rings,anchor,code,grove)
         if not index:
             layer('Trail • sandstone')
             for j in range(16):
@@ -498,7 +500,7 @@ def terrain(code):
                     for dz,c in [(-.06,beam),(.32,honey)]:
                         rod(deck(i-1,sign*.355,dz),q+Z*dz,.023 if dz>0 else .046,c)
 
-    (out/(code+'.json')).write_text(json.dumps(dict(anchor=list(anchor),islands=islands,sockets=sockets),
+    (out/(code+'.json')).write_text(json.dumps(dict(anchor=list(anchor),islands=islands,sockets=sockets,grove=grove),
                                                separators=(',',':')),encoding='utf8')
 
 def arcstone(r,a,z,w,h,d,c):
@@ -770,6 +772,105 @@ def crystal():
         rod(p,p-Z*.31,.009,gold)
         jewel(p-Z*.266,-Z*.255,.068)
 
+def specimen(code):
+    # Unit-height plants rooted at ground level, one shared mesh per family.
+    layer('Grove '+code)
+    if code=='E02':
+        rod(O,Z*.85,.067,'69454a',.036)
+        for j in range(4):
+            q=Z*(.15+j*.19)
+            r=.34-.052*j
+            ds=[pol(t*tau/16+j*.55,r*(.87 if t%2 else 1),(.036 if t%2 else -.023)) for t in range(16)]
+            rows=[[q+d*k+Z*h for d in ds] for k,h in [(.6,-.02),(1,0),(.88,.06),(.34,.28),(.02,.365)]]
+            surface(rows,[tint(c,U(.92,1.08)) for c in ['133047','1a5666','337f90','568faa','95cedf'] for d in ds])
+            surface([[q+d*k+Z*h for d in ds] for k,h in [(.71,.045),(.96,.052),(.91,.107),(.51,.22),(.072,.379)]],
+                    [tint(c,U(.93,1.06)) for c in ['729ec7','c7e8ff','eafaff','fcffff','ffffff'] for d in ds])
+    elif code=='E03':
+        path([O,V((-.056,0,.29)),V((.026,0,.48)),Z*.77],.065,'593045')
+        for j in range(7):
+            n=pol(j*2.4)
+            p=n*(.292-.044*j)+Z*(.49+.062*j)
+            bez(Z*.27,p*.6,p-n*.13,p,.045,'78394a',5,.016)
+            r=.205+.025*sin(j)
+            puff(p,(r*1.13,r,.154),['df5679','ff819c','ffabb7','ffd0d3'][j//2],2,.14)
+            for i in range(5):
+                v=pol(i*tau/5+j,.145,.046)
+                puff(p+v,(.099,.1,.088),pick(['fff4e8','ffb9cb','ff97b3','ffdbd6']),1,.17)
+            for k in range(2):
+                q=p+n*.116+pol(j+k,.073,-.081)
+                rod(q,q-Z*.17,.009,'dc6c89')
+                for i in range(4):puff(q-Z*.052*i,(.043-.007*i,)*3,'ffadbe')
+    elif code=='E04':
+        for j in range(3):
+            n=pol(.65+j*pi)
+            h=[.93,.68,.49][j]
+            q=O if j==0 else n*.235+Z*(h-.21)
+            if j:
+                bez(Z*(h-.32),Z*(h-.32)+n*.14,q-Z*.146,q,.077,'3d9b78',5)
+            r=.116 if not j else .077
+            lathe(q,[(0,r*.8),(.09,r),(h-q.z-.035,r*.96),(h-q.z,r*.69),(h-q.z+.024,.012)],
+                  ['236054','318369','49b77a','84d381','c0e88a'],10)
+            for k in range(8):
+                d=pol(k*tau/8,r*.94)
+                rod(q+d+Z*.053,q+d+Z*(h-q.z-.033),.01,'99cf71',.008,5)
+                for m in range(3):puff(q+d+Z*(.086+(h-q.z-.14)*m/3),(.012,)*3,'fff092')
+            for k in range(5):puff(q.xy.to_3d()+Z*(h+.035)+pol(k*1.26,.036),(.034,.034,.05),'fa5262')
+            puff(q.xy.to_3d()+Z*(h+.067),(.026,)*3,gold)
+        for j in range(10):leaf(O,pol(j*2.4,.24,.14+.09*sin(j)),.057,'98ad53',Z)
+    elif code=='E05':
+        for j in range(7):
+            n=pol(j*2.4)
+            q=n*.14
+            t=n*U(.18,.36)+Z*(.92-j*.09)
+            rod(q,t,.061,'49344a',.036,6)
+            for side in [-1,1]:
+                p=q.lerp(t,.53)
+                end=p+n*.093+V((n.y,-n.x,.85))*.105*side+Z*.088
+                rod(p,end,.038,'632942',.019,6)
+                jewel(end,Z*.124,.047,2)
+            jewel(t-Z*.12,n*.056+Z*.232,.094,2)
+        for j in range(5):puff(pol(j*1.26,.122,.05),(.14,.14,.14),'48273e')
+    elif code=='E06':
+        for j in range(3):
+            h=[.77,.45,.28][j]
+            r=h*.56
+            q=O if j==0 else pol(j*2.46,.36)
+            lathe(q,[(0,r*.4),(h*.19,r*.33),(h*.6,r*.17),(h,r*.26)],['534172','a26cac','ffd2cf','65efff'],10)
+            top=q+Z*h
+            lathe(top,[(-.06,r*.31),(-.018,r*.96),(.015,r),(.052,r*.97),(.28*h,r*.58),(.32*h,.04)],
+                  ['41d9c9','a9fff2','5194cd','6151bc','b373d2','ffc1fa'],15)
+            for i in range(10):
+                puff(top+pol(i*tau/10,r*.78,h*.154),(.089*r,)*3,'bcffff')
+                rod(top+pol(i*tau/10,r*.3,-.066),top+pol(i*tau/10,r*.89,-.021),.008,'b3fffa')
+    elif code=='E07':
+        bez(O,V((-.11,0,.32)),V((.016,0,.62)),Z*.86,.078,'995130',8,.044)
+        for i in range(10):
+            n=pol(i*2.4)
+            a=Z*.85
+            b=a+n*.226+Z*(.157-.008*i)
+            c=a+n*.428-Z*(.135+.021*i)
+            for k in range(7):
+                t=k/7
+                p=a.lerp(b,t).lerp(b.lerp(c,t),t)
+                q=a.lerp(b,t+.145).lerp(b.lerp(c,t+.145),t+.145)
+                rod(p,q,.015,'609338')
+                for side in [-1,1]:
+                    leaf(p,n*.12+V((n.y,-n.x,0))*(.104*side*sin(.35+t*2.6))-Z*.05,.036,
+                         ['187955','50b854','aac843'][i%3],Z)
+            if i%3==0:puff(Z*.788+n*.084,(.066,.066,.084),honey)
+    elif code=='E08':
+        for i in range(6):
+            n=pol(i*2.4)
+            q=n*.105
+            d=n*.246+Z*(.94-i*.093)
+            jewel(q,d,.115,1)
+            loop(q+d*.39,.143,.011,gold,16,d)
+            for j in range(4):
+                p=q+d*(.26+j*.131)
+                leaf(p,n*.125+Z*.154,.052,'94b6ef',n)
+        for i in range(6):star(Z*.55+pol(i*tau/6,.23),.057,cream,pol(i*tau/6))
+    else: raise ValueError(code)
+
 def bake(objects):
     # Short-range ambient occlusion stored in vertex colours keeps the same
     # crevices shaded in Blender and the small WebGL preview.
@@ -805,13 +906,14 @@ def bake(objects):
             col=layer_data[v.index]
             col.color=(*[c*a for c in col.color[:3]],1)
 
-for idx,code in enumerate(args[1:] or [f'A{i:02}' for i in range(1,9)]+['D01','D02','K01']):
+for idx,code in enumerate(args[1:] or [f'A{i:02}' for i in range(1,9)]+['D01','D02','K01']+[f'E{i:02}' for i in range(2,9)]):
     print('Sculpting',code,flush=True)
     collection=bpy.data.collections.new(code)
     bpy.context.scene.collection.children.link(collection)
     random.seed(131+int(code[1:]))
     layers.clear()
     if code.startswith('A'): terrain(code)
+    elif code.startswith('E'): specimen(code)
     elif code=='D01': windmill()
     elif code=='D02': observatory()
     elif code=='K01': crystal()
@@ -825,7 +927,7 @@ for idx,code in enumerate(args[1:] or [f'A{i:02}' for i in range(1,9)]+['D01','D
         use_selection=True,export_materials='EXPORT',export_vertex_color='ACTIVE',
         export_animations=False,export_cameras=False,export_lights=False,export_yup=True)
     # Export a separate low-detail mesh, leaving the editable originals intact.
-    if code.startswith(('A','D')):
+    if code.startswith(('A','D','E')):
         for o in objects:
             if o.name.startswith(('Escarpment','Bridge','Trail','Meadow','Keel • aquamarine')):continue
             m=o.modifiers.new('Distance','DECIMATE')
