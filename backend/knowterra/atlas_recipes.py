@@ -1,0 +1,128 @@
+"""Versioned, bounded island assembly. No model-supplied transforms or asset URLs."""
+from hashlib import sha256
+
+VERSION = "atlas-1"
+SLOTS = {
+    "shape": "新月海湾 双生岛 环形天井 风脊长洲 三峰岬 碎玉群岛 层阶高地 六瓣星洲",
+    "wall": "玄武岩柱 倒悬峰 晶矿脉 沉积岩 古树根 机械遗迹 石拱廊 冰川",
+    "ground": "晨风原野 极光雪境 樱霞山谷 琉金沙海 赤焰熔原 幻梦森林 碧海群屿 星辉遗境",
+    "landmark": "晨风磨坊 观测台 藏书塔 流云阁 海角灯塔 知识树 传送门 机械城堡",
+    "flora": "枫松林 雪松 垂樱 仙人掌 焰珊瑚 月光菇 椰林 星晶花",
+    "feature": "瀑布 石桥 温泉 浮晶 遗迹 吊桥 齿轮 晶脉",
+    "air": "云海 浮石 星轨 飞鸟 灯笼 星尘 花瓣 极光",
+}
+CATALOGUE = {key: {f"{letter}{i:02}": name for i, name in enumerate(names.split(), 1)}
+             for letter, (key, names) in zip("ABCDEFG", SLOTS.items(), strict=True)}
+# X,Z on the Blender cap and foreground shelf. Cross-checked against the
+# shipped coasts, not inferred from the lengths/order of the chapter list.
+PADS = [(-1.33, -1.04), (-1.98, -.17), (-1.94, -.35), (-.45, 0),
+        (-.74, -.38), (-1.35, .12), (-1.95, .06), (-.78, -.25)]
+DOCKS = [(-2.85, 1.34), (-3.12, 1.33), (.42, 2.52), (1.96, .92),
+         (.55, 2.42), (-.18, 1.54), (.67, 1.16), (2.49, 1.19)]
+BRIDGES = ("F02", "F06")
+
+
+def valid_choices(value):
+    if not isinstance(value, dict):
+        return {}
+    return {slot: value[slot] for slot, ids in CATALOGUE.items()
+            if isinstance(value.get(slot), str) and value[slot] in ids}
+
+
+def _number(seed, identity, key):
+    return int.from_bytes(sha256(f"{VERSION}\0{seed}\0{identity}\0{key}".encode()).digest()[:8], "big")
+
+
+def _pair(recipe):
+    return recipe["shape"], recipe["landmark"]
+
+
+def _square(n):
+    """Fixed spiral in world units. Extending the list never recentres old positions."""
+    if not n:
+        return [0, 0]
+    from math import isqrt
+    ring = (isqrt(n) + 1) // 2
+    side, step = divmod(n - (2 * ring - 1)**2, 2 * ring)
+    x, z = [(ring, 1-ring+step), (ring-1-step, ring),
+            (-ring, ring-1-step), (1-ring+step, -ring)][side]
+    return [round(10.8*x + .75*(z % 2), 2), round(9.6*z + .42*(x % 2), 2)]
+
+
+def assemble(seed, identity, choices, used, climates):
+    selected = valid_choices(choices)
+    def order(slot):
+        ids = list(CATALOGUE[slot])
+        start = _number(seed, identity, slot) % len(ids)
+        ids = ids[start:] + ids[:start]
+        if slot in selected:
+            ids.remove(selected[slot])
+            ids.insert(0, selected[slot])
+        return ids
+
+    recipe = {slot: order(slot)[0] for slot in SLOTS}
+    if "ground" not in selected:
+        recipe["ground"] = next((g for g in order("ground") if g not in climates), recipe["ground"])
+    theme = int(recipe["ground"][-1])
+    if "flora" not in selected:
+        recipe["flora"] = f"E{theme:02}"
+    if "wall" not in selected:
+        recipe["wall"] = "B0" + "18542376"[theme-1]
+    # At most 64 attempts. Honour an explicit landmark before a default shape.
+    shapes = order("shape")
+    if selected.get("feature") in BRIDGES and "shape" not in selected:
+        shapes = ["A02"] + [s for s in shapes if s != "A02"]
+    pairs = [(s, d) for s in shapes for d in order("landmark")]
+    if "landmark" in selected and "shape" not in selected:
+        pairs.sort(key=lambda pair: pair[1] != selected["landmark"])
+    recipe["shape"], recipe["landmark"] = next((p for p in pairs if p not in used), pairs[0])
+    if recipe["feature"] in BRIDGES and recipe["shape"] != "A02":
+        recipe["feature"] = next(f for f in order("feature") if f not in BRIDGES)
+    return recipe
+
+
+def mounts(recipe):
+    index = int(recipe["shape"][-1])-1
+    feature = [[-.32, 0], [1.54, 0]] if recipe["feature"] in BRIDGES else [list(DOCKS[index])]
+    return {"landmark": list(PADS[index]), "feature": feature}
+
+
+def resolve_world(seed, scopes, selections=None, previous=None):
+    """scopes maps each parent identity to ordered, stable island IDs."""
+    saved = previous if isinstance(previous, dict) and previous.get("version") == VERSION else {}
+    seed = saved.get("seed") or seed
+    result = {"seed": seed, "version": VERSION, "islands": {}}
+    prior = saved.get("islands", {})
+    selections = selections if isinstance(selections, dict) else {}
+    for parent, ids in scopes.items():
+        used, climates, positions = set(), set(), set()
+        ids = list(dict.fromkeys(ids))
+        # Restore every existing choice before allocating anything new.
+        for key in ids:
+            old = prior.get(key) if isinstance(prior, dict) else None
+            if not isinstance(old, dict):
+                continue
+            recipe = valid_choices(old.get("choices"))
+            pos = old.get("slot")
+            if (len(recipe) != len(SLOTS) or type(pos) is not int or not 0 <= pos < 100000
+                    or pos in positions or old.get("parent") != parent
+                    or (recipe["feature"] in BRIDGES and recipe["shape"] != "A02")):
+                continue
+            result["islands"][key] = dict(parent=parent, choices=recipe, slot=pos,
+                                            position=_square(pos), mounts=mounts(recipe))
+            used.add(_pair(recipe))
+            climates.add(recipe["ground"])
+            positions.add(pos)
+        pos = 0
+        for key in ids:
+            if key in result["islands"]:
+                continue
+            while pos in positions:
+                pos += 1
+            recipe = assemble(seed, key, selections.get(key), used, climates)
+            result["islands"][key] = dict(parent=parent, choices=recipe, slot=pos,
+                                            position=_square(pos), mounts=mounts(recipe))
+            positions.add(pos)
+            climates.add(recipe["ground"])
+            used.add(_pair(recipe))
+    return result
