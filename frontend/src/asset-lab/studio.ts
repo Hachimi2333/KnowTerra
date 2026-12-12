@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { island } from './terrain'
 import { building, crystal } from './landmarks'
+import { animateScenery, scenery } from './scenery'
 import { landscape } from './landscape'
 import { climates, grounds } from './recipe'
 import type { Mode, Recipe } from './recipe'
@@ -196,6 +197,7 @@ export function catalogue() {
         contact.position.copy(group.children[1].position)
         contact.position.y = 0.009
         group.add(contact)
+        scenery(group, recipe, far)
       }
       return group
     },
@@ -339,6 +341,7 @@ export function startStudio(host: HTMLElement) {
         rotor.rotation.z -= dt * 0.58
         renderer.shadowMap.needsUpdate = true
       }
+      if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) animateScenery(current, now / 1000)
       turn(dt * 0.32)
     }
     if (spinning) frame = requestAnimationFrame(tick)
@@ -458,7 +461,16 @@ export function startStudio(host: HTMLElement) {
         )
         const [main, side, wild] = await Promise.all([
           part(recipe, 'world'),
-          part({ ...variant(1), shape: left, landmark: recipe.landmark === 'D01' ? 'D02' : 'D01' }, 'world'),
+          part(
+            {
+              ...variant(1),
+              shape: left,
+              feature: 'F04',
+              air: 'G06',
+              landmark: recipe.landmark === 'D01' ? 'D02' : 'D01',
+            },
+            'world',
+          ),
           part({ ...variant(2), shape: right }, 'shape'),
         ])
         main.position.set(0, -0.52, 2.7)

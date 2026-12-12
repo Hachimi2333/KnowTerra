@@ -58,12 +58,49 @@ export const climates: Record<keyof typeof grounds, [keyof typeof walls, keyof t
   C07: ['B07', 'E07'],
   C08: ['B06', 'E08'],
 }
-export const slots = { ground: grounds, flora: plants, shape: shapes, wall: walls, landmark: landmarks }
+export const features = {
+  F01: '瀑布',
+  F02: '石桥',
+  F03: '温泉',
+  F04: '浮晶',
+  F05: '遗迹',
+  F06: '吊桥',
+  F07: '齿轮',
+  F08: '晶脉',
+}
+export const skies = {
+  G01: '云海',
+  G02: '浮石',
+  G03: '星轨',
+  G04: '飞鸟',
+  G05: '灯笼',
+  G06: '星尘',
+  G07: '花瓣',
+  G08: '极光',
+}
+export const bridge = (id: string) => id === 'F02' || id === 'F06'
+export const slots = {
+  feature: features,
+  air: skies,
+  ground: grounds,
+  flora: plants,
+  shape: shapes,
+  wall: walls,
+  landmark: landmarks,
+}
 export type Recipe = { [K in keyof typeof slots]: keyof (typeof slots)[K] }
 export type ShapeId = Recipe['shape']
 export type LandmarkId = Recipe['landmark']
 export type Mode = 'climates' | 'group' | 'world' | 'shape' | 'landmark' | 'crystal'
-export const initial: Recipe = { shape: 'A01', ground: 'C01', flora: 'E01', wall: 'B01', landmark: 'D01' }
+export const initial: Recipe = {
+  feature: 'F01',
+  air: 'G04',
+  shape: 'A01',
+  ground: 'C01',
+  flora: 'E01',
+  wall: 'B01',
+  landmark: 'D01',
+}
 export const storageKey = 'knowterra:asset-lab:v1'
 export const keys = Object.keys(slots) as (keyof Recipe)[]
 export const unlocked = Object.fromEntries(keys.map((k) => [k, false])) as Record<keyof Recipe, boolean>
@@ -75,6 +112,7 @@ export function loadRecipe(): Recipe | null {
     for (const key of keys)
       if (typeof source[key] === 'string' && Object.hasOwn(slots[key], source[key]))
         Object.assign(recipe, { [key]: source[key] })
+    if (bridge(recipe.feature) && recipe.shape !== 'A02') recipe.feature = 'F04'
     return recipe
   } catch {
     return null
@@ -86,6 +124,10 @@ export function shuffle(current: Recipe, fixed: typeof unlocked): Recipe {
     if (fixed[key]) continue
     const choices = Object.keys(slots[key]).filter((id) => id !== current[key])
     if (choices.length) Object.assign(result, { [key]: choices[Math.floor(Math.random() * choices.length)] })
+  }
+  if (bridge(result.feature) && result.shape !== 'A02') {
+    if (fixed.feature) result.shape = 'A02'
+    else result.feature = 'F08'
   }
   return result
 }
