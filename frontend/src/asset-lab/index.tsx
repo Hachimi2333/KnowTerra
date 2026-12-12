@@ -36,6 +36,7 @@ import {
   landmarks,
   slots,
   climates,
+  bridge,
   grounds,
   unlocked,
   loadRecipe,
@@ -188,6 +189,7 @@ function Lab() {
   }
   function change(r: Recipe, next: Mode) {
     if (r.landmark > 'D02' || r.flora !== 'E01' || r.ground !== 'C01' || r.wall !== 'B01') setSculpted(true)
+    if (r.air !== recipe.air || r.feature !== recipe.feature) setSculpted(true)
     setRecipe(r)
     setMode(next)
     notify('')
@@ -232,11 +234,17 @@ function Lab() {
               variant="ghost"
               key={id}
               aria-pressed={recipe[key] === id}
-              disabled={fixed && recipe[key] !== id}
+              disabled={
+                (fixed && recipe[key] !== id) ||
+                (key === 'feature' && bridge(id) && locked.shape && recipe.shape !== 'A02') ||
+                (key === 'shape' && locked.feature && bridge(recipe.feature) && id !== 'A02')
+              }
               onClick={() =>
                 change(
                   {
                     ...recipe,
+                    ...(key === 'feature' && bridge(id) ? { shape: 'A02' } : {}),
+                    ...(key === 'shape' && id !== 'A02' && bridge(recipe.feature) ? { feature: 'F04' } : {}),
                     ...(key === 'ground'
                       ? {
                           ...(locked.wall ? {} : { wall: climates[id as Recipe['ground']][0] }),
@@ -245,10 +253,14 @@ function Lab() {
                       : {}),
                     [key]: id,
                   },
-                  (mode === 'climates' && key !== 'landmark') ||
+                  (mode === 'climates' && key !== 'landmark' && key !== 'feature' && key !== 'air') ||
                     mode === 'group' ||
                     mode === key ||
-                    (key !== 'shape' && key !== 'landmark' && mode === 'shape')
+                    (key !== 'shape' &&
+                      key !== 'landmark' &&
+                      key !== 'feature' &&
+                      key !== 'air' &&
+                      mode === 'shape')
                     ? mode
                     : 'world',
                 )
@@ -301,7 +313,7 @@ function Lab() {
           <h1 className="text-sm tracking-wider text-[#c6d8dd]">三维资产预览台</h1>
         </div>
         <span className="font-mono text-[11px] tracking-[.18em] text-[#95b5bb]">
-          <span className="hidden sm:inline">ASSET LAB　 /　 </span>UI-4.3
+          <span className="hidden sm:inline">ASSET LAB　 /　 </span>UI-4.4
         </span>
       </header>
       <div className="grid min-h-[calc(100dvh-4rem)] lg:grid-cols-[minmax(0,1fr)_346px]">
@@ -425,6 +437,8 @@ function Lab() {
           {slot('flora', '植被')}
           {slot('wall', '下层岩壁')}
           {slot('landmark', '核心建筑')}
+          {slot('feature', '景观 · 桥梁需双生岛')}
+          {slot('air', '环境')}
           <Button
             variant="ghost"
             aria-pressed={mode === 'crystal'}
