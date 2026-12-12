@@ -6,6 +6,7 @@ import fjordURL from '../asset-lab/models/fjord.glb?url'
 import mesaURL from '../asset-lab/models/mesa.glb?url'
 import climates from '../asset-lab/models/climates.json'
 import { atmosphere } from './atmosphere'
+import { stageLandmark } from './landmarks'
 import groveURL from '../asset-lab/models/grove.glb?url'
 import meadowURL from '../asset-lab/models/meadow.glb?url'
 import valleyURL from '../asset-lab/models/valley.glb?url'
@@ -102,6 +103,9 @@ export function createWorld(
       (id, index) => [id, anchors[index]] as const,
     ),
   )
+  const study = terrain === 'grove' && !bare ? query.get('landmark') : null
+  let showcase: ReturnType<typeof stageLandmark> | undefined
+  let gained = false
   const marked = bare ? false : grove ? query.get('markers') !== '0' : query.get('markers') === '1'
   const view = query.get('view')
   const landscape = new T.Group()
@@ -131,8 +135,18 @@ export function createWorld(
       }
       if (meadow && query.get('weather') !== 'off') clock = animateMeadow(model)
       landscape.add(model)
-      if (grove && !variant && !bare) landscape.add(folioTree())
-      if (grove && clock) landscape.add(atmosphere(variant ?? 'grove', clock))
+      if (study === 'L01' || study === 'L02') {
+        showcase = stageLandmark(
+          study,
+          landscape,
+          items.map((i) => i.site),
+          gained,
+          changed,
+        )
+        clock ??= { value: 0 }
+      } else if (grove && !variant && !bare) landscape.add(folioTree())
+      if (grove && clock && query.get('weather') !== 'off')
+        landscape.add(atmosphere(variant ?? 'grove', clock))
     } catch {
       if (!disposed && token === epoch) fail('asset')
     } finally {
@@ -265,6 +279,14 @@ export function createWorld(
             (grove ? (overhead ? 23 : 24) : meadow ? (overhead ? 20 : 21) : overhead ? 22 : 23),
         ),
       )
+      if (study && view === 'detail') {
+        const target = new T.Vector3(0.39, 3.46, -1.48)
+        return {
+          target,
+          eye: target.clone().add(new T.Vector3(15, 35, 93)),
+          zoom: Math.min((width - 20) / 8.7, (height - 130) / 7.65) / scale,
+        }
+      }
       const mid = new T.Vector3(-0.4, 0, overhead ? -0.7 : reverse ? 1 : -1)
       return {
         target: mid,
@@ -353,6 +375,9 @@ export function createWorld(
   const bridges = new T.Group()
   scene.add(bridges)
   function clean() {
+    showcase?.dispose()
+    showcase = undefined
+    delete host.dataset.landmark
     freeInstance(landscape)
     landscape.clear()
     clock = undefined
@@ -503,6 +528,15 @@ export function createWorld(
       shown.add(label)
     }
     for (const button of labels.values()) if (!shown.has(button)) button.hidden = true
+    if (showcase) {
+      const level = showcase.frame(
+        scale * (flight?.to.zoom ?? camera.zoom) * 6,
+        clock?.value ?? 0,
+        reduce.matches,
+      )
+      host.dataset.landmark = level
+      if (level === 'loading') pending++
+    }
     renderer.render(scene, camera)
     host.dataset.phase = pending || flight || waitingForGround ? 'loading' : 'ready'
     host.dataset.pose = [controls.target.x, controls.target.z, camera.zoom].map((v) => v.toFixed(3)).join('/')
@@ -633,6 +667,12 @@ export function createWorld(
       controls.enabled = true
       locked = false
     }
+    gained =
+      same &&
+      sites.some(
+        (s) =>
+          s.status === 'complete' && items.some((i) => i.site.id === s.id && i.site.status !== 'complete'),
+      )
     map = id
     epoch++
     if (!same) selected = null
