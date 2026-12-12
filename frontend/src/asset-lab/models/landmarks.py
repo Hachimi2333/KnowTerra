@@ -143,7 +143,7 @@ def whale(near):
         oval(eye,(.172,.2,.096),ink,14,9)
         oval((-2.095,2.91,.4+s*1.291),(.06,.068,.044),'ffffff',8,5)
         oval((-1.84,2.69,.36+s*1.337),(.141,.052,.046),'ff9080',8,5)
-        path([skin(i,s*(1.58+.085*i),.023) for i in range(5)],.028,ink)
+        path([skin(i,s*(1.65+.083*i),.039) for i in range(5)],.028,ink)
         path([skin(i,s*1.05,.028) for i in range(6,12)],.026,gold)
         if near:
             for a in [2.31,2.55,2.8]:
@@ -175,13 +175,13 @@ def whale(near):
             oval(skin(i,s*(.58+.33*(i%2)),.036),(.072,.075,.071),ivory,7,4)
     batch('Starlight')
     for s in [-1,1]:
-        path([(-.38+.35*cos(.33*j+s*pi/2),.18+.099*j,.24+.29*sin(.33*j+s*pi/2)) for j in range(15)],.084,'6eeafa')
+        path([(-.38+.35*cos(.33*j+s*pi/2),.19+.061*j,.24+.29*sin(.33*j+s*pi/2)) for j in range(15)],.084,'6eeafa')
     batch('Updraft')
     # Encode the droplet index as height so every vertex wraps in phase.
     for i in range(18 if near else 10):
         a=2.4*i
         r=.046+.046*sin(3*i)**2
-        oval((-.33+.77*cos(a),i,.28+.53*sin(a)),(r,r*1.5,r),'c1ffff',6,4)
+        oval((-.33+.61*cos(a),i,.16+.44*sin(a)),(r,r*1.5,r),'c1ffff',6,4)
     batch('Droplets')
     save('L01'+('' if near else '-far'))
 
@@ -203,31 +203,33 @@ def book(near):
                 strip([surface(k,d*side,h) for k in x],[surface(k,d*side,h+thick) for k in x],edge)
             for xx in (x[0],x[-1]):
                 quad(surface(xx,-d,h),surface(xx,d,h),surface(xx,d,h+thick),surface(xx,-d,h+thick),edge)
-            for layer in [h,h+thick]:
+            for layer in ([h,h+thick] if i==0 else [h+thick]):
                 strip([surface(k,d,layer) for k in x],[surface(k,-d,layer) for k in x],tone)
         if near:
             for side in [-1,1]:
                 for h in [.169,.246,.309]:
                     path([surface(s*2.658*j/n,side*1.672,h) for j in range(n+1)],.012,'a56735',4)
         for side in [-1,1]:
-            path([surface(s*2.49*j/n,side*1.48,.422) for j in range(n+1)],.017,'bc742c',4)
-        path([surface(s*2.49,-1.48,.422),surface(s*2.49,1.48,.422)],.017,'bc742c',4)
+            path([surface(s*2.04*j/n,side*1.48,.422) for j in range(n+1)],.017,'bc742c',4)
+        path([surface(s*2.04,-1.48,.422),surface(s*2.04,1.48,.422)],.017,'bc742c',4)
         for j in range(4):
-            path([surface(s*(1.27+.088*k),.69+j*.144,.421) for k in range(9+j)],.019,'b07749',4)
+            path([surface(s*(1.27+.088*k),.69+j*.144,.421) for k in range(8)],.019,'b07749',4)
+    for s in [-1,1]:
+        path([(2.1*s,1.244,z) for z in (-1.56,1.56)],.067,'d98932')
     # Folded leather gussets hold the boards at the edge of the bank.
     for s in [-1,1]:
         for z in [-1.15,.94]:
             for i in range(3):
                 oval((s*(1.42+.27*i),-.28+i*.15,z),(.56,.41,.43),['326154','487c53','90a849'][i],8,5)
     # Silk bookmark with a forked end folded over the spine.
-    edge=[(0,.63,.26),(0,.63,1.56),(0,.47,1.96),(.09,.029,2.21),(.39,-.09,2.6)]
+    edge=[(0,.755,.26),(0,.755,1.77),(0,.60,2.03),(.09,.23,2.21),(.39,.12,2.6)]
     strip([(x-.195,y,z) for x,y,z in edge],[(x+.195,y,z) for x,y,z in edge],'c2213a')
     for s in [-1,1]:
-        patch([(.39,.0-.09,2.6),(.39+s*.195,-.09,2.6),(.46+s*.195,-.15,2.9)],'c2213a')
-    diamond((0,.68,1.25),.157)
+        patch([(.39,.12,2.6),(.39+s*.195,-.09,2.6),(.46+s*.195,.08,2.9)],'c2213a')
+    diamond((0,.78,1.25),.157)
     batch('Binding')
     # Pop-up peaks are pleated sheets, each fold has a matching snow cap.
-    for x,z,h,w in [(-.83,-.5,3.6,1.54),(.94,-.39,2.82,1.37),(-1.6,.06,2.17,.71)]:
+    for x,z,h,w in [(-.98,-.5,3.6,.96),(1.03,-.48,2.82,.96)]:
         peak=(x+.19,h,z-.06)
         feet=[surface(x+w*cos(tau*i/10),z+.78*sin(tau*i/10),.395) for i in range(10)]
         snow=[Vector(peak).lerp(Vector(f),.22 if i%2 else .42) for i,f in enumerate(feet)]
@@ -235,8 +237,8 @@ def book(near):
             patch([peak,snow[j-1],snow[j]],'fff7d9' if j%2 else 'a1dce4')
             quad(snow[j-1],snow[j],feet[j],feet[j-1],['114669','246885','34a49e','2e7a87'][j%4])
     for i in range(7 if near else 4):
-        x=(-1 if i%2 else 1)*(.68+.56*(i//2))
-        z=.54+.41*sin(i*1.75)
+        x=(-1 if i%2 else 1)*(.45+.425*(i//2))
+        z=.78+.16*sin(i*1.75)
         y=surface(x,z,.4)[1]
         for k in range(2):
             p=[(x+.22*cos(tau*j/5),y+k*.24,z+.22*sin(tau*j/5)) for j in range(5)]
@@ -244,7 +246,8 @@ def book(near):
                 patch([p[j],p[j-1],(x,y+.56+k*.24,z)],'198769' if k else '0b574d')
     batch('Peaks')
     for s in [-1,1]:
-        row=[(s*2.8*j/n,.018+.34*sin(pi*j/n),0) for j in range(n+1)]
+        # Only the overhanging corners turn. The pop-up foundations stay fixed.
+        row=[(s*.78*j/n,.052*sin(pi*j/n),0) for j in range(n+1)]
         strip([(x,y,-1.54) for x,y,z in row],[(x,y,1.54) for x,y,z in row],ivory)
         for side in [-1,1]:
             path([(x,y+.015,1.44*side) for x,y,z in row],.022,gold,4)

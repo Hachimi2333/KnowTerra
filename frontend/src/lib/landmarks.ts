@@ -33,7 +33,7 @@ export function stageLandmark(
       if (!(obj instanceof T.Mesh)) throw new Error('Missing landmark part ' + name)
       return obj
     }
-    model.position.set(0.39, 1.09, -1.48)
+    model.position.set(0.39, id === 'L01' ? 1.32 : 1.39, -1.28)
     if (id === 'L01') {
       model.rotation.y = 0.18
       const body = part('Whale'),
@@ -59,7 +59,8 @@ export function stageLandmark(
             `
           #include <begin_vertex>
           float drop=floor(position.y+.5);
-          transformed.y=.18+1.29*fract(drop*.618+tick*.55)+(position.y-drop);
+          float cycle=fract(drop*.618+tick*.55);
+          transformed.y=.23+.71*cycle+(position.y-drop)*sin(cycle*3.14159);
           transformed.x+=.083*sin(4.*transformed.y+tick);
         `,
           )
@@ -69,7 +70,7 @@ export function stageLandmark(
         const spread = still
           ? 0
           : Math.sin(Math.PI * Math.min(1, (t - (started ?? t)) / 2.2)) * (gained ? 0.57 : 0)
-        body.position.y = breath * 0.104
+        body.position.y = 0.118 + breath * 0.072
         stars.position.copy(body.position)
         for (const [i, fin] of [near, away].entries()) {
           const s = i ? -1 : 1
@@ -94,17 +95,17 @@ export function stageLandmark(
       const open = still ? 1 : Math.min(1, (t - (started ?? t)) / 1.8)
       birds.position.y = phase * 0.16
       birds.rotation.y = phase * 0.054
-      const lift = 0.84 + (0.16 * mastered) / sites.length - (gained ? 0.21 * (1 - open) : 0)
+      const lift = 0.98 + (0.02 * mastered) / sites.length
       peaks.scale.y = lift
       peaks.position.y = 0.91 * (1 - lift)
       sheets.forEach((sheet, i) => {
-        sheet.position.y = 0.56 - i * 0.021
-        sheet.rotation.z = (i ? 1 : -1) * (0.218 + mastered * 0.031 + 0.088 * (i ? phase : -phase))
+        sheet.position.set(i ? 2.1 : -2.1, 1.285, 0)
+        sheet.rotation.z = (i ? 1 : -1) * (0.27 + mastered * 0.031 + 0.113 * (i ? phase : -phase))
       })
       leaves.forEach((leaf, i) => {
-        leaf.position.y = 0.44 + i * 0.017
+        leaf.position.set(i % 2 ? 2.1 : -2.1, 1.242 + i * 0.009, 0)
         leaf.rotation.z =
-          (i % 2 ? 1 : -1) * (0.179 + 0.024 * i + (gained && i === mastered - 1 ? 0.45 * (1 - open) : 0))
+          (i % 2 ? 1 : -1) * (0.05 + 0.023 * i + (gained && i === mastered - 1 ? 0.051 * (1 - open) : 0))
       })
     }
   }
