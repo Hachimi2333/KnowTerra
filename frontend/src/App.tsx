@@ -113,6 +113,11 @@ function KnowTerraShell() {
     setTutorNodeId(null)
     setTutorDraft(null)
     localStorage.setItem('knowterra-project', next.id)
+    const url = new URL(window.location.href)
+    if (url.searchParams.has('project') && url.searchParams.get('project') !== next.id) {
+      url.searchParams.set('project', next.id)
+      window.history.replaceState(window.history.state, '', url)
+    }
   }
 
   async function loadProject(id: string) {
@@ -137,8 +142,11 @@ function KnowTerraShell() {
       setService(status)
       setList(projects)
       const last = localStorage.getItem('knowterra-project') ?? localStorage.getItem('knowterra-world')
-      const initial = projects.find(item => item.id === last)?.id ?? status.example_id
+      const requested = new URLSearchParams(window.location.search).get('project')
+      const exists = (id?: string | null) => projects.find(item => item.id === id)?.id
+      const initial = exists(requested) ?? exists(last) ?? exists(status.atlas_example_id) ?? status.example_id
       await loadProject(initial)
+      if (requested && requested !== initial) setError('链接中的课程不存在，已打开可用课程。')
     } catch (cause) {
       setError(errorText(cause))
       setLoadingProject(false)
@@ -368,6 +376,7 @@ function KnowTerraShell() {
         <ExplorationAtlas
           key={project.id}
           root={project.exploration_map}
+          atlasVersion={service?.atlas_version}
           feedbackPaused={Boolean(openEntry || overlay || bagOpen || tutorOpen || teacherOpen)}
           project={project}
           onOpenNode={openNodeCard}

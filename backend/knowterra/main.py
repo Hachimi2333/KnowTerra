@@ -45,7 +45,8 @@ from .schema import (
     SourceRef,
 )
 from .storage import AssetStorageError, LocalAssetStorage, create_asset_storage
-from .atlas_recipes import project_world
+from .atlas_recipes import VERSION as ATLAS_VERSION, project_world
+from .traversal_course import TRAVERSAL_ID
 from .store import MaterialRecord, Store
 
 MAX_FILES_PER_PROJECT = 8
@@ -293,6 +294,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "model_configured": settings.configured,
             "fast_model_configured": settings.fast_model_configured,
             "example_id": EXAMPLE_ID,
+            "atlas_version": ATLAS_VERSION,
+            "atlas_example_id": TRAVERSAL_ID,
             "model_name": settings.model,
             "available_models": list(settings.available_models),
         }

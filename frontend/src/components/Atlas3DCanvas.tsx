@@ -119,8 +119,10 @@ export const Atlas3DCanvas = forwardRef<Atlas3DCanvasHandle, Atlas3DCanvasProps>
 
   if (webglError) {
     return (
-      <div className="flex flex-1 items-center justify-center p-6 text-sm text-slate-300">
-        当前浏览器未启用 WebGL 硬件加速，请开启后体验知洲 3D 探索大世界。
+      <div className="mx-auto flex min-h-0 w-full max-w-lg flex-1 flex-col gap-2 overflow-y-auto p-4 text-sm text-slate-200 sm:pt-[33vh]">
+        <p role="status">WebGL 不可用，可从目录继续学习。</p>
+        {sites.map(site => <Button key={site.id} variant="secondary"
+          className="h-auto whitespace-normal" onClick={() => onOpenSite(site.id)}>{site.title}</Button>)}
       </div>
     )
   }

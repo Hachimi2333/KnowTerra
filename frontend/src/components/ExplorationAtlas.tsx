@@ -13,6 +13,7 @@ import type { Atlas3DEdgeInput, Atlas3DSiteInput, Atlas3DStatus } from '@/lib/at
 import type { Atlas3DCanvasHandle } from './Atlas3DCanvas'
 
 import type { Site } from '@/lib/world-view'
+import { keys, slots } from '@/asset-lab/recipe'
 import { crystalKind, trace } from '@/lib/crystal-kind'
 
 const WorldCanvas = lazy(() => import('./WorldCanvas'))
@@ -170,6 +171,7 @@ function ChapterPreparation({ projectId, chapterId, needsLessons }: {
 
 interface ExplorationAtlasProps {
   root: ExplorationMap
+  atlasVersion?: string
   project: Project
   feedbackPaused: boolean
   onOpenNode: (node: KnowledgeNode, region: Region) => void
@@ -188,9 +190,26 @@ function layoutArchipelago(count: number, index: number, spacingX: number, spaci
   return [xOffset, zOffset]
 }
 
-export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: ExplorationAtlasProps) {
-  const atlas = project.atlas_world?.version === 'atlas-1' ? project.atlas_world : undefined
-  const world = atlas && !new URLSearchParams(window.location.search).has('classic')
+// Validate all reachable islands before mounting the renderer. Legacy courses stay navigable.
+function hasWorld(map: ExplorationMap, atlas: NonNullable<Project['atlas_world']>): boolean {
+  return map.children.every(child => {
+    const island = atlas.islands?.[atlas.by_map?.[child.id]]
+    return !!island && Array.isArray(island.position) && island.position.length === 2 &&
+      island.position.every(Number.isFinite) && !!island.choices &&
+      keys.every(k => Object.hasOwn(slots[k], island.choices[k])) && hasWorld(child, atlas)
+  })
+}
+
+export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, atlasVersion }: ExplorationAtlasProps) {
+  const rawAtlas = project.atlas_world
+  const atlas = useMemo(() => rawAtlas?.version === 'atlas-1' && hasWorld(root, rawAtlas)
+    ? rawAtlas : undefined, [rawAtlas, root])
+  const classic = new URLSearchParams(window.location.search).has('classic')
+  const world = atlas && !classic
+  const notice = world ? '' : classic ? '已选择经典地图'
+    : !atlasVersion && !rawAtlas ? '服务未返回新版地图，请重启后端。当前使用经典地图。'
+    : (rawAtlas?.version ?? atlasVersion) !== 'atlas-1' ? '地图版本不兼容，已切换到经典地图。'
+    : '课程缺少完整的地形配方，已切换到经典地图。'
   const Atlas3DCanvas = world ? WorldCanvas : ClassicCanvas
   const [path, setPath] = useState([root])
   const current = path[path.length - 1]
@@ -485,6 +504,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode }: 
             </div>
           </div>
 
+          {notice && <p role="status" className="max-w-xs text-xs text-amber-200">{notice}</p>}
           {hudExpanded && (
             <div className="space-y-2 border-t border-sky-200/12 pt-2">
               <div className="grid grid-cols-2 gap-x-3 gap-y-1" aria-label="地图探索进度">

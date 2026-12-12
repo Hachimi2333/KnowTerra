@@ -75,3 +75,7 @@ F01–08 景观按前缘测量点装配，双岸桥仅限 A02，水源使用岛�
 离线复核使用 Edge 和模拟课程。用后端 resolve_world 的 field-audit 种子，世界 → 洲 → 章 → 节 → 逐层返回，四轮均为世界 134 几何体/1 纹理、节 101 几何体/1 纹理。该指标仅反映 Three 渲染器资源计数。减弱动态时保持静止，输出 A → B → D → C；目录 Esc 回焦、回车进入。390×844、DPR 2 的触摸模拟从岛模型点入，直至先序遍历手记。禁用 WebGL 时目录仍可打开手记。npm --prefix frontend run build 成功，有大包警告。
 
 本轮 4.1–4.9 开发与本机复核到此。后续验收建议用真实学生手机和真实新课程检查低端 GPU、首载时间和长标题，按需进一步压缩资产。没有启动线上生成、部署或推送。
+
+### UI-5.0 · 实际入口
+从仓库根目录运行 npm --prefix frontend run build，再用 .venv/Scripts/python scripts/start_dev.py --offline --backend-only --backend-port 5175。打开 http://127.0.0.1:5175/?project=binary-tree-traversal 。独立样例库放在 .data/atlas-preview，启动时不读取正常课程库或启用云模型。正常开发仍走 scripts/start_dev.py，可指定 --frontend-port 与 --backend-port。只用 --backend-only 时须在修改前端后重新构建。
+启动时先验端口，服务声明 atlas_version 和 atlas_example_id。显式有效课程链接优先，其次是上次课程、地图样例、原示例。实际核对新版四个分区、旧版服务提示和重复端口退出。后端 226 项离线通过，90 规则通过；前端构建通过（大包提示）。下一步仅做 UI-5.1 共享山谷灰模及地面连通审查。

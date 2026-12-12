@@ -39,7 +39,7 @@ export function createWorld(
   host: HTMLElement,
   labels: Map<string, HTMLButtonElement>,
   activate: (id: string) => void,
-  fail: () => void,
+  fail: (reason: 'graphics' | 'asset') => void,
   inspect: (id: string | null) => void,
 ) {
   const surface = document.createElement('canvas')
@@ -289,7 +289,7 @@ export function createWorld(
       if (token === epoch && !disposed) {
         item.failed = true
         host.dataset.assetError = site.id
-        fail()
+        fail('asset')
       }
     } finally {
       item.busy = false
@@ -574,7 +574,8 @@ export function createWorld(
   canvas.addEventListener('pointerup', click)
   canvas.addEventListener('pointermove', move)
   canvas.addEventListener('pointerleave', leave)
-  canvas.addEventListener('webglcontextlost', fail)
+  const lost = () => fail('graphics')
+  canvas.addEventListener('webglcontextlost', lost)
   document.addEventListener('visibilitychange', changed)
   reduce.addEventListener('change', changed)
   adjust()
@@ -609,7 +610,7 @@ export function createWorld(
       canvas.removeEventListener('pointerup', click)
       canvas.removeEventListener('pointermove', move)
       canvas.removeEventListener('pointerleave', leave)
-      canvas.removeEventListener('webglcontextlost', fail)
+      canvas.removeEventListener('webglcontextlost', lost)
       document.removeEventListener('visibilitychange', changed)
       reduce.removeEventListener('change', changed)
       clean()

@@ -328,6 +328,8 @@ export interface LessonJob {
 }
 
 export interface ServiceStatus {
+  atlas_version?: string
+  atlas_example_id?: string
   model_configured: boolean
   example_id: string
 }

@@ -6,6 +6,24 @@ from knowterra.atlas_recipes import CATALOGUE, PADS, assemble, resolve_world, va
 
 
 class AtlasAssemblyTests(unittest.TestCase):
+    def test_atlas_entry_resolves_to_a_renderable_local_course(self):
+        import tempfile
+        from fastapi.testclient import TestClient
+        from knowterra.main import create_app
+        from knowterra.model import Settings
+        with tempfile.TemporaryDirectory() as tmp:
+            with TestClient(create_app(Settings(database=Path(tmp)/"test.db"))) as client:
+                status = client.get("/api/status").json()
+                self.assertEqual(status["atlas_version"], "atlas-1")
+                self.assertEqual(status["example_id"], "data-structures")
+                project = client.get("/api/projects/" + status["atlas_example_id"]).json()
+                children = project["exploration_map"]["children"]
+                self.assertTrue(children)
+                atlas = project["atlas_world"]
+                self.assertEqual(atlas["version"], status["atlas_version"])
+                for child in children:
+                    self.assertIn(atlas["by_map"][child["id"]], atlas["islands"])
+
     def test_assets_match_all_anchors(self):
         directory = Path(__file__).resolve().parents[2]/"frontend/src/asset-lab/models"
         coasts = json.loads((directory/"coasts.json").read_text())

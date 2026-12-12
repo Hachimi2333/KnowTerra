@@ -39,7 +39,7 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
   const engine = useRef<ReturnType<typeof createWorld> | null>(null)
   const open = useRef(onOpenSite)
   open.current = onOpenSite
-  const [fallback, setFallback] = useState(false)
+  const [fallback, setFallback] = useState<'graphics' | 'asset' | null>(null)
   const [directory, setDirectory] = useState(false)
   const [focus, setFocus] = useState<string | null>(null)
   const directoryButton = useRef<HTMLButtonElement>(null)
@@ -96,11 +96,11 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
         host.current,
         labels.current,
         (id) => open.current(id),
-        () => setFallback(true),
+        setFallback,
         setFocus,
       )
     } catch {
-      setFallback(true)
+      setFallback('graphics')
     }
     return () => {
       engine.current?.dispose()
@@ -175,7 +175,12 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
         <rect width="100%" height="100%" fill="url(#sky-dust)" />
       </svg>
       {fallback ? (
-        <div className="relative mx-auto flex min-w-0 max-w-lg flex-1 flex-col p-3 sm:pt-[33vh]">{list}</div>
+        <div className="relative mx-auto flex min-w-0 max-w-lg flex-1 flex-col p-3 sm:pt-[33vh]">
+          <p className="mb-2 text-sm" role="status">
+            {fallback === 'asset' ? '地图模型加载失败' : 'WebGL 2 不可用或连接中断'}，可从目录继续学习。
+          </p>
+          {list}
+        </div>
       ) : (
         <>
           <div
