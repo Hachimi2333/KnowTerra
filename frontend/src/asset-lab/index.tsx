@@ -1,0 +1,339 @@
+/// <reference types="vite/client" />
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { createRoot } from 'react-dom/client'
+import {
+  Aperture,
+  ArrowLeft,
+  ArrowRight,
+  Bookmark,
+  Check,
+  Compass,
+  Diamond,
+  Focus,
+  History,
+  LockKeyhole,
+  LockKeyholeOpen,
+  Minus,
+  Mountain,
+  Orbit,
+  Pause,
+  Plus,
+  Shuffle,
+  Telescope,
+  Wind,
+} from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import { Separator } from '@/components/ui/separator'
+import {
+  initial,
+  landmarks,
+  loadRecipe,
+  shapes,
+  shuffle,
+  storageKey,
+  type Mode,
+  type Recipe,
+  type ShapeId,
+} from './recipe'
+import { startStudio } from './studio'
+import '../styles.css'
+
+const modes: Record<Mode, string> = { world: '组合', shape: '地形', landmark: '地标', crystal: '星晶' }
+const iconClass = 'size-8 stroke-[1.25]'
+function Outline({ id }: { id: ShapeId }) {
+  const d = {
+    A01: 'M40 29 Q48 18 37 10 Q21 1 9 11 Q-3 22 11 32 Q18 36 24 31 Q13 30 16 22 Q20 15 29 19 Q37 20 40 29Z',
+    A02: 'M3 16L12 8 21 10 25 17 20 25 9 27 3 22ZM30 19L37 15 45 19 44 26 36 29 29 25ZM22 21L30 23',
+    A03: 'M3 17L10 9 22 5 37 8 45 16 42 25 29 32 16 30 6 25ZM18 16L26 13 35 17 33 22 24 24 17 21Z',
+  }
+  return (
+    <svg className="size-8 !w-11" viewBox="0 0 48 38" fill="none" aria-hidden="true">
+      <path d={d[id]} stroke="currentColor" transform="translate(0 4)" opacity=".5" />
+      <path
+        d={d[id]}
+        stroke="currentColor"
+        fill="currentColor"
+        fillRule="evenodd"
+        fillOpacity=".12"
+        strokeWidth="1.5"
+      />
+    </svg>
+  )
+}
+
+function Dial() {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 800 800"
+      className="pointer-events-none absolute top-1/2 left-1/2 h-[93%] w-[93%] -translate-1/2 text-[#afdad0]"
+      fill="none"
+      stroke="currentColor"
+    >
+      <circle cx="400" cy="400" r="374" opacity=".16" />
+      <circle cx="400" cy="400" r="355" opacity=".085" />
+      <circle cx="400" cy="400" r="315" opacity=".13" strokeDasharray="2 10" />
+      {Array.from({ length: 144 }, (_, i) => (
+        <path
+          key={i}
+          d={i % 6 ? 'M400 27v5' : 'M400 22v18'}
+          opacity={i % 6 ? 0.22 : 0.48}
+          transform={`rotate(${i * 2.5} 400 400)`}
+        />
+      ))}
+      {[0, 90, 180, 270].map((a) => (
+        <path
+          key={a}
+          d="M400 17l4 9 -4 9 -4 -9Z"
+          fill="#f1cb8a"
+          stroke="none"
+          transform={`rotate(${a} 400 400)`}
+        />
+      ))}
+    </svg>
+  )
+}
+
+function Lab() {
+  const host = useRef<HTMLDivElement>(null)
+  const studio = useRef<ReturnType<typeof startStudio> | null>(null)
+  const [saved, setSaved] = useState(loadRecipe)
+  const [recipe, setRecipe] = useState(saved ?? initial)
+  const [mode, setMode] = useState<Mode>('world')
+  const [locked, lock] = useState({ shape: false, landmark: false })
+  const [spinning, spin] = useState(false)
+  const [notice, notify] = useState('')
+  const [error, setError] = useState(false)
+  useEffect(() => {
+    if (!host.current) return
+    try {
+      studio.current = startStudio(host.current)
+    } catch {
+      setError(true)
+    }
+    return () => {
+      studio.current?.dispose()
+      studio.current = null
+    }
+  }, [])
+  useEffect(() => {
+    studio.current?.show(recipe, mode)
+  }, [recipe, mode])
+  useEffect(() => {
+    studio.current?.spin(spinning)
+  }, [spinning])
+  function save() {
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(recipe))
+      setSaved(recipe)
+      notify('组合已保存到此浏览器')
+    } catch {
+      notify('当前浏览器无法保存')
+    }
+  }
+  function change(r: Recipe, next: Mode) {
+    setRecipe(r)
+    setMode(next)
+    notify('')
+  }
+  function toolbar(label: string, action: () => void, icon: ReactNode, pressed?: boolean) {
+    return (
+      <Button
+        size="icon"
+        variant="ghost"
+        title={label}
+        aria-label={label}
+        aria-pressed={pressed}
+        className="size-8 hover:bg-white/10 hover:text-white aria-pressed:text-[#8ddbc4] sm:size-9"
+        onClick={action}
+      >
+        {icon}
+      </Button>
+    )
+  }
+  function slot(key: keyof Recipe, title: string) {
+    const fixed = locked[key]
+    const list = key === 'shape' ? shapes : landmarks
+    return (
+      <div>
+        <div className="mb-2 flex items-center justify-between">
+          <span className="text-sm font-medium">{title}</span>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-7 px-1 text-xs text-[#97b4b8] hover:bg-white/5 hover:text-white aria-pressed:text-[#ecc685]"
+            aria-pressed={fixed}
+            aria-label={'锁定' + title}
+            onClick={() => lock({ ...locked, [key]: !fixed })}
+          >
+            {fixed ? <LockKeyhole /> : <LockKeyholeOpen />}
+            {fixed ? '已锁定' : '锁定'}
+          </Button>
+        </div>
+        <div className={key === 'shape' ? 'grid grid-cols-3 gap-2' : 'grid grid-cols-2 gap-2'}>
+          {Object.entries(list).map(([id, name]) => (
+            <Button
+              variant="ghost"
+              key={id}
+              aria-pressed={recipe[key] === id}
+              disabled={fixed && recipe[key] !== id}
+              onClick={() => change({ ...recipe, [key]: id }, mode === key ? mode : 'world')}
+              className="relative h-[88px] flex-col gap-2 rounded-lg border border-white/10 bg-white/[.025] px-1 text-xs font-normal text-[#b1c6cd] hover:bg-white/5 hover:text-white aria-pressed:border-[#83d5bd] aria-pressed:bg-[#244841] aria-pressed:text-[#b4f3db]"
+            >
+              {key === 'shape' ? (
+                <Outline id={id as ShapeId} />
+              ) : id === 'D01' ? (
+                <Wind className={iconClass} />
+              ) : (
+                <Telescope className={iconClass} />
+              )}
+              {name}
+              {recipe[key] === id && <Check className="absolute top-1.5 right-1.5 size-3" />}
+            </Button>
+          ))}
+        </div>
+      </div>
+    )
+  }
+  const title =
+    mode === 'crystal'
+      ? '知识枝晶'
+      : mode === 'shape'
+        ? shapes[recipe.shape]
+        : mode === 'landmark'
+          ? landmarks[recipe.landmark]
+          : shapes[recipe.shape] + ' · ' + landmarks[recipe.landmark]
+  const code =
+    mode === 'crystal'
+      ? 'K01'
+      : mode === 'shape'
+        ? recipe.shape
+        : mode === 'landmark'
+          ? recipe.landmark
+          : recipe.shape + ' / ' + recipe.landmark
+  return (
+    <main className="dark min-h-dvh bg-[#0c1922] font-sans text-[#ecf3f2]">
+      <header className="flex h-16 items-center justify-between border-b border-white/10 px-4 sm:px-7">
+        <div className="flex items-center gap-3">
+          <Compass className="size-7 stroke-[1.25] text-[#edca94]" />
+          <strong className="text-lg tracking-widest">知洲</strong>
+          <Separator orientation="vertical" className="mx-1 !h-4 bg-white/20" />
+          <h1 className="text-sm tracking-wider text-[#c6d8dd]">三维资产预览台</h1>
+        </div>
+        <span className="font-mono text-[11px] tracking-[.18em] text-[#95b5bb]">
+          <span className="hidden sm:inline">ASSET LAB　 /　 </span>UI-4.0
+        </span>
+      </header>
+      <div className="grid min-h-[calc(100dvh-4rem)] lg:grid-cols-[minmax(0,1fr)_346px]">
+        <section
+          className="relative isolate min-h-[470px] overflow-hidden max-lg:h-[64dvh]"
+          style={{
+            background:
+              'radial-gradient(ellipse at 45% 43%, #366067 0%, #1c3c49 40%, #102533 73%, #091723 100%)',
+          }}
+        >
+          <Dial />
+          <div ref={host} className="absolute inset-x-0 inset-y-12 sm:inset-y-6" />
+          <div className="pointer-events-none absolute top-5 left-5 sm:top-8 sm:left-9">
+            <p className="font-mono text-xs tracking-[.18em] text-[#f2cd93]">{code}</p>
+            <h2 className="mt-1 text-lg font-medium tracking-wider sm:text-2xl">{title}</h2>
+          </div>
+          {error && (
+            <p role="alert" className="absolute top-1/2 w-full text-center">
+              无法启动 WebGL，请检查硬件加速。
+            </p>
+          )}
+          <div className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-0.5 rounded-xl border border-white/15 bg-[#091923]/90 p-1 text-[#c9deda] sm:bottom-7 sm:gap-1">
+            {toolbar('向左旋转', () => studio.current?.turn(-0.4), <ArrowLeft />)}
+            {toolbar(
+              spinning ? '暂停旋转' : '自动旋转',
+              () => spin(!spinning),
+              spinning ? <Pause /> : <Orbit />,
+              spinning,
+            )}
+            {toolbar('向右旋转', () => studio.current?.turn(0.4), <ArrowRight />)}
+            <Separator orientation="vertical" className="mx-1 !h-4 bg-white/15" />
+            {toolbar('缩小', () => studio.current?.zoom(0.8), <Minus />)}
+            {toolbar('放大', () => studio.current?.zoom(1.25), <Plus />)}
+            {toolbar(
+              '复位',
+              () => {
+                spin(false)
+                studio.current?.reset()
+              },
+              <Focus />,
+            )}
+          </div>
+        </section>
+        <Card className="gap-5 rounded-none border-0 border-t border-white/10 bg-[#10202b] p-5 text-[#e2eeef] sm:px-6 lg:border-t-0 lg:border-l lg:py-7">
+          <div className="flex items-center gap-2">
+            <Aperture className="size-5 text-[#eac78c]" />
+            <h2 className="font-medium tracking-wide">资产组合</h2>
+          </div>
+          <div className="grid grid-cols-4 rounded-lg bg-[#091720] p-1" role="group" aria-label="查看模式">
+            {(Object.keys(modes) as Mode[]).map((k) => (
+              <Button
+                key={k}
+                size="sm"
+                variant="ghost"
+                aria-pressed={mode === k}
+                className="text-xs text-[#99b2bc] hover:bg-white/5 aria-pressed:bg-[#294454] aria-pressed:text-white"
+                onClick={() => setMode(k)}
+              >
+                {modes[k]}
+              </Button>
+            ))}
+          </div>
+          {slot('shape', '大陆轮廓')}
+          {slot('landmark', '核心建筑')}
+          <Button
+            variant="ghost"
+            aria-pressed={mode === 'crystal'}
+            className="justify-start border border-white/10 text-[#abcdce] hover:bg-white/5 aria-pressed:border-[#83d5bd] aria-pressed:bg-[#244841]"
+            onClick={() => setMode('crystal')}
+          >
+            <Diamond className="text-[#92e6d2]" />
+            单看知识枝晶<span className="ml-auto font-mono text-xs">K01</span>
+          </Button>
+          <Separator className="bg-white/10" />
+          <div className="grid gap-3">
+            <Button
+              disabled={locked.shape && locked.landmark}
+              className="h-10 bg-[#a4e2cb] text-[#102d2d] hover:bg-[#bfefd9]"
+              onClick={() => change(shuffle(recipe, locked), 'world')}
+            >
+              <Shuffle />
+              随机组合
+            </Button>
+            <div className="grid grid-cols-2 gap-2">
+              <Button variant="outline" onClick={save}>
+                <Bookmark />
+                保存组合
+              </Button>
+              <Button
+                variant="outline"
+                disabled={!saved}
+                onClick={() => {
+                  if (saved) {
+                    change(saved, 'world')
+                    lock({ shape: false, landmark: false })
+                    notify('已恢复组合并解除锁定')
+                  }
+                }}
+              >
+                <History />
+                恢复组合
+              </Button>
+            </div>
+            <span className="min-h-5 text-center text-xs text-[#a7bec7]" role="status">
+              {notice || (saved ? '已存　' + saved.shape + ' / ' + saved.landmark : '')}
+            </span>
+          </div>
+        </Card>
+      </div>
+    </main>
+  )
+}
+
+if (import.meta.env.DEV) createRoot(document.getElementById('root')!).render(<Lab />)
